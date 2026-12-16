@@ -46,16 +46,19 @@ Assert-LastExitCode "pip install whisper packages"
 
 & $PyCmd -c "from huggingface_hub import snapshot_download; snapshot_download('Systran/faster-whisper-medium.en', local_dir='desktop/models/faster-whisper-medium')"
 Assert-LastExitCode "download faster-whisper-medium model"
+Remove-Item -Recurse -Force "desktop/models/faster-whisper-medium/.cache" -ErrorAction SilentlyContinue
 
 Write-Host "=== Step 3: Building standalone offline Whisper sidecar (.exe) ===" -ForegroundColor Cyan
-& $PyCmd -m PyInstaller --noconfirm --onefile --collect-all faster_whisper --collect-all ctranslate2 --distpath "desktop/sidecar-bin" --name "whisper-sidecar" "desktop/whisper-sidecar.py"
+& $PyCmd -m PyInstaller --noconfirm --onefile --collect-all faster_whisper --collect-all ctranslate2 --exclude-module tkinter --exclude-module matplotlib --exclude-module scipy --exclude-module PIL --exclude-module pytest --distpath "desktop/sidecar-bin" --name "whisper-sidecar" "desktop/whisper-sidecar.py"
 Assert-LastExitCode "PyInstaller whisper-sidecar.exe"
 
 Write-Host "=== Step 4: Packaging final GLORYFLOW AI Windows Installer (.exe) ===" -ForegroundColor Cyan
+$env:CSC_IDENTITY_AUTO_DISCOVERY = "false"
 npm install --no-save --legacy-peer-deps electron electron-builder
 Assert-LastExitCode "install electron and electron-builder"
 
-npx --yes electron-builder --config desktop/electron-builder.yml --win
+$electronVer = node -p "require('./node_modules/electron/package.json').version"
+.\node_modules\.bin\electron-builder.cmd --config desktop/electron-builder.yml --win -c.electronVersion=$electronVer
 Assert-LastExitCode "electron-builder Windows installer"
 
-Write-Host "SUCCESS! Your standalone 1-2 GB installer is ready inside the 'release' folder." -ForegroundColor Green
+Write-Host "SUCCESS! Your standalone ~1.6 GB installer is ready inside the 'release' folder." -ForegroundColor Green

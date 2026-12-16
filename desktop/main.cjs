@@ -25,6 +25,7 @@ function startBackendServer() {
     // Runs inside Electron's built-in Node runtime — no external Node.js install required on the church PC
     serverProcess = spawn(process.execPath, [bundledServer], {
       cwd: rootDir,
+      windowsHide: true,
       env: {
         ...process.env,
         ELECTRON_RUN_AS_NODE: '1',
@@ -32,15 +33,18 @@ function startBackendServer() {
         NODE_ENV: 'production',
         GLORYFLOW_DATA_DIR: app.getPath('userData'),
       },
-      stdio: 'inherit',
+      stdio: 'pipe',
     });
   } else {
     serverProcess = spawn('node', ['server.ts'], {
       cwd: rootDir,
+      windowsHide: true,
       env: { ...process.env, PORT: APP_PORT, NODE_ENV: 'production' },
-      stdio: 'inherit',
+      stdio: 'pipe',
     });
   }
+  serverProcess.stdout?.on('data', (d) => process.stdout.write(d));
+  serverProcess.stderr?.on('data', (d) => process.stderr.write(d));
 }
 
 function startOfflineWhisperSidecar() {
@@ -55,12 +59,14 @@ function startOfflineWhisperSidecar() {
   };
 
   if (fs.existsSync(compiledSidecar)) {
-    whisperProcess = spawn(compiledSidecar, [], { cwd: getAppRoot(), env, stdio: 'inherit' });
+    whisperProcess = spawn(compiledSidecar, [], { cwd: getAppRoot(), windowsHide: true, env, stdio: 'pipe' });
   } else {
     const pythonCmd = process.platform === 'win32' ? 'python' : 'python3';
-    whisperProcess = spawn(pythonCmd, [sidecarScript], { cwd: getAppRoot(), env, stdio: 'inherit' });
+    whisperProcess = spawn(pythonCmd, [sidecarScript], { cwd: getAppRoot(), windowsHide: true, env, stdio: 'pipe' });
   }
 
+  whisperProcess.stdout?.on('data', (d) => process.stdout.write(d));
+  whisperProcess.stderr?.on('data', (d) => process.stderr.write(d));
   whisperProcess.on('error', (err) => {
     console.warn('[Desktop] Offline Whisper sidecar could not start:', err.message);
   });

@@ -46,23 +46,34 @@ jobs:
         run: |
           New-Item -ItemType Directory -Force -Path "desktop/models/faster-whisper-medium" | Out-Null
           New-Item -ItemType Directory -Force -Path "desktop/sidecar-bin" | Out-Null
-          python -m pip install --upgrade pip
-          python -m pip install faster-whisper websockets numpy huggingface_hub pyinstaller
+          python -m pip install --no-cache-dir --upgrade pip
+          if ($LASTEXITCODE -ne 0) { throw "pip upgrade failed" }
+          python -m pip install --no-cache-dir faster-whisper websockets numpy huggingface_hub pyinstaller
+          if ($LASTEXITCODE -ne 0) { throw "pip install failed" }
           python -c "from huggingface_hub import snapshot_download; snapshot_download('Systran/faster-whisper-medium.en', local_dir='desktop/models/faster-whisper-medium')"
+          if ($LASTEXITCODE -ne 0) { throw "whisper model download failed" }
+          Remove-Item -Recurse -Force "desktop/models/faster-whisper-medium/.cache" -ErrorAction SilentlyContinue
           Remove-Item -Recurse -Force "$env:USERPROFILE\.cache\huggingface" -ErrorAction SilentlyContinue
 
       - name: Compile standalone offline Whisper sidecar (.exe)
         shell: pwsh
         run: |
-          python -m PyInstaller --noconfirm --onefile --collect-all faster_whisper --collect-all ctranslate2 --distpath "desktop/sidecar-bin" --name "whisper-sidecar" "desktop/whisper-sidecar.py"
+          python -m PyInstaller --noconfirm --onefile --collect-all faster_whisper --collect-all ctranslate2 --exclude-module tkinter --exclude-module matplotlib --exclude-module scipy --exclude-module PIL --exclude-module pytest --distpath "desktop/sidecar-bin" --name "whisper-sidecar" "desktop/whisper-sidecar.py"
+          if ($LASTEXITCODE -ne 0) { throw "PyInstaller build failed" }
           Remove-Item -Recurse -Force "build" -ErrorAction SilentlyContinue
 
       - name: Package GLORYFLOW-AI-Windows-Setup.exe
         shell: pwsh
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
         run: |
-          npm install --no-save --legacy-peer-deps electron electron-builder
+          node -e "const fs=require('fs');const p=JSON.parse(fs.readFileSync('package.json','utf8'));const keep=new Set(['@google/genai','dotenv','express','ws']);for(const k of Object.keys(p.dependencies||{})){if(!keep.has(k)){p.devDependencies=p.devDependencies||{};p.devDependencies[k]=p.dependencies[k];delete p.dependencies[k];}}fs.writeFileSync('package.json',JSON.stringify(p,null,2));"
+          if ($LASTEXITCODE -ne 0) { throw "package.json runtime trim failed" }
+          npm install --save-dev --legacy-peer-deps electron electron-builder
           if ($LASTEXITCODE -ne 0) { throw "electron-builder install failed" }
-          npx --yes electron-builder --config desktop/electron-builder.yml --win
+          $electronVer = (node -p "require('./node_modules/electron/package.json').version").Trim()
+          Write-Host "Packaging with Electron $electronVer"
+          .\node_modules\.bin\electron-builder.cmd --config desktop/electron-builder.yml --win -c.electronVersion=$electronVer
           if ($LASTEXITCODE -ne 0) { throw "electron-builder packaging failed" }
           Get-ChildItem release
 
