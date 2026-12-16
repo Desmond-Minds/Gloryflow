@@ -90,12 +90,21 @@ export function SettingsView({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ moodPrompt, stage: serviceState.currentStage }),
       });
-      const data = (await resp.json()) as { svg?: string; serviceState?: ServiceState; error?: string };
+      const data = (await resp.json()) as {
+        svg?: string;
+        providerUsed?: string;
+        serviceState?: ServiceState;
+        error?: string;
+      };
       if (!resp.ok) {
         setVisualStatus(data.error || 'Visual composition failed');
       } else if (data.serviceState) {
         await onProjectSlide(data.serviceState.previewSlide, 'preview');
-        setVisualStatus('Custom AI visual backdrop applied to Preview Stage.');
+        setVisualStatus(
+          data.providerUsed
+            ? `Backdrop applied (${data.providerUsed}).`
+            : 'Custom AI visual backdrop applied to Preview Stage.'
+        );
       }
     } catch (err) {
       setVisualStatus(err instanceof Error ? err.message : 'Failed to generate visual');
@@ -154,6 +163,123 @@ export function SettingsView({
               </select>
             </div>
           </div>
+
+          {(() => {
+            const providerKeyGuides = [
+              {
+                label: 'Google AI (Gemini)',
+                envVar: 'GEMINI_API_KEY',
+                url: 'https://aistudio.google.com/apikey',
+                configured: providers.some((p) => p.provider === 'Google AI' && p.configured),
+                note: 'Primary cloud reasoning, live audio & backdrop composer',
+                actionLabel: 'Get Key →',
+              },
+              {
+                label: 'Hugging Face (Open-Source FLUX.1 & Qwen2.5)',
+                envVar: 'HUGGINGFACE_API_KEY',
+                url: 'https://huggingface.co/settings/tokens',
+                configured: providers.some(
+                  (p) => p.provider === 'Hugging Face (Open Source)' && p.configured
+                ),
+                note: 'Open-source image generation & sermon summarizer',
+                actionLabel: 'Get Key →',
+              },
+              {
+                label: 'OpenAI',
+                envVar: 'OPENAI_API_KEY',
+                url: 'https://platform.openai.com/api-keys',
+                configured: providers.some((p) => p.provider === 'OpenAI' && p.configured),
+                note: 'Optional OpenAI Realtime transcription',
+                actionLabel: 'Get Key →',
+              },
+              {
+                label: 'Deepgram',
+                envVar: 'DEEPGRAM_API_KEY',
+                url: 'https://console.deepgram.com/',
+                configured: providers.some((p) => p.provider === 'Deepgram' && p.configured),
+                note: 'Optional Nova streaming speech-to-text',
+                actionLabel: 'Get Key →',
+              },
+              {
+                label: 'AssemblyAI',
+                envVar: 'ASSEMBLYAI_API_KEY',
+                url: 'https://www.assemblyai.com/app/api-keys',
+                configured: providers.some((p) => p.provider === 'AssemblyAI' && p.configured),
+                note: 'Optional universal streaming speech-to-text',
+                actionLabel: 'Get Key →',
+              },
+              {
+                label: 'Azure AI Speech',
+                envVar: 'AZURE_SPEECH_KEY',
+                url: 'https://portal.azure.com/#create/Microsoft.CognitiveServicesSpeechServices',
+                configured: providers.some((p) => p.provider === 'Azure AI Speech' && p.configured),
+                note: 'Optional multilingual church speech profile',
+                actionLabel: 'Get Key →',
+              },
+              {
+                label: 'Ollama (Free Local Open-Source Summarizer)',
+                envVar: 'No key · OLLAMA_URL',
+                url: 'https://ollama.com/download',
+                configured: true,
+                note: 'Runs Llama / Qwen locally 100% offline',
+                actionLabel: 'Download →',
+              },
+              {
+                label: 'Stable Diffusion Forge (Free Local Open-Source Images)',
+                envVar: 'No key · LOCAL_SD_URL',
+                url: 'https://github.com/lllyasviel/stable-diffusion-webui-forge',
+                configured: true,
+                note: 'Optional local AI image backdrops 100% offline',
+                actionLabel: 'Download →',
+              },
+            ];
+
+            return (
+              <div className="bg-[#0B0D11] border border-[#D4A853]/30 rounded-md p-3.5 text-xs text-neutral-300 space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="font-semibold text-[#D4A853]">
+                    API Key &amp; Open-Source Local AI Links (Built-In Offline Engines Included)
+                  </p>
+                  <span className="text-[11px] text-neutral-400">
+                    Desktop path: <span className="font-mono text-neutral-200">%AppData%\gloryflow-ai\.env</span>
+                  </span>
+                </div>
+                <p className="text-[11px] text-neutral-400 leading-relaxed">
+                  Built-in Offline Sanctuary Art, Extractive Sermon Summarization, 20 offline Bibles, 9,572 hymns &amp; SS&amp;S, Bible quote detection, and Offline Whisper work immediately with zero keys. You can also connect local open-source <span className="text-neutral-200">Ollama</span> / <span className="text-neutral-200">Stable Diffusion Forge</span> 100% offline, or add cloud keys in <span className="font-mono text-neutral-200">%AppData%\gloryflow-ai\.env</span> and restart.
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+                  {providerKeyGuides.map((g) => (
+                    <div
+                      key={g.label}
+                      className="bg-[#12151D] border border-white/10 rounded px-3 py-2 flex items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <p className="text-xs font-medium text-white truncate">
+                          {g.label}{' '}
+                          <span
+                            className={`text-[10px] font-normal ${
+                              g.configured ? 'text-emerald-400' : 'text-neutral-500'
+                            }`}
+                          >
+                            ({g.configured && g.envVar.includes('_KEY') ? 'Configured' : g.envVar})
+                          </span>
+                        </p>
+                        <p className="text-[10px] text-neutral-400 truncate">{g.note}</p>
+                      </div>
+                      <a
+                        href={g.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="px-2.5 py-1 rounded bg-[#D4A853]/15 hover:bg-[#D4A853]/25 border border-[#D4A853]/40 text-[#D4A853] text-[11px] font-semibold whitespace-nowrap shrink-0"
+                      >
+                        {g.actionLabel}
+                      </a>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            );
+          })()}
 
           {/* Per-Category Provider Selector */}
           <div className="divide-y divide-white/8 pt-2">
@@ -391,9 +517,9 @@ export function SettingsView({
         </section>
 
         <section className="bg-[#12151D] border border-[#D4A853]/30 rounded-lg p-5 space-y-2.5">
-          <h4 className="text-xs font-semibold text-white">Standalone Windows Desktop (.exe) Builder (~28 MB Bundle → ~1.6 GB .exe)</h4>
+          <h4 className="text-xs font-semibold text-white">Standalone Windows Desktop (.exe) Builder (~28 MB Bundle → ~350 MB Fast Offline .exe)</h4>
           <p className="text-[11px] text-neutral-400 leading-relaxed">
-            Includes the full app, 20 complete 66-book offline Bibles, offline hymnal library, and <span className="text-neutral-200">desktop/build-windows-exe.ps1</span>. Running the script on Windows downloads the ~1.5 GB offline <span className="text-neutral-200">faster-whisper</span> speech model + Electron runtime and compiles the standalone 1–2 GB <span className="text-neutral-200">.exe</span> installer.
+            Includes the full app, 20 complete 66-book offline Bibles, offline hymnal library, and <span className="text-neutral-200">desktop/build-windows-exe.ps1</span>. Running the script on Windows downloads the fast low-latency offline <span className="text-neutral-200">faster-whisper-base</span> speech model (~145 MB) + Electron runtime and compiles the standalone <span className="text-neutral-200">.exe</span> installer.
           </p>
           <button
             type="button"

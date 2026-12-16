@@ -47,8 +47,10 @@ interface DirectorWorkspaceProps {
   announcements: AnnouncementItem[];
   schedule: ScheduleItem[];
   transcripts: TranscriptEntry[];
+  liveInterim: { text: string; channel: AudioChannelRole } | null;
   isAnalyzing: boolean;
   onAnalyzeTranscript: (text: string, channel: AudioChannelRole) => Promise<void>;
+  onInterimTranscript: (text: string, channel: AudioChannelRole, runCueCheck?: boolean) => void;
   onSendCommand: (command: string) => Promise<void>;
   onUpdateSettings: (patch: Record<string, unknown>) => Promise<void>;
   onProjectSlide: (slide?: ProjectionSlide, target?: 'live' | 'preview') => Promise<void>;
@@ -95,8 +97,10 @@ export function DirectorWorkspace({
   announcements,
   schedule,
   transcripts,
+  liveInterim,
   isAnalyzing,
   onAnalyzeTranscript,
+  onInterimTranscript,
   onSendCommand,
   onUpdateSettings,
   onProjectSlide,
@@ -393,6 +397,21 @@ export function DirectorWorkspace({
         </div>
       </div>
 
+      {(isListening || liveInterim) && (
+        <div className="bg-[#12151D] border border-emerald-500/30 rounded-lg px-4 py-2 flex items-center gap-3 text-xs">
+          <span className="inline-flex items-center gap-1.5 font-bold uppercase tracking-wider text-emerald-400 shrink-0">
+            <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+            Live Transcript ({liveInterim?.channel || serviceState.activeChannel})
+          </span>
+          <p className="text-[#F4F5F7] flex-1 min-w-0 leading-relaxed">
+            {liveInterim?.text || transcripts[transcripts.length - 1]?.text || 'Listening live… speak clearly to see words appear instantly.'}
+            {liveInterim?.text && (
+              <span className="inline-block w-1.5 h-3.5 bg-[#D4A853] ml-1 align-middle animate-pulse" />
+            )}
+          </p>
+        </div>
+      )}
+
       {/* TOP WORKSPACE: Schedule (Left) + Preview Stage (Middle) + Live Stage (Right) */}
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-stretch">
         {/* 1. SERVICE SCHEDULE (EasyWorship Left Column) */}
@@ -657,6 +676,7 @@ export function DirectorWorkspace({
                   activeChannel={serviceState.activeChannel}
                   onChannelChange={(channel) => onUpdateSettings({ activeChannel: channel })}
                   onTranscriptReceived={(text, channel) => onAnalyzeTranscript(text, channel)}
+                  onInterimTranscript={onInterimTranscript}
                   onListeningStateChange={setIsListening}
                   externalToggleSignal={micToggleSignal}
                 />
@@ -765,11 +785,31 @@ export function DirectorWorkspace({
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                 <div className="bg-[#0B0D11] border border-white/10 rounded-lg p-3 space-y-2">
-                  <h4 className="text-xs font-semibold text-white">Live Heard Transcript</h4>
+                  <div className="flex items-center justify-between gap-2">
+                    <h4 className="text-xs font-semibold text-white">Live Heard Transcript</h4>
+                    {(isListening || liveInterim) && (
+                      <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-emerald-400">
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                        Live Stream
+                      </span>
+                    )}
+                  </div>
                   <div className="max-h-[210px] overflow-y-auto divide-y divide-white/8 pr-1">
-                    {transcripts.length === 0 ? (
+                    {liveInterim && (
+                      <div className="py-2 space-y-0.5 bg-[#D4A853]/10 -mx-1.5 px-1.5 rounded">
+                        <div className="flex justify-between text-[10px] text-emerald-400 font-semibold">
+                          <span>{liveInterim.channel} · Hearing Live</span>
+                          <span className="font-mono-tabular">NOW</span>
+                        </div>
+                        <p className="text-xs text-[#F7DF9C]">
+                          {liveInterim.text}
+                          <span className="inline-block w-1.5 h-3 bg-[#D4A853] ml-1 align-middle animate-pulse" />
+                        </p>
+                      </div>
+                    )}
+                    {transcripts.length === 0 && !liveInterim ? (
                       <p className="text-xs text-neutral-500 py-8 text-center">
-                        Speak any Bible reference, quotation/paraphrase (no ref needed), or hymn title/number (e.g. “SS&amp;S 120”) with Auto-Listen ON.
+                        Speak any speech, Bible reference, quotation/paraphrase (no ref needed), or hymn title/number (e.g. “SS&amp;S 120”) with Auto-Listen ON.
                       </p>
                     ) : (
                       [...transcripts].reverse().map((tr) => (

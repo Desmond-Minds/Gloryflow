@@ -20,8 +20,18 @@ import {
   audioAi,
   createProviderRegistry,
   extractGeminiErrorMessage,
+  isGeminiConfigured,
+  isHuggingFaceConfigured,
   resolveModelForTask,
 } from './aiClient.ts';
+import {
+  buildOfflineExtractiveSummary,
+  generateOfflineSanctuarySvg,
+  tryHuggingFaceImage,
+  tryHuggingFaceSummary,
+  tryLocalOllamaSummary,
+  tryLocalStableDiffusion,
+} from './openSourceAi.ts';
 import {
   buildScriptureSlide,
   buildScriptureSlideAsync,
@@ -738,6 +748,186 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
     };
   }
 
+  let lastInterimSig = '';
+  let lastInterimAt = 0;
+
+  /**
+   * Millisecond Interim Suggestion Route (<10ms):
+   * Evaluates live partial speech (interim text) to surface Bible verses, quotes, and hymns
+   * BEFORE the speaker finishes the sentence, without polluting finalized transcript history.
+   */
+  router.post('/analyze/interim', async (req, res) => {
+    const started = Date.now();
+    const { text, channel } = req.body as {
+      text: string;
+      channel?: AudioChannelRole;
+    };
+    const clean = (text || '').trim();
+    if (!clean || clean.length < 4) {
+      res.json({ matched: false, latencyMs: Date.now() - started });
+      return;
+    }
+
+    const store = engine.getStore();
+    const activeChannel = channel || store.serviceState.activeChannel;
+    const timestamp = new Date().toISOString();
+    const dualTrans = store.serviceState.dualTranslationEnabled ? 'WEB' : undefined;
+
+    let changed = false;
+    let matchedTitle = '';
+
+    // 1. Explicit spoken Bible reference in partial speech (e.g. "John 3:16" / "Romans chapter 8 verse 28")
+    const parsedRef = bibleStore.parseSpokenReference(clean);
+    if (parsedRef) {
+      const sig = `ref:${parsedRef.book}:${parsedRef.chapter}:${parsedRef.verse}`;
+      if (sig === lastInterimSig && Date.now() - lastInterimAt < 2500) {
+        res.json({ matched: false, deduplicated: true, latencyMs: Date.now() - started });
+        return;
+      }
+      const primaryTrans = parsedRef.translation || 'KJV';
+      const slide = await buildScriptureSlideAsync(
+        parsedRef.book,
+        parsedRef.chapter,
+        parsedRef.verse,
+        primaryTrans,
+        dualTrans
+      );
+      if (slide) {
+        lastInterimSig = sig;
+        lastInterimAt = Date.now();
+        matchedTitle = slide.title;
+        const shouldAutoProject = store.serviceState.autonomyMode !== 'manual';
+        engine.applySlideToPreviewOrLive(slide, shouldAutoProject);
+        store.serviceState.queuedSuggestions = store.serviceState.queuedSuggestions.filter(
+          (existing) => existing.title !== slide.title
+        );
+        engine.enqueueSuggestion(slide);
+        changed = true;
+      }
+    } else {
+      // 2. Spoken hymnal cue or live lyric match
+      const spokenHymn = songStore.findHymnBySpokenInstruction(clean);
+      const isWorshipCtx =
+        ['Worship leader', 'Choir', 'Congregational microphone', 'Instruments'].includes(activeChannel) ||
+        ['High-energy praise', 'Slow worship', 'Congregational hymns', 'Choir ministration'].includes(
+          store.serviceState.currentStage
+        ) ||
+        store.serviceState.liveSlide.type === 'hymn' ||
+        store.serviceState.liveSlide.type === 'lyric';
+
+      if (
+        spokenHymn &&
+        (spokenHymn.matchReason === 'number' ||
+          spokenHymn.matchReason === 'hymnal_title' ||
+          spokenHymn.matchReason === 'title_cue')
+      ) {
+        const targetIdx = Math.min(
+          spokenHymn.song.sections.length - 1,
+          Math.max(0, spokenHymn.requestedSectionIndex ?? 0)
+        );
+        const sec = spokenHymn.song.sections[targetIdx];
+        const sig = `hymn:${spokenHymn.song.id}:${sec.id}`;
+        if (sig !== lastInterimSig || Date.now() - lastInterimAt >= 2500) {
+          lastInterimSig = sig;
+          lastInterimAt = Date.now();
+          matchedTitle = spokenHymn.song.title;
+          const nextLine = sec.lines[1] || spokenHymn.song.sections[targetIdx + 1]?.lines[0] || null;
+          const slide = buildSongSectionSlide(spokenHymn.song, sec, 0, nextLine);
+          slide.confidence = 0.95;
+          engine.applySlideToPreviewOrLive(slide, store.serviceState.autonomyMode !== 'manual');
+          changed = true;
+        }
+      } else {
+        // 3. Fast Bible quotation / paraphrase candidate detection (no reference required)
+        const quoteMatches = bibleStore.findPossibleVersesFromQuote(clean, 'KJV', 3, {
+          strictLiveMode: true,
+        });
+        if (quoteMatches.length > 0) {
+          const top = quoteMatches[0];
+          const sig = `quote:${top.book}:${top.chapter}:${top.verse}`;
+          if (sig !== lastInterimSig || Date.now() - lastInterimAt >= 2200) {
+            lastInterimSig = sig;
+            lastInterimAt = Date.now();
+            matchedTitle = `${top.book} ${top.chapter}:${top.verse}`;
+            const builtSlides: ProjectionSlide[] = [];
+            for (const qm of quoteMatches) {
+              const s = await buildScriptureSlideAsync(
+                qm.book,
+                qm.chapter,
+                qm.verse,
+                qm.translation,
+                dualTrans
+              );
+              if (s) {
+                s.confidence = qm.score;
+                s.subtitle = `${qm.book} ${qm.chapter}:${qm.verse} · ${qm.translation} · ${Math.round(
+                  qm.score * 100
+                )}% Suggested`;
+                s.verifiedSource =
+                  qm.matchType === 'verbatim_quote'
+                    ? `Bible Quote Match (${qm.translation})`
+                    : `Suggested Paraphrase (${qm.translation})`;
+                s.timestamp = timestamp;
+                builtSlides.push(s);
+              }
+            }
+            for (let i = builtSlides.length - 1; i >= 0; i--) {
+              const sugSlide = builtSlides[i];
+              store.serviceState.queuedSuggestions = store.serviceState.queuedSuggestions.filter(
+                (existing) => existing.title !== sugSlide.title
+              );
+              engine.enqueueSuggestion(sugSlide);
+            }
+            if (builtSlides[0]) {
+              store.serviceState.previewSlide = builtSlides[0];
+              if (
+                store.serviceState.autonomyMode === 'autonomous' &&
+                top.score >= 0.9 &&
+                top.matchedKeywords >= 6
+              ) {
+                engine.applySlideToPreviewOrLive(builtSlides[0], true);
+              }
+            }
+            changed = true;
+          }
+        } else if (isWorshipCtx) {
+          const lyricMatch = songStore.alignLiveLyrics(
+            clean,
+            store.serviceState.lyricSync.songId,
+            store.serviceState.lyricSync.sectionId
+          );
+          if (lyricMatch && lyricMatch.confidence >= 0.62) {
+            const sig = `lyric:${lyricMatch.song.id}:${lyricMatch.section.id}:${lyricMatch.lineIndex}`;
+            if (sig !== lastInterimSig || Date.now() - lastInterimAt >= 2000) {
+              lastInterimSig = sig;
+              lastInterimAt = Date.now();
+              matchedTitle = lyricMatch.song.title;
+              const slide = buildSongSectionSlide(
+                lyricMatch.song,
+                lyricMatch.section,
+                lyricMatch.lineIndex,
+                lyricMatch.nextLineText
+              );
+              slide.confidence = lyricMatch.confidence;
+              engine.applySlideToPreviewOrLive(slide, false);
+              changed = true;
+            }
+          }
+        }
+      }
+    }
+
+    if (changed) {
+      engine.persist();
+    }
+    res.json({
+      matched: changed,
+      matchedTitle,
+      latencyMs: Date.now() - started,
+      serviceState: changed ? store.serviceState : undefined,
+    });
+  });
+
   /**
    * Ultra-Fast Instant Projection Route (<15ms for offline/cached items).
    * Never blocks on cloud LLM calls so verses, lyrics, hymns, and commands fire immediately.
@@ -783,12 +973,27 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
     }
 
     const store = engine.getStore();
-    if (store.serviceState.engineMode === 'offline') {
+    if (store.serviceState.engineMode === 'offline' || !isGeminiConfigured()) {
+      const localRecap =
+        (await tryLocalOllamaSummary(store.sermon, store.transcripts)) ||
+        (store.serviceState.engineMode !== 'offline' && isHuggingFaceConfigured()
+          ? await tryHuggingFaceSummary(store.sermon, store.transcripts)
+          : null) ||
+        buildOfflineExtractiveSummary(store.sermon, store.transcripts);
+
+      if (localRecap.centralMessage) {
+        store.sermon.liveSummary = localRecap.centralMessage;
+      }
+      if (localRecap.majorPoints.length > 0) {
+        store.sermon.keyTakeaways = localRecap.majorPoints;
+      }
+      engine.persist();
       res.json({
         serviceState: store.serviceState,
         sermon: store.sermon,
         announcements: store.announcements,
-        aiSummaryApplied: false,
+        aiSummaryApplied: true,
+        providerUsed: localRecap.providerUsed,
       });
       return;
     }
@@ -1751,56 +1956,95 @@ Current Stage: ${s.currentStage}`,
     }
   });
 
-  // Generate Final Sermon Recap + Editable Social Captions
+  // Generate Final Sermon Recap + Editable Social Captions (Gemini, HuggingFace, Local Ollama, or Built-in Offline Summarizer)
   router.post('/ai/sermon-recap', async (_req, res) => {
     const store = engine.getStore();
+    const isOffline = store.serviceState.engineMode === 'offline';
+    const selected = store.selectedProviders.sermon_intelligence;
     const sermonTranscripts = store.transcripts
       .filter((t) => t.channel === 'Pastor' || t.channel === 'Master sound mixer')
       .slice(-30)
       .map((t) => t.text)
       .join('\n');
 
-    try {
-      const interaction = await ai.interactions.create({
-        model: 'gemini-4-hydrogen',
-        system_instruction: 'Create a polished final sermon recap and editable social media caption from the sermon data. Never publish externally.',
-        input: `Title: ${store.sermon.title}\nSpeaker: ${store.sermon.speaker}\nTheme: ${store.sermon.centralTheme}\nTakeaways: ${store.sermon.keyTakeaways.join('; ')}\nQuotes: ${store.sermon.quotes.map((q) => q.text).join(' | ')}\nRecent Transcripts:\n${sermonTranscripts}`,
-        generation_config: { thinking_level: 'medium' },
-        store: false,
-        response_format: {
-          type: 'text',
-          mime_type: 'application/json',
-          schema: {
-            type: 'object',
-            properties: {
-              centralMessage: { type: 'string' },
-              closingMessage: { type: 'string' },
-              majorPoints: { type: 'array', items: { type: 'string' } },
-              socialCaption: { type: 'string' },
-            },
-            required: ['centralMessage', 'closingMessage', 'majorPoints', 'socialCaption'],
-          },
-        },
-      });
-      const recap = JSON.parse(interaction.output_text || '{}') as {
-        centralMessage: string;
-        closingMessage: string;
-        majorPoints: string[];
-        socialCaption: string;
-      };
+    const applyRecap = (recap: {
+      centralMessage: string;
+      closingMessage: string;
+      majorPoints: string[];
+      socialCaption: string;
+      providerUsed?: string;
+    }) => {
       store.sermon.liveSummary = recap.centralMessage;
       if (recap.majorPoints?.length) {
         store.sermon.keyTakeaways = recap.majorPoints;
       }
       engine.persist();
-      res.json({ recap, sermon: store.sermon });
-    } catch (err) {
-      const mapped = extractGeminiErrorMessage(err);
-      res.status(mapped.status).json({ error: mapped.message });
+      res.json({ recap, sermon: store.sermon, providerUsed: recap.providerUsed });
+    };
+
+    if (!isOffline && isGeminiConfigured() && selected !== 'ollama-local-llm' && selected !== 'huggingface-open-source') {
+      try {
+        const interaction = await ai.interactions.create({
+          model: 'gemini-4-hydrogen',
+          system_instruction: 'Create a polished final sermon recap and editable social media caption from the sermon data. Never publish externally.',
+          input: `Title: ${store.sermon.title}\nSpeaker: ${store.sermon.speaker}\nTheme: ${store.sermon.centralTheme}\nTakeaways: ${store.sermon.keyTakeaways.join('; ')}\nQuotes: ${store.sermon.quotes.map((q) => q.text).join(' | ')}\nRecent Transcripts:\n${sermonTranscripts}`,
+          generation_config: { thinking_level: 'medium' },
+          store: false,
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: {
+              type: 'object',
+              properties: {
+                centralMessage: { type: 'string' },
+                closingMessage: { type: 'string' },
+                majorPoints: { type: 'array', items: { type: 'string' } },
+                socialCaption: { type: 'string' },
+              },
+              required: ['centralMessage', 'closingMessage', 'majorPoints', 'socialCaption'],
+            },
+          },
+        });
+        const recap = JSON.parse(interaction.output_text || '{}') as {
+          centralMessage: string;
+          closingMessage: string;
+          majorPoints: string[];
+          socialCaption: string;
+        };
+        applyRecap({ ...recap, providerUsed: 'Gemini 4 Hydrogen' });
+        return;
+      } catch {
+        // Fall through cleanly to local Ollama / HuggingFace / Built-in Offline Summarizer
+      }
     }
+
+    if (!isOffline && isHuggingFaceConfigured() && selected === 'huggingface-open-source') {
+      const hfRecap = await tryHuggingFaceSummary(store.sermon, store.transcripts);
+      if (hfRecap) {
+        applyRecap(hfRecap);
+        return;
+      }
+    }
+
+    const ollamaRecap = await tryLocalOllamaSummary(store.sermon, store.transcripts);
+    if (ollamaRecap) {
+      applyRecap(ollamaRecap);
+      return;
+    }
+
+    if (!isOffline && isHuggingFaceConfigured()) {
+      const hfRecap = await tryHuggingFaceSummary(store.sermon, store.transcripts);
+      if (hfRecap) {
+        applyRecap(hfRecap);
+        return;
+      }
+    }
+
+    const offlineRecap = buildOfflineExtractiveSummary(store.sermon, store.transcripts);
+    applyRecap(offlineRecap);
   });
 
-  // Intelligent Visual Background Composer (generates clean, high-contrast sanctuary SVG artwork)
+  // Intelligent Visual Background Composer (Gemini, HuggingFace FLUX.1, Local Stable Diffusion, or Built-in Offline Sanctuary SVG)
   router.post('/ai/generate-visual', async (req, res) => {
     const { moodPrompt, stage } = req.body as { moodPrompt: string; stage?: ServiceStage };
     if (!moodPrompt) {
@@ -1808,34 +2052,67 @@ Current Stage: ${s.currentStage}`,
       return;
     }
 
-    try {
-      const interaction = await ai.interactions.create({
-        model: 'gemini-4-hydrogen',
-        system_instruction: `Design an atmospheric 16:9 sanctuary presentation backdrop SVG (viewBox="0 0 1600 900").
+    const store = engine.getStore();
+    const s = store.serviceState;
+    const isOffline = s.engineMode === 'offline';
+    const selected = store.selectedProviders.visual_composition;
+
+    const applyBackdrop = (backdrop: string, providerUsed: string) => {
+      s.previewSlide = { ...s.previewSlide, customSvgBackdrop: backdrop };
+      engine.persist();
+      res.json({ svg: backdrop, providerUsed, serviceState: s });
+    };
+
+    if (!isOffline && selected === 'huggingface-open-source' && isHuggingFaceConfigured()) {
+      const hfImg = await tryHuggingFaceImage(moodPrompt, stage);
+      if (hfImg) {
+        applyBackdrop(hfImg, 'Hugging Face Open-Source FLUX.1');
+        return;
+      }
+    }
+
+    if (!isOffline && isGeminiConfigured() && selected !== 'local-sd-visual' && selected !== 'huggingface-open-source') {
+      try {
+        const interaction = await ai.interactions.create({
+          model: 'gemini-4-hydrogen',
+          system_instruction: `Design an atmospheric 16:9 sanctuary presentation backdrop SVG (viewBox="0 0 1600 900").
 Rules:
 - Deep low-key dark background (#080b12 to #1a2234) so white congregation lyrics in the center remain 100% legible.
 - Use subtle SVG radial gradients, soft light shafts, gentle organic waves or geometric sanctuary arches.
 - Zero text inside the SVG, zero harsh neon, zero cartoon objects.
 - Return ONLY raw valid <svg ...>...</svg> markup.`,
-        input: `Stage: ${stage || 'Slow worship'}\nVisual Mood Prompt: ${moodPrompt}`,
-        generation_config: { thinking_level: 'low' },
-        store: false,
-      });
+          input: `Stage: ${stage || 'Slow worship'}\nVisual Mood Prompt: ${moodPrompt}`,
+          generation_config: { thinking_level: 'low' },
+          store: false,
+        });
 
-      const raw = interaction.output_text || '';
-      const svgMatch = raw.match(/<svg[\s\S]*<\/svg>/i);
-      if (!svgMatch) {
-        res.status(422).json({ error: 'Could not extract valid SVG backdrop from AI response.' });
+        const raw = interaction.output_text || '';
+        const svgMatch = raw.match(/<svg[\s\S]*<\/svg>/i);
+        if (svgMatch) {
+          applyBackdrop(svgMatch[0], 'Gemini 4 Hydrogen');
+          return;
+        }
+      } catch {
+        // Fall through cleanly to Local Stable Diffusion / Hugging Face / Offline Sanctuary Art
+      }
+    }
+
+    const localSdImg = await tryLocalStableDiffusion(moodPrompt, stage);
+    if (localSdImg) {
+      applyBackdrop(localSdImg, 'Local Open-Source Stable Diffusion');
+      return;
+    }
+
+    if (!isOffline && isHuggingFaceConfigured()) {
+      const hfImg = await tryHuggingFaceImage(moodPrompt, stage);
+      if (hfImg) {
+        applyBackdrop(hfImg, 'Hugging Face Open-Source FLUX.1');
         return;
       }
-      const s = engine.getState();
-      s.previewSlide = { ...s.previewSlide, customSvgBackdrop: svgMatch[0] };
-      engine.persist();
-      res.json({ svg: svgMatch[0], serviceState: s });
-    } catch (err) {
-      const mapped = extractGeminiErrorMessage(err);
-      res.status(mapped.status).json({ error: mapped.message });
     }
+
+    const offlineSvg = generateOfflineSanctuarySvg(moodPrompt, stage);
+    applyBackdrop(offlineSvg, 'Built-in Offline Sanctuary Art Engine');
   });
 
   // Verified Bible Search, Offline Pack Cache & Import

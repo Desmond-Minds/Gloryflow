@@ -48,7 +48,16 @@ export type IntelligenceCategory =
 
 export interface ProviderModelOption {
   id: string;
-  provider: 'Google AI' | 'OpenAI' | 'Deepgram' | 'AssemblyAI' | 'Azure AI Speech' | 'Local Fallback';
+  provider:
+    | 'Google AI'
+    | 'Hugging Face (Open Source)'
+    | 'OpenAI'
+    | 'Deepgram'
+    | 'AssemblyAI'
+    | 'Azure AI Speech'
+    | 'Open-Source Local (Ollama)'
+    | 'Open-Source Local (SD / SVG)'
+    | 'Local Fallback';
   modelId: string;
   label: string;
   categories: IntelligenceCategory[];

@@ -43,10 +43,18 @@ export function StageCanvas({
     >
       {/* Background visual image or custom AI-generated SVG composition */}
       {slide.customSvgBackdrop ? (
-        <div
-          className="absolute inset-0 w-full h-full opacity-90 [&>svg]:w-full [&>svg]:h-full [&>svg]:object-cover"
-          dangerouslySetInnerHTML={{ __html: slide.customSvgBackdrop }}
-        />
+        slide.customSvgBackdrop.startsWith('data:image/') ? (
+          <img
+            src={slide.customSvgBackdrop}
+            alt={slide.title}
+            className="absolute inset-0 w-full h-full object-cover opacity-90"
+          />
+        ) : (
+          <div
+            className="absolute inset-0 w-full h-full opacity-90 [&>svg]:w-full [&>svg]:h-full [&>svg]:object-cover"
+            dangerouslySetInnerHTML={{ __html: slide.customSvgBackdrop }}
+          />
+        )
       ) : theme.imageUrl ? (
         <img
           src={theme.imageUrl}

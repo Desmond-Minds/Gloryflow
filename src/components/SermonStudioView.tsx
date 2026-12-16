@@ -32,6 +32,7 @@ export function SermonStudioView({
     closingMessage: string;
     majorPoints: string[];
     socialCaption: string;
+    providerUsed?: string;
   } | null>(null);
   const [generatingRecap, setGeneratingRecap] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -50,12 +51,16 @@ export function SermonStudioView({
       const resp = await fetch('/api/ai/sermon-recap', { method: 'POST' });
       const data = (await resp.json()) as {
         recap?: typeof recapDraft;
+        providerUsed?: string;
         error?: string;
       };
       if (!resp.ok) {
         setErrorMsg(data.error || 'Failed to generate sermon recap');
       } else if (data.recap) {
-        setRecapDraft(data.recap);
+        setRecapDraft({
+          ...data.recap,
+          providerUsed: data.providerUsed || data.recap.providerUsed,
+        });
         await onRefreshState();
       }
     } catch (err) {
@@ -196,9 +201,16 @@ export function SermonStudioView({
 
           {recapDraft && (
             <div className="bg-[#0B0D11] border border-[#D4A853]/30 rounded-md p-4 space-y-3">
-              <p className="text-xs font-semibold text-[#D4A853]">
-                Final Sermon Recap & Editable Social Caption Draft
-              </p>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs font-semibold text-[#D4A853]">
+                  Final Sermon Recap &amp; Editable Social Caption Draft
+                </p>
+                {recapDraft.providerUsed && (
+                  <span className="text-[11px] text-emerald-400">
+                    {recapDraft.providerUsed}
+                  </span>
+                )}
+              </div>
               <p className="text-xs text-neutral-200">{recapDraft.centralMessage}</p>
               <ul className="list-disc list-inside text-xs text-neutral-300 space-y-1">
                 {recapDraft.majorPoints.map((pt, i) => (

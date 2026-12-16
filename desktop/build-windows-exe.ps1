@@ -34,8 +34,8 @@ New-Item -ItemType Directory -Force -Path "dist-server" | Out-Null
 npx --yes esbuild server.ts --bundle --platform=node --format=esm --outfile=dist-server/server.mjs --packages=external
 Assert-LastExitCode "esbuild server bundle"
 
-Write-Host "=== Step 2: Installing offline speech tools & downloading Whisper AI model (~1.5 GB) ===" -ForegroundColor Cyan
-New-Item -ItemType Directory -Force -Path "desktop/models/faster-whisper-medium" | Out-Null
+Write-Host "=== Step 2: Installing offline speech tools & downloading fast Whisper AI model (~145 MB) ===" -ForegroundColor Cyan
+New-Item -ItemType Directory -Force -Path "desktop/models/faster-whisper-base" | Out-Null
 New-Item -ItemType Directory -Force -Path "desktop/sidecar-bin" | Out-Null
 
 & $PyCmd -m pip install --upgrade pip
@@ -44,9 +44,9 @@ Assert-LastExitCode "pip upgrade"
 & $PyCmd -m pip install faster-whisper websockets numpy huggingface_hub pyinstaller
 Assert-LastExitCode "pip install whisper packages"
 
-& $PyCmd -c "from huggingface_hub import snapshot_download; snapshot_download('Systran/faster-whisper-medium.en', local_dir='desktop/models/faster-whisper-medium')"
-Assert-LastExitCode "download faster-whisper-medium model"
-Remove-Item -Recurse -Force "desktop/models/faster-whisper-medium/.cache" -ErrorAction SilentlyContinue
+& $PyCmd -c "from huggingface_hub import snapshot_download; snapshot_download('Systran/faster-whisper-base.en', local_dir='desktop/models/faster-whisper-base')"
+Assert-LastExitCode "download faster-whisper-base model"
+Remove-Item -Recurse -Force "desktop/models/faster-whisper-base/.cache" -ErrorAction SilentlyContinue
 
 Write-Host "=== Step 3: Building standalone offline Whisper sidecar (.exe) ===" -ForegroundColor Cyan
 & $PyCmd -m PyInstaller --noconfirm --onefile --collect-all faster_whisper --collect-all ctranslate2 --exclude-module tkinter --exclude-module matplotlib --exclude-module scipy --exclude-module PIL --exclude-module pytest --distpath "desktop/sidecar-bin" --name "whisper-sidecar" "desktop/whisper-sidecar.py"

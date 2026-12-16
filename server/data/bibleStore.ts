@@ -1065,22 +1065,31 @@ export class VerifiedBibleStore {
 
     // Gather candidate verse indices with hit count across query concept groups
     const candidateConceptHits = new Map<number, number>();
+    let indexedConceptCount = 0;
     for (const grp of conceptGroups) {
       const hitDocsForGroup = new Set<number>();
+      let groupIndexed = false;
       for (const tok of grp) {
         const postings = this.quotePostings.get(tok);
         if (!postings) continue;
+        groupIndexed = true;
         for (let i = 0; i < postings.length; i++) {
           hitDocsForGroup.add(postings[i]);
         }
       }
+      if (groupIndexed) indexedConceptCount++;
       for (const docIdx of hitDocsForGroup) {
         candidateConceptHits.set(docIdx, (candidateConceptHits.get(docIdx) || 0) + 1);
       }
     }
 
-    const minCandidateHits =
-      conceptGroups.length >= 5 ? 3 : conceptGroups.length >= 2 ? 2 : 1;
+    const minCandidateHits = isFamousShortPhrase
+      ? 1
+      : indexedConceptCount >= 5
+      ? 3
+      : indexedConceptCount >= 2
+      ? 2
+      : 1;
 
     const queryBigrams: string[] = [];
     for (let i = 0; i < conceptGroups.length - 1; i++) {
@@ -1103,7 +1112,7 @@ export class VerifiedBibleStore {
       return idf;
     });
 
-    const scored: Array<{ entry: QuoteIndexEntry; score: number; matchedKeywords: number; verbatim: boolean }> = [];
+    const scored: Array<{ entry: QuoteIndexEntry; score: number; rawScore: number; matchedKeywords: number; verbatim: boolean }> = [];
 
     for (const [docIdx, postingHits] of candidateConceptHits.entries()) {
       if (postingHits < minCandidateHits) continue;
@@ -1161,19 +1170,27 @@ export class VerifiedBibleStore {
         if (idfCoverage < 0.72) score *= 0.82;
       }
 
+      const isVerbatim = exactSubstring || (conceptCoverage >= 0.82 && bigramRatio >= 0.5);
+      const rawScore = score + (exactSubstring ? 0.15 : 0);
       const clamped = Math.min(0.99, Number(score.toFixed(2)));
       const minThreshold = strictLive ? 0.54 : 0.36;
       if (clamped >= minThreshold) {
         scored.push({
           entry,
           score: clamped,
+          rawScore,
           matchedKeywords: matchedCount,
-          verbatim: exactSubstring || (conceptCoverage >= 0.82 && bigramRatio >= 0.5),
+          verbatim: isVerbatim,
         });
       }
     }
 
-    scored.sort((a, b) => b.score - a.score || b.matchedKeywords - a.matchedKeywords);
+    scored.sort(
+      (a, b) =>
+        (b.verbatim ? 1 : 0) - (a.verbatim ? 1 : 0) ||
+        b.rawScore - a.rawScore ||
+        b.matchedKeywords - a.matchedKeywords
+    );
 
     const results: BibleQuoteMatch[] = [];
     for (const item of scored.slice(0, limit)) {

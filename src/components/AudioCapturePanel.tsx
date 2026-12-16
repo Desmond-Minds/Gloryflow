@@ -55,10 +55,14 @@ const CHANNELS: AudioChannelRole[] = [
   'Master sound mixer',
 ];
 
+const isElectronEnv =
+  typeof navigator !== 'undefined' && /Electron/i.test(navigator.userAgent);
+
 interface AudioCapturePanelProps {
   activeChannel: AudioChannelRole;
   onChannelChange: (channel: AudioChannelRole) => void;
   onTranscriptReceived: (text: string, channel: AudioChannelRole, isFinal: boolean) => void;
+  onInterimTranscript?: (text: string, channel: AudioChannelRole, runCueCheck?: boolean) => void;
   onListeningStateChange?: (listening: boolean) => void;
   externalToggleSignal?: number;
 }
@@ -67,12 +71,15 @@ export function AudioCapturePanel({
   activeChannel,
   onChannelChange,
   onTranscriptReceived,
+  onInterimTranscript,
   onListeningStateChange,
   externalToggleSignal = 0,
 }: AudioCapturePanelProps) {
   const [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
   const [selectedDeviceId, setSelectedDeviceId] = useState<string>('');
-  const [voiceEngine, setVoiceEngine] = useState<VoiceEngineType>('instant_local');
+  const [voiceEngine, setVoiceEngine] = useState<VoiceEngineType>(
+    isElectronEnv ? 'local_whisper' : 'instant_local'
+  );
   const [isStreaming, setIsStreaming] = useState(false);
   const [wsConnected, setWsConnected] = useState(false);
   const [noiseSuppression, setNoiseSuppression] = useState(true);
@@ -89,6 +96,9 @@ export function AudioCapturePanel({
   const onTranscriptRef = useRef(onTranscriptReceived);
   onTranscriptRef.current = onTranscriptReceived;
 
+  const onInterimRef = useRef(onInterimTranscript);
+  onInterimRef.current = onInterimTranscript;
+
   const isStreamingRef = useRef(false);
   const wsRef = useRef<WebSocket | null>(null);
   const recognitionRef = useRef<BrowserSpeechRecognition | null>(null);
@@ -100,7 +110,9 @@ export function AudioCapturePanel({
   const finalBufferRef = useRef<string>('');
   const flushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastDispatchedRef = useRef<{ text: string; at: number }>({ text: '', at: 0 });
-  const interimTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastInterimSentRef = useRef<{ text: string; at: number }>({ text: '', at: 0 });
+  const interimThrottleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const latestInterimRef = useRef<string>('');
   const prevSignalRef = useRef<number>(externalToggleSignal);
 
   useEffect(() => {
@@ -161,28 +173,53 @@ export function AudioCapturePanel({
       /\b(?:next\s+(?:verse|stanza)|previous\s+(?:verse|stanza)|stanza\s+\w+|refrain|chorus|hymn(?:book|al)?\s+(?:number\s+)?\w+|ss&s\s+\w+|s\.?\s*s\.?\s*(?:&|and)\s*s\.?\s+\w+|sacred\s+songs\s+(?:and\s+)?solos?\s+\w+|baptist\s+(?:hymnal\s+)?\w+|methodist\s+(?:hymnal\s+)?\w+|advent\s+(?:hymnal\s+)?\w+)\b/i.test(
         finalBufferRef.current
       ) ||
-      finalBufferRef.current.split(/\s+/).length >= 8;
+      finalBufferRef.current.split(/\s+/).length >= 7;
 
     if (looksComplete) {
       flushTranscriptBuffer();
     } else {
-      flushTimerRef.current = setTimeout(flushTranscriptBuffer, 320);
+      flushTimerRef.current = setTimeout(flushTranscriptBuffer, 180);
     }
   }
 
-  function checkFastInterimTrigger(interim: string) {
-    if (interimTimerRef.current) clearTimeout(interimTimerRef.current);
-    const hasActionableCue =
-      /\b(?:chapter\s+\w+|verse\s+\w+|\d+:\d+|next\s+(?:verse|stanza)|previous\s+(?:verse|stanza)|stanza\s+\w+|refrain|chorus|hymn(?:book|al)?|ss&s|s\.?\s*s\.?\s*(?:&|and)\s*s\.?|sacred\s+songs|sankey|baptist|methodist|anglican|redemption|advent|christ\s+in\s+song|let'?s\s+sing|blackout|unblank|bible\s+says|scripture\s+says|word\s+of\s+god\s+says|as\s+it\s+is\s+written|for\s+god\s+so\s+loved|lord\s+is\s+my\s+shepherd|walk\s+through\s+the\s+valley|fear\s+no\s+evil|no\s+weapon\s+formed|all\s+things\s+work\s+together|do\s+all\s+things\s+through\s+christ|substance\s+of\s+things\s+hoped|assurance\s+of\s+things\s+hoped|plans\s+i\s+have\s+for\s+you|thoughts\s+that\s+i\s+think|be\s+still\s+and\s+know|love\s+is\s+patient|charity\s+suffereth|cast\s+all\s+your|seek\s+ye\s+first|come\s+unto\s+me|trust\s+in\s+the\s+lord|renew\s+their\s+strength|wings\s+as\s+eagles|by\s+his\s+stripes|greater\s+is\s+he|we\s+walk\s+by\s+faith|wages\s+of\s+sin|i\s+am\s+the\s+way|joy\s+of\s+the\s+lord)\b/i.test(
-        interim
+  function emitLiveInterim(interim: string) {
+    const clean = interim.trim();
+    latestInterimRef.current = clean;
+    if (!clean) {
+      onInterimRef.current?.('', activeChannelRef.current, false);
+      return;
+    }
+
+    const now = Date.now();
+    const isUrgentCue =
+      /\b(?:\d+:\d+|chapter\s+\w+|verse\s+\w+|next\s+(?:verse|stanza)|previous\s+(?:verse|stanza)|stanza\s+\w+|ss&s|sacred\s+songs|blackout|unblank)\b/i.test(
+        clean
       );
-    if (hasActionableCue && !isDuplicateRecent(interim)) {
-      interimTimerRef.current = setTimeout(() => {
-        if (interim && !isDuplicateRecent(interim)) {
-          lastDispatchedRef.current = { text: interim, at: Date.now() };
-          onTranscriptRef.current(interim, activeChannelRef.current, true);
+    const elapsed = now - lastInterimSentRef.current.at;
+    const isDifferent = clean !== lastInterimSentRef.current.text;
+
+    if (clean.length >= 4 && isDifferent && (isUrgentCue || elapsed >= 140)) {
+      if (interimThrottleTimerRef.current) {
+        clearTimeout(interimThrottleTimerRef.current);
+        interimThrottleTimerRef.current = null;
+      }
+      lastInterimSentRef.current = { text: clean, at: now };
+      onInterimRef.current?.(clean, activeChannelRef.current, true);
+      return;
+    }
+
+    // Immediate visual caption update + leading-edge trailing timer so continuous speech never starves
+    onInterimRef.current?.(clean, activeChannelRef.current, false);
+    if (clean.length >= 4 && isDifferent && !interimThrottleTimerRef.current) {
+      const waitMs = Math.max(25, 140 - elapsed);
+      interimThrottleTimerRef.current = setTimeout(() => {
+        interimThrottleTimerRef.current = null;
+        const latest = latestInterimRef.current;
+        if (latest && latest !== lastInterimSentRef.current.text) {
+          lastInterimSentRef.current = { text: latest, at: Date.now() };
+          onInterimRef.current?.(latest, activeChannelRef.current, true);
         }
-      }, 280);
+      }, waitMs);
     }
   }
 
@@ -249,6 +286,12 @@ export function AudioCapturePanel({
       if (targetEngine === 'instant_local') {
         const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
         if (!SpeechRec) {
+          if (isElectronEnv) {
+            setVoiceEngine('local_whisper');
+            stopCapture();
+            setTimeout(() => startCapture('local_whisper'), 80);
+            return;
+          }
           setErrorMsg(
             'Instant OS Speech Recognition is not supported in this browser. Switch Voice Engine to "Offline Whisper Sidecar" (Windows Desktop .exe) or "Gemini Live Cloud".'
           );
@@ -270,7 +313,7 @@ export function AudioCapturePanel({
             if (!transcript) continue;
             if (res.isFinal) {
               setInterimText('');
-              if (interimTimerRef.current) clearTimeout(interimTimerRef.current);
+              emitLiveInterim('');
               queueFinalFragment(transcript);
             } else {
               interimChunk = `${interimChunk} ${transcript}`.trim();
@@ -278,14 +321,20 @@ export function AudioCapturePanel({
           }
           if (interimChunk) {
             setInterimText(interimChunk);
-            checkFastInterimTrigger(interimChunk);
+            emitLiveInterim(interimChunk);
           }
         };
 
         rec.onerror = (ev) => {
           if (ev.error === 'network') {
+            if (isElectronEnv) {
+              setVoiceEngine('local_whisper');
+              stopCapture();
+              setTimeout(() => startCapture('local_whisper'), 120);
+              return;
+            }
             setErrorMsg(
-              'Browser speech service offline. On Windows Desktop .exe, select "Offline Whisper Sidecar" for 100% air-gapped speech recognition.'
+              'Browser speech service offline. On Windows Desktop .exe, select "Offline Whisper (.exe Sidecar)" for 100% air-gapped speech recognition.'
             );
           } else if (ev.error !== 'no-speech' && ev.error !== 'aborted') {
             setErrorMsg(`Voice recognition notice: ${ev.error}`);
@@ -313,47 +362,63 @@ export function AudioCapturePanel({
           ? 'ws://127.0.0.1:8765'
           : `${wsProto}//${window.location.host}/ws/live-audio`;
 
-      const ws = new WebSocket(wsUrl);
-      wsRef.current = ws;
+      const connectSidecarWs = (attempt = 0) => {
+        if (!isStreamingRef.current) return;
+        const ws = new WebSocket(wsUrl);
+        wsRef.current = ws;
+        let opened = false;
 
-      ws.onopen = () => {
-        if (targetEngine === 'local_whisper') {
-          setWsConnected(true);
-        }
-      };
-
-      ws.onerror = () => {
-        if (targetEngine === 'local_whisper') {
-          setErrorMsg(
-            'Offline Whisper sidecar not running at ws://127.0.0.1:8765. Start the GLORYFLOW Desktop .exe (or run python desktop/whisper-sidecar.py) to use local faster-whisper.'
-          );
-        }
-      };
-
-      ws.onmessage = (event) => {
-        try {
-          const msg = JSON.parse(event.data) as { type: string; text?: string; message?: string };
-          if (msg.type === 'connected') {
+        ws.onopen = () => {
+          opened = true;
+          if (targetEngine === 'local_whisper') {
             setWsConnected(true);
-          } else if (msg.type === 'interim' && msg.text) {
-            const interim = msg.text.trim();
-            setInterimText(interim);
-            checkFastInterimTrigger(interim);
-          } else if (msg.type === 'final' && msg.text) {
-            setInterimText('');
-            if (interimTimerRef.current) clearTimeout(interimTimerRef.current);
-            queueFinalFragment(msg.text);
-          } else if (msg.type === 'error' && msg.message) {
-            setErrorMsg(msg.message);
+            setErrorMsg(null);
           }
-        } catch {
-          // ignore
-        }
+        };
+
+        ws.onerror = () => {
+          if (targetEngine === 'local_whisper') {
+            if (!opened && attempt < 2 && isStreamingRef.current) {
+              setTimeout(() => connectSidecarWs(attempt + 1), 1200);
+              return;
+            }
+            setErrorMsg(
+              'Offline Whisper sidecar not running at ws://127.0.0.1:8765. Start the GLORYFLOW Desktop .exe (or run python desktop/whisper-sidecar.py) to use fast offline transcription.'
+            );
+          }
+        };
+
+        ws.onmessage = (event) => {
+          try {
+            const msg = JSON.parse(event.data) as { type: string; text?: string; message?: string };
+            if (msg.type === 'connected') {
+              setWsConnected(true);
+              setErrorMsg(null);
+            } else if (msg.type === 'interim' && msg.text) {
+              const interim = msg.text.trim();
+              setInterimText(interim);
+              emitLiveInterim(interim);
+            } else if (msg.type === 'final' && msg.text) {
+              setInterimText('');
+              emitLiveInterim('');
+              queueFinalFragment(msg.text);
+            } else if (msg.type === 'error' && msg.message) {
+              setErrorMsg(msg.message);
+            }
+          } catch {
+            // ignore
+          }
+        };
+
+        ws.onclose = () => {
+          if (wsRef.current === ws) setWsConnected(false);
+        };
       };
 
-      ws.onclose = () => setWsConnected(false);
+      connectSidecarWs(0);
 
-      const processor = audioCtx.createScriptProcessor(4096, 1, 1);
+      // 1024 samples @ 16kHz = 64ms ultra-low-latency audio frames
+      const processor = audioCtx.createScriptProcessor(1024, 1, 1);
       source.connect(processor);
       processor.connect(audioCtx.destination);
       processor.onaudioprocess = (e) => {
@@ -378,7 +443,11 @@ export function AudioCapturePanel({
   function stopCapture() {
     isStreamingRef.current = false;
     flushTranscriptBuffer();
-    if (interimTimerRef.current) clearTimeout(interimTimerRef.current);
+    if (interimThrottleTimerRef.current) clearTimeout(interimThrottleTimerRef.current);
+    interimThrottleTimerRef.current = null;
+    latestInterimRef.current = '';
+    setInterimText('');
+    onInterimRef.current?.('', activeChannelRef.current, false);
     if (rafRef.current) cancelAnimationFrame(rafRef.current);
     rafRef.current = null;
     if (recognitionRef.current) {
@@ -509,8 +578,8 @@ export function AudioCapturePanel({
             }}
             className="w-full bg-[#0B0D11] border border-white/10 rounded-md px-2.5 py-1.5 text-xs text-[#D4A853] font-medium"
           >
-            <option value="instant_local">Instant Local Voice (~150ms)</option>
-            <option value="local_whisper">Offline Whisper (.exe Sidecar)</option>
+            <option value="instant_local">Instant Browser / OS Voice (~120ms)</option>
+            <option value="local_whisper">Fast Offline Whisper (.exe Sidecar)</option>
             <option value="gemini_live">Gemini Live Cloud (3.5)</option>
           </select>
         </div>
@@ -575,11 +644,18 @@ export function AudioCapturePanel({
         </div>
       </div>
 
-      {interimText && (
-        <p className="text-xs text-[#D4A853] bg-[#0B0D11] px-3 py-1.5 rounded border border-white/5 inline-flex items-center gap-1.5 w-full">
-          <Zap className="w-3.5 h-3.5 shrink-0" />
-          <span className="truncate">Hearing: {interimText}</span>
-        </p>
+      {(isStreaming || interimText) && (
+        <div className="text-xs bg-[#0B0D11] px-3 py-2 rounded border border-[#D4A853]/30 flex items-start gap-2 w-full">
+          <Zap className="w-3.5 h-3.5 text-[#D4A853] shrink-0 mt-0.5" />
+          <div className="min-w-0 flex-1">
+            <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-400 mr-2">
+              {interimText ? 'Live Speech:' : 'Mic Ready:'}
+            </span>
+            <span className="text-[#D4A853] leading-relaxed break-words">
+              {interimText || 'Listening to all speech & music… speak normally.'}
+            </span>
+          </div>
+        </div>
       )}
 
       {errorMsg && (

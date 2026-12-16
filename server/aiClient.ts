@@ -1,5 +1,15 @@
+import fs from 'fs';
+import path from 'path';
+import dotenv from 'dotenv';
 import { GoogleGenAI } from '@google/genai';
 import type { AIEngineMode, IntelligenceCategory, ProviderModelOption } from '../shared/types.ts';
+
+if (process.env.GLORYFLOW_DATA_DIR) {
+  const userEnvPath = path.join(path.resolve(process.env.GLORYFLOW_DATA_DIR), '.env');
+  if (fs.existsSync(userEnvPath)) {
+    dotenv.config({ path: userEnvPath });
+  }
+}
 
 const apiKey = process.env.GEMINI_API_KEY || '';
 
@@ -30,8 +40,13 @@ export function isGeminiConfigured(): boolean {
   return Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim().length > 0);
 }
 
+export function isHuggingFaceConfigured(): boolean {
+  return Boolean(process.env.HUGGINGFACE_API_KEY && process.env.HUGGINGFACE_API_KEY.trim().length > 0);
+}
+
 export function createProviderRegistry(): ProviderModelOption[] {
   const hasGemini = isGeminiConfigured();
+  const hasHuggingFace = isHuggingFaceConfigured();
   const hasOpenAI = Boolean(process.env.OPENAI_API_KEY);
   const hasDeepgram = Boolean(process.env.DEEPGRAM_API_KEY);
   const hasAssembly = Boolean(process.env.ASSEMBLYAI_API_KEY);
@@ -89,6 +104,16 @@ export function createProviderRegistry(): ProviderModelOption[] {
       latencyClass: 'ultra-low',
     },
     {
+      id: 'huggingface-open-source',
+      provider: 'Hugging Face (Open Source)',
+      modelId: 'FLUX.1-schnell + Qwen2.5',
+      label: 'Hugging Face Open-Source Images & Summarizer',
+      categories: ['sermon_intelligence', 'visual_composition'],
+      requiresOnline: true,
+      configured: hasHuggingFace,
+      latencyClass: 'low',
+    },
+    {
       id: 'openai-realtime',
       provider: 'OpenAI',
       modelId: 'gpt-4o-realtime-preview',
@@ -129,6 +154,26 @@ export function createProviderRegistry(): ProviderModelOption[] {
       latencyClass: 'low',
     },
     {
+      id: 'ollama-local-llm',
+      provider: 'Open-Source Local (Ollama)',
+      modelId: 'llama3.2 / built-in-summarizer',
+      label: 'Local Ollama + Offline Sermon Summarizer',
+      categories: ['sermon_intelligence', 'scripture_reasoning'],
+      requiresOnline: false,
+      configured: true,
+      latencyClass: 'low',
+    },
+    {
+      id: 'local-sd-visual',
+      provider: 'Open-Source Local (SD / SVG)',
+      modelId: 'sd-webui / sanctuary-svg',
+      label: 'Local Stable Diffusion / Offline Sanctuary Art',
+      categories: ['visual_composition'],
+      requiresOnline: false,
+      configured: true,
+      latencyClass: 'ultra-low',
+    },
+    {
       id: 'local-phonetic-dtw',
       provider: 'Local Fallback',
       modelId: 'gloryflow-phonetic-dtw-v2',
@@ -147,13 +192,21 @@ export function resolveModelForTask(
   selectedProviders: Record<IntelligenceCategory, string>
 ): string {
   if (mode === 'offline') {
+    if (category === 'sermon_intelligence') return 'ollama-local-llm';
+    if (category === 'visual_composition') return 'local-sd-visual';
     return 'local-phonetic-dtw';
   }
   if (mode === 'economy' && (category === 'scripture_reasoning' || category === 'worship_alignment')) {
     return 'gemini-3.5-flash-lite';
   }
   const preferred = selectedProviders[category];
-  if (preferred && preferred.startsWith('gemini-')) {
+  if (
+    preferred &&
+    (preferred.startsWith('gemini-') ||
+      preferred === 'huggingface-open-source' ||
+      preferred === 'ollama-local-llm' ||
+      preferred === 'local-sd-visual')
+  ) {
     return preferred;
   }
   if (category === 'live_audio' || category === 'transcription') {

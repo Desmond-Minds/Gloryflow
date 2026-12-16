@@ -18,8 +18,61 @@ function getResourcesBase() {
   return app.isPackaged ? process.resourcesPath : getAppRoot();
 }
 
+function loadOrInitUserEnv(userDataDir) {
+  const loaded = {};
+  try {
+    fs.mkdirSync(userDataDir, { recursive: true });
+    const envFile = path.join(userDataDir, '.env');
+    if (!fs.existsSync(envFile)) {
+      fs.writeFileSync(
+        envFile,
+        [
+          '# GLORYFLOW AI Desktop - Optional Cloud & Open-Source Local AI Config',
+          '# Get Gemini key: https://aistudio.google.com/apikey',
+          '# Get Hugging Face token (open-source FLUX.1 & Qwen2.5): https://huggingface.co/settings/tokens',
+          '# Paste your key after the = sign, save this file, and restart GLORYFLOW AI.',
+          '# Leave blank to run 100% offline with built-in Whisper + Sanctuary Art + Extractive Summarizer + Bibles + Hymns.',
+          'GEMINI_API_KEY=',
+          'HUGGINGFACE_API_KEY=',
+          'OPENAI_API_KEY=',
+          'DEEPGRAM_API_KEY=',
+          'ASSEMBLYAI_API_KEY=',
+          'AZURE_SPEECH_KEY=',
+          '# Optional local open-source AI endpoints (100% offline):',
+          '# OLLAMA_URL=http://127.0.0.1:11434',
+          '# OLLAMA_MODEL=llama3.2',
+          '# LOCAL_SD_URL=http://127.0.0.1:7860',
+          '',
+        ].join('\n'),
+        'utf8'
+      );
+    }
+    const raw = fs.readFileSync(envFile, 'utf8');
+    for (const line of raw.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith('#')) continue;
+      const eq = trimmed.indexOf('=');
+      if (eq <= 0) continue;
+      const key = trimmed.slice(0, eq).trim();
+      let val = trimmed.slice(eq + 1).trim();
+      if (
+        (val.startsWith('"') && val.endsWith('"')) ||
+        (val.startsWith("'") && val.endsWith("'"))
+      ) {
+        val = val.slice(1, -1);
+      }
+      if (key && val) loaded[key] = val;
+    }
+  } catch {
+    // ignore env read errors
+  }
+  return loaded;
+}
+
 function startBackendServer() {
   const rootDir = getAppRoot();
+  const userDataDir = app.getPath('userData');
+  const userEnv = loadOrInitUserEnv(userDataDir);
   const bundledServer = path.join(rootDir, 'dist-server', 'server.mjs');
   if (fs.existsSync(bundledServer)) {
     // Runs inside Electron's built-in Node runtime — no external Node.js install required on the church PC
@@ -28,10 +81,11 @@ function startBackendServer() {
       windowsHide: true,
       env: {
         ...process.env,
+        ...userEnv,
         ELECTRON_RUN_AS_NODE: '1',
         PORT: APP_PORT,
         NODE_ENV: 'production',
-        GLORYFLOW_DATA_DIR: app.getPath('userData'),
+        GLORYFLOW_DATA_DIR: userDataDir,
       },
       stdio: 'pipe',
     });
@@ -39,7 +93,7 @@ function startBackendServer() {
     serverProcess = spawn('node', ['server.ts'], {
       cwd: rootDir,
       windowsHide: true,
-      env: { ...process.env, PORT: APP_PORT, NODE_ENV: 'production' },
+      env: { ...process.env, ...userEnv, PORT: APP_PORT, NODE_ENV: 'production' },
       stdio: 'pipe',
     });
   }
@@ -49,13 +103,18 @@ function startBackendServer() {
 
 function startOfflineWhisperSidecar() {
   const resBase = getResourcesBase();
-  const modelDir = path.join(resBase, 'desktop', 'models', 'faster-whisper-medium');
+  const candidateModels = [
+    path.join(resBase, 'desktop', 'models', 'faster-whisper-base'),
+    path.join(resBase, 'desktop', 'models', 'faster-whisper-small'),
+    path.join(resBase, 'desktop', 'models', 'faster-whisper-medium'),
+  ];
+  const modelDir = candidateModels.find((dir) => fs.existsSync(dir));
   const compiledSidecar = path.join(resBase, 'desktop', 'sidecar-bin', 'whisper-sidecar.exe');
   const sidecarScript = path.join(__dirname, 'whisper-sidecar.py');
 
   const env = {
     ...process.env,
-    GLORYFLOW_WHISPER_MODEL_DIR: fs.existsSync(modelDir) ? modelDir : 'medium.en',
+    GLORYFLOW_WHISPER_MODEL_DIR: modelDir || 'base.en',
   };
 
   if (fs.existsSync(compiledSidecar)) {

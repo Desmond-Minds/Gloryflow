@@ -28,9 +28,11 @@ export default function App() {
   const [data, setData] = useState<DirectorBootstrapPayload | null>(null);
   const [activeTab, setActiveTab] = useState<NavTab>('director');
   const [isAnalyzing, setIsAnalyzing] = useState(false);
+  const [liveInterim, setLiveInterim] = useState<{ text: string; channel: AudioChannelRole } | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
 
   const channelRef = useRef<BroadcastChannel | null>(null);
+  const interimInFlightRef = useRef<boolean>(false);
 
   const broadcastStage = useCallback(
     (payload: {
@@ -140,7 +142,48 @@ export default function App() {
     });
   }
 
+  async function handleInterimTranscript(
+    text: string,
+    channel: AudioChannelRole,
+    runCueCheck = true
+  ) {
+    const clean = text.trim();
+    if (!clean) {
+      setLiveInterim(null);
+      return;
+    }
+    setLiveInterim({ text: clean, channel });
+    if (!runCueCheck || interimInFlightRef.current) return;
+
+    interimInFlightRef.current = true;
+    try {
+      const resp = await fetch('/api/analyze/interim', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: clean, channel }),
+      });
+      if (!resp.ok) return;
+      const json = (await resp.json()) as {
+        matched?: boolean;
+        serviceState?: DirectorBootstrapPayload['serviceState'];
+      };
+      if (json.matched && json.serviceState) {
+        setData((prev) => {
+          if (!prev) return prev;
+          const next = { ...prev, serviceState: json.serviceState! };
+          broadcastStage({ serviceState: next.serviceState, themes: next.visualThemes });
+          return next;
+        });
+      }
+    } catch {
+      // ignore transient interim check failures
+    } finally {
+      interimInFlightRef.current = false;
+    }
+  }
+
   async function handleAnalyzeTranscript(text: string, channel: AudioChannelRole) {
+    setLiveInterim(null);
     setIsAnalyzing(true);
     setErrorBanner(null);
     try {
@@ -181,49 +224,47 @@ export default function App() {
       });
       setIsAnalyzing(false);
 
-      // 2. Non-blocking background Gemini Deep Intelligence (sermon outline, quotes, announcements) when online
-      if (serviceState.engineMode !== 'offline') {
-        void fetch('/api/analyze/deep', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            text,
-            channel,
-            entryId: instantJson.entry?.id,
-            alreadyMatchedScripture: instantJson.instantMatched,
-          }),
-        })
-          .then(async (deepResp) => {
-            if (!deepResp.ok) return;
-            const deepJson = (await deepResp.json()) as {
-              entry?: DirectorBootstrapPayload['transcripts'][0];
-              serviceState?: DirectorBootstrapPayload['serviceState'];
-              sermon?: DirectorBootstrapPayload['sermon'];
-              announcements?: AnnouncementItem[];
-              aiSummaryApplied?: boolean;
+      // 2. Non-blocking background Deep Intelligence (Gemini when online, Ollama / Offline Summarizer when offline)
+      void fetch('/api/analyze/deep', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          text,
+          channel,
+          entryId: instantJson.entry?.id,
+          alreadyMatchedScripture: instantJson.instantMatched,
+        }),
+      })
+        .then(async (deepResp) => {
+          if (!deepResp.ok) return;
+          const deepJson = (await deepResp.json()) as {
+            entry?: DirectorBootstrapPayload['transcripts'][0];
+            serviceState?: DirectorBootstrapPayload['serviceState'];
+            sermon?: DirectorBootstrapPayload['sermon'];
+            announcements?: AnnouncementItem[];
+            aiSummaryApplied?: boolean;
+          };
+          if (!deepJson.aiSummaryApplied) return;
+          setData((prev) => {
+            if (!prev) return prev;
+            const nextState = deepJson.serviceState || prev.serviceState;
+            const updatedTranscripts = deepJson.entry
+              ? prev.transcripts.map((t) => (t.id === deepJson.entry!.id ? deepJson.entry! : t))
+              : prev.transcripts;
+            const next = {
+              ...prev,
+              serviceState: nextState,
+              sermon: deepJson.sermon || prev.sermon,
+              announcements: deepJson.announcements || prev.announcements,
+              transcripts: updatedTranscripts,
             };
-            if (!deepJson.aiSummaryApplied) return;
-            setData((prev) => {
-              if (!prev) return prev;
-              const nextState = deepJson.serviceState || prev.serviceState;
-              const updatedTranscripts = deepJson.entry
-                ? prev.transcripts.map((t) => (t.id === deepJson.entry!.id ? deepJson.entry! : t))
-                : prev.transcripts;
-              const next = {
-                ...prev,
-                serviceState: nextState,
-                sermon: deepJson.sermon || prev.sermon,
-                announcements: deepJson.announcements || prev.announcements,
-                transcripts: updatedTranscripts,
-              };
-              broadcastStage({ serviceState: next.serviceState, themes: next.visualThemes });
-              return next;
-            });
-          })
-          .catch(() => {
-            // Keep instant projection intact even if background cloud reasoning fails
+            broadcastStage({ serviceState: next.serviceState, themes: next.visualThemes });
+            return next;
           });
-      }
+        })
+        .catch(() => {
+          // Keep instant projection intact even if background reasoning fails
+        });
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : 'Analysis request failed');
       setIsAnalyzing(false);
@@ -581,8 +622,10 @@ export default function App() {
             announcements={data.announcements}
             schedule={data.schedule}
             transcripts={data.transcripts}
+            liveInterim={liveInterim}
             isAnalyzing={isAnalyzing}
             onAnalyzeTranscript={handleAnalyzeTranscript}
+            onInterimTranscript={handleInterimTranscript}
             onSendCommand={handleSendCommand}
             onUpdateSettings={updateSettings}
             onProjectSlide={handleProjectSlide}
