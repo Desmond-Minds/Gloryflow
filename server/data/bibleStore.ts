@@ -286,10 +286,207 @@ const CORE_SUNDAY_PACK_CHAPTERS = [
   'Revelation 21',
 ];
 
+const QUOTE_STOP_WORDS = new Set([
+  'the', 'and', 'for', 'that', 'with', 'this', 'from', 'your', 'you', 'unto', 'shall', 'shalt',
+  'will', 'would', 'should', 'could', 'are', 'was', 'were', 'been', 'being', 'have', 'has', 'had',
+  'not', 'but', 'they', 'them', 'their', 'theirs', 'his', 'her', 'hers', 'him', 'she', 'who',
+  'whom', 'whose', 'which', 'what', 'when', 'where', 'why', 'how', 'all', 'every', 'anything',
+  'something', 'because', 'even', 'though', 'although', 'about', 'into', 'upon', 'over', 'under',
+  'through', 'out', 'off', 'let', 'say', 'says', 'said', 'bible', 'scripture', 'word', 'verse',
+  'chapter', 'book', 'read', 'reading', 'remember', 'quote', 'quoted', 'just', 'like', 'there',
+  'here', 'then', 'than', 'very', 'much', 'many', 'more', 'most', 'also', 'only', 'now', 'may',
+  'can', 'cannot', 'dont', 'didnt', 'wont', 'isnt', 'arent', 'thee', 'thou', 'thy', 'thine', 'ye',
+  'mine', 'own', 'one', 'two', 'our', 'ours', 'us', 'we', 'me', 'my', 'myself', 'himself',
+  'herself', 'yourself', 'themselves', 'those', 'these', 'such', 'whoever', 'whosoever', 'anyone',
+  'someone', 'everyone', 'people', 'person', 'does', 'did', 'doing', 'make', 'made',
+]);
+
+const QUOTE_SYNONYM_MAP: Record<string, string[]> = {
+  charity: ['love', 'charity'],
+  love: ['love', 'charity'],
+  loved: ['love'],
+  loveth: ['love'],
+  loves: ['love'],
+  loving: ['love'],
+  worry: ['worry', 'anxious', 'careful'],
+  worries: ['worry', 'anxious', 'careful'],
+  worried: ['worry', 'anxious', 'careful'],
+  worrying: ['worry', 'anxious', 'careful'],
+  anxious: ['anxious', 'worry', 'careful'],
+  anxiety: ['anxious', 'worry', 'careful'],
+  careful: ['careful', 'anxious'],
+  care: ['care'],
+  cares: ['care'],
+  careth: ['care'],
+  plans: ['plan', 'thought'],
+  plan: ['plan', 'thought'],
+  thoughts: ['thought', 'plan'],
+  thought: ['thought', 'plan'],
+  future: ['future', 'expect', 'end'],
+  expected: ['expect', 'future'],
+  harm: ['harm', 'evil'],
+  evil: ['evil', 'harm'],
+  eternal: ['eternal', 'everlast'],
+  everlasting: ['everlast', 'eternal'],
+  forever: ['forever', 'eternal', 'everlast'],
+  begotten: ['begotten', 'only'],
+  substance: ['substance', 'assur'],
+  assurance: ['assur', 'substance'],
+  confidence: ['assur', 'substance', 'confid'],
+  evidence: ['evid', 'proof', 'convict'],
+  proof: ['proof', 'evid'],
+  suffereth: ['suffer', 'patient'],
+  patient: ['patient', 'suffer'],
+  strengtheneth: ['strength'],
+  strengthens: ['strength'],
+  strengthen: ['strength'],
+  strength: ['strength'],
+  strong: ['strong', 'strength'],
+  dark: ['dark', 'shadow'],
+  darkness: ['dark', 'shadow'],
+  shadow: ['shadow', 'dark'],
+  afraid: ['afraid', 'fear'],
+  fear: ['fear', 'afraid'],
+  fears: ['fear', 'afraid'],
+  dismayed: ['dismay', 'fear'],
+  shepherd: ['shepherd'],
+  pastures: ['pastur'],
+  pasture: ['pastur'],
+  weapon: ['weapon'],
+  weapons: ['weapon'],
+  formed: ['form'],
+  prosper: ['prosper', 'succeed'],
+  succeed: ['prosper', 'succeed'],
+  lack: ['want', 'lack'],
+  lacking: ['want', 'lack'],
+  want: ['want', 'lack'],
+  soar: ['mount', 'wing'],
+  mount: ['mount'],
+  eagles: ['eagl'],
+  eagle: ['eagl'],
+  everything: ['everyth'],
+  nothing: ['noth'],
+  passeth: ['pass', 'surpass', 'transcend'],
+  surpasses: ['pass', 'surpass'],
+  transcends: ['pass', 'transcend'],
+  understanding: ['understand'],
+  healed: ['heal'],
+  healing: ['heal'],
+  heal: ['heal'],
+  stripes: ['stripe'],
+  wounds: ['wound'],
+  wounded: ['wound'],
+  forgive: ['forgiv'],
+  forgives: ['forgiv'],
+  forgiveness: ['forgiv'],
+  yahweh: ['lord', 'god'],
+  jehovah: ['lord', 'god'],
+  savior: ['sav', 'christ'],
+  saviour: ['sav', 'christ'],
+  labour: ['labor'],
+  labor: ['labor'],
+  burdened: ['heavy', 'laden', 'burden'],
+  heavy: ['heavy', 'burden'],
+  laden: ['laden', 'heavy'],
+  carnal: ['carnal', 'flesh'],
+  flesh: ['flesh', 'carnal'],
+  paths: ['path'],
+  path: ['path'],
+  steps: ['step', 'path'],
+  way: ['way', 'path'],
+  ways: ['way', 'path'],
+  perish: ['perish', 'destruct'],
+  destruction: ['destruct', 'perish'],
+  believeth: ['believ'],
+  believes: ['believ'],
+  believe: ['believ'],
+  faith: ['faith'],
+  trust: ['trust'],
+  hope: ['hope'],
+  hoped: ['hope'],
+  peace: ['peac'],
+  grace: ['grace'],
+  mercy: ['merci'],
+  goodness: ['good'],
+  righteousness: ['righteous'],
+  kingdom: ['kingdom'],
+  spirit: ['spirit'],
+  soul: ['soul'],
+  heart: ['heart'],
+  mind: ['mind'],
+  still: ['still'],
+  know: ['know'],
+  wait: ['wait'],
+  renew: ['renew'],
+  wings: ['wing'],
+  cast: ['cast'],
+  casting: ['cast'],
+  valley: ['valley'],
+  death: ['death'],
+  table: ['tabl'],
+  enemies: ['enemi'],
+  cup: ['cup'],
+  blessing: ['bless'],
+  blessed: ['bless'],
+  light: ['light'],
+  salvation: ['salvat'],
+  refuge: ['refug'],
+  fortress: ['fortress'],
+  rejoice: ['rejoic'],
+  prayer: ['pray', 'prayer'],
+  pray: ['pray', 'prayer'],
+  supplication: ['supplic', 'petit'],
+  petition: ['petit', 'supplic'],
+};
+
+function stemBibleToken(word: string): string {
+  let w = word.toLowerCase().replace(/[^a-z0-9]/g, '');
+  if (!w) return '';
+  if (w.length > 5 && w.endsWith('eth')) w = w.slice(0, -3);
+  else if (w.length > 5 && w.endsWith('est')) w = w.slice(0, -3);
+  else if (w.length > 5 && w.endsWith('ing')) w = w.slice(0, -3);
+  else if (w.length > 4 && w.endsWith('ies')) w = w.slice(0, -3) + 'y';
+  else if (w.length > 4 && w.endsWith('ed')) w = w.slice(0, -2);
+  else if (w.length > 4 && w.endsWith('s') && !w.endsWith('ss')) w = w.slice(0, -1);
+  return w;
+}
+
+function expandTokenToConceptGroup(rawWord: string): string[] {
+  const clean = rawWord.toLowerCase().replace(/[^a-z0-9]/g, '');
+  if (!clean || clean.length < 3 || QUOTE_STOP_WORDS.has(clean)) return [];
+  const mapped = QUOTE_SYNONYM_MAP[clean];
+  if (mapped) return Array.from(new Set([clean, stemBibleToken(clean), ...mapped].filter(Boolean)));
+  const stemmed = stemBibleToken(clean);
+  if (!stemmed || stemmed.length < 3 || QUOTE_STOP_WORDS.has(stemmed)) return [];
+  const mappedStem = QUOTE_SYNONYM_MAP[stemmed];
+  if (mappedStem) return Array.from(new Set([clean, stemmed, ...mappedStem].filter(Boolean)));
+  return [stemmed];
+}
+
+interface QuoteIndexEntry {
+  book: string;
+  chapter: number;
+  verse: number;
+  kjvLower: string;
+  bsbLower: string;
+  tokenSet: Set<string>;
+  bigrams: Set<string>;
+}
+
+export interface BibleQuoteMatch extends BibleVerseRecord {
+  score: number;
+  matchedKeywords: number;
+  matchType: 'verbatim_quote' | 'paraphrase_quote';
+}
+
 export class VerifiedBibleStore {
   private verses: BibleVerseRecord[] = [...INITIAL_VERSES];
   private offlinePackCache = new Map<string, OfflineBibleMap>();
   private offlinePackCounts: Record<string, number> = {};
+  private quoteEntries: QuoteIndexEntry[] = [];
+  private quotePostings = new Map<string, number[]>();
+  private quoteDf = new Map<string, number>();
+  private quoteIndexBuilt = false;
 
   constructor() {
     try {
@@ -300,6 +497,14 @@ export class VerifiedBibleStore {
     } catch {
       this.offlinePackCounts = {};
     }
+    const timer = setTimeout(() => {
+      try {
+        this.ensureQuoteIndex();
+      } catch {
+        // ignore lazy fallback
+      }
+    }, 350);
+    if (typeof timer.unref === 'function') timer.unref();
   }
 
   private getOfflinePack(code: string): OfflineBibleMap | null {
@@ -697,6 +902,298 @@ export class VerifiedBibleStore {
     return this.lookupVerseVerified(book, chapter, nextVerseNum, translation);
   }
 
+  private tokenizeForIndex(text: string): { tokens: string[]; bigrams: string[] } {
+    const cleaned = text
+      .toLowerCase()
+      .replace(/\b(?:i|we)\s+pray\s+thee\b/g, ' ')
+      .replace(/\bpray\s+thee\b/g, ' ')
+      .replace(/\bevery\s+thing\b/g, 'everything')
+      .replace(/\bno\s+thing\b/g, 'nothing')
+      .replace(/[^a-z0-9\s]/g, ' ');
+    const rawWords = cleaned.split(/\s+/).filter(Boolean);
+    const orderedStems: string[] = [];
+    const tokens = new Set<string>();
+    for (const w of rawWords) {
+      const group = expandTokenToConceptGroup(w);
+      if (group.length > 0) {
+        orderedStems.push(group[0]);
+        for (const t of group) tokens.add(t);
+      }
+    }
+    const bigrams: string[] = [];
+    for (let i = 0; i < orderedStems.length - 1; i++) {
+      bigrams.push(`${orderedStems[i]}|${orderedStems[i + 1]}`);
+    }
+    return { tokens: Array.from(tokens), bigrams };
+  }
+
+  private ensureQuoteIndex() {
+    if (this.quoteIndexBuilt) return;
+    this.quoteIndexBuilt = true;
+
+    const kjvPack = this.getOfflinePack('KJV');
+    const bsbPack = this.getOfflinePack('BSB');
+    const entryMap = new Map<string, QuoteIndexEntry>();
+
+    const ingestVerse = (book: string, chapter: number, verse: number, text: string, isBsb: boolean) => {
+      const key = `${book}|${chapter}|${verse}`;
+      let entry = entryMap.get(key);
+      if (!entry) {
+        entry = {
+          book,
+          chapter,
+          verse,
+          kjvLower: '',
+          bsbLower: '',
+          tokenSet: new Set<string>(),
+          bigrams: new Set<string>(),
+        };
+        entryMap.set(key, entry);
+      }
+      const normText = text.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
+      if (isBsb) entry.bsbLower = normText;
+      else if (!entry.kjvLower) entry.kjvLower = normText;
+
+      const { tokens, bigrams } = this.tokenizeForIndex(text);
+      for (const t of tokens) entry.tokenSet.add(t);
+      for (const b of bigrams) entry.bigrams.add(b);
+    };
+
+    if (kjvPack) {
+      for (const [bName, chapters] of Object.entries(kjvPack)) {
+        for (const [cNum, versesObj] of Object.entries(chapters)) {
+          for (const [vNum, vText] of Object.entries(versesObj)) {
+            ingestVerse(bName, Number(cNum), Number(vNum), vText, false);
+          }
+        }
+      }
+    }
+
+    if (bsbPack) {
+      for (const [bName, chapters] of Object.entries(bsbPack)) {
+        for (const [cNum, versesObj] of Object.entries(chapters)) {
+          for (const [vNum, vText] of Object.entries(versesObj)) {
+            ingestVerse(bName, Number(cNum), Number(vNum), vText, true);
+          }
+        }
+      }
+    }
+
+    // Also include custom/seeded English verses
+    for (const v of this.verses) {
+      if (['KJV', 'WEB', 'ASV', 'BBE', 'BSB', 'DBY', 'YLT'].includes(v.translation)) {
+        ingestVerse(v.book, v.chapter, v.verse, v.text, v.translation === 'BSB');
+      }
+    }
+
+    this.quoteEntries = Array.from(entryMap.values());
+    const df = new Map<string, number>();
+    for (let idx = 0; idx < this.quoteEntries.length; idx++) {
+      for (const tok of this.quoteEntries[idx].tokenSet) {
+        df.set(tok, (df.get(tok) || 0) + 1);
+      }
+    }
+    this.quoteDf = df;
+
+    for (let idx = 0; idx < this.quoteEntries.length; idx++) {
+      for (const tok of this.quoteEntries[idx].tokenSet) {
+        if ((df.get(tok) || 0) > 2600) continue;
+        let list = this.quotePostings.get(tok);
+        if (!list) {
+          list = [];
+          this.quotePostings.set(tok, list);
+        }
+        list.push(idx);
+      }
+    }
+  }
+
+  /**
+   * Matches spoken or typed Bible quotations — both verbatim and paraphrased/non-verbatim —
+   * even when no book/chapter/verse reference was spoken.
+   */
+  findPossibleVersesFromQuote(
+    query: string,
+    preferredTranslation = 'KJV',
+    limit = 4,
+    options?: { strictLiveMode?: boolean }
+  ): BibleQuoteMatch[] {
+    const strictLive = options?.strictLiveMode ?? true;
+    const cleanedQuery = query
+      .toLowerCase()
+      .replace(/\b(?:the\s+bible\s+says|scripture\s+says|word\s+of\s+god\s+says|as\s+it\s+is\s+written|jesus\s+said|god\s+said|remember\s+the\s+verse|you\s+know\s+that\s+verse)\b/gi, ' ')
+      .replace(/[^a-z0-9\s]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!cleanedQuery) return [];
+
+    // Do not confuse explicit hymnal instructions with Bible quotes
+    if (strictLive && /\b(?:hymn(?:al|book)?|ss&s|sacred\s+songs|stanza\s+\d|refrain)\b/i.test(query)) {
+      return [];
+    }
+
+    const normalizedQuoteText = cleanedQuery
+      .replace(/\bevery\s+thing\b/g, 'everything')
+      .replace(/\bno\s+thing\b/g, 'nothing')
+      .replace(/\b(?:do\s+not|dont|never|not)\s+(\w+\s+){0,2}anything\b/g, (full) => `${full} nothing`);
+
+    const rawWords = normalizedQuoteText.split(' ').filter(Boolean);
+    const conceptGroups: string[][] = [];
+    const seenPrimary = new Set<string>();
+    for (const w of rawWords) {
+      const grp = expandTokenToConceptGroup(w);
+      if (grp.length > 0 && !seenPrimary.has(grp[0])) {
+        seenPrimary.add(grp[0]);
+        conceptGroups.push(grp);
+      }
+    }
+
+    const isFamousShortPhrase =
+      /\b(?:jesus\s+wept|be\s+still\s+and\s+know|my\s+shepherd|no\s+weapon\s+formed|so\s+loved\s+the\s+world|love\s+is\s+patient|charity\s+suffereth|all\s+things\s+work\s+together|greater\s+is\s+he|faith\s+without\s+works|pray\s+without\s+ceasing|iron\s+sharpens?\s+iron|iron\s+sharpeneth\s+iron|do\s+all\s+things\s+through\s+christ)\b/i.test(
+        query
+      );
+
+    if (strictLive && conceptGroups.length < 3 && !isFamousShortPhrase) {
+      return [];
+    }
+    if (!strictLive && conceptGroups.length === 0) {
+      return [];
+    }
+
+    this.ensureQuoteIndex();
+    const totalDocs = Math.max(1, this.quoteEntries.length);
+
+    // Gather candidate verse indices with hit count across query concept groups
+    const candidateConceptHits = new Map<number, number>();
+    for (const grp of conceptGroups) {
+      const hitDocsForGroup = new Set<number>();
+      for (const tok of grp) {
+        const postings = this.quotePostings.get(tok);
+        if (!postings) continue;
+        for (let i = 0; i < postings.length; i++) {
+          hitDocsForGroup.add(postings[i]);
+        }
+      }
+      for (const docIdx of hitDocsForGroup) {
+        candidateConceptHits.set(docIdx, (candidateConceptHits.get(docIdx) || 0) + 1);
+      }
+    }
+
+    const minCandidateHits =
+      conceptGroups.length >= 5 ? 3 : conceptGroups.length >= 2 ? 2 : 1;
+
+    const queryBigrams: string[] = [];
+    for (let i = 0; i < conceptGroups.length - 1; i++) {
+      for (const a of conceptGroups[i].slice(0, 2)) {
+        for (const b of conceptGroups[i + 1].slice(0, 2)) {
+          queryBigrams.push(`${a}|${b}`);
+        }
+      }
+    }
+
+    let totalQueryIdf = 0;
+    const groupIdfs = conceptGroups.map((grp) => {
+      let bestDf = totalDocs;
+      for (const tok of grp) {
+        const d = this.quoteDf.get(tok);
+        if (d && d < bestDf) bestDf = d;
+      }
+      const idf = Math.log(totalDocs / (1 + bestDf));
+      totalQueryIdf += idf;
+      return idf;
+    });
+
+    const scored: Array<{ entry: QuoteIndexEntry; score: number; matchedKeywords: number; verbatim: boolean }> = [];
+
+    for (const [docIdx, postingHits] of candidateConceptHits.entries()) {
+      if (postingHits < minCandidateHits) continue;
+      const entry = this.quoteEntries[docIdx];
+
+      let matchedCount = 0;
+      let matchedIdf = 0;
+      let exactStemHits = 0;
+      for (let g = 0; g < conceptGroups.length; g++) {
+        const grp = conceptGroups[g];
+        if (grp.some((tok) => entry.tokenSet.has(tok))) {
+          matchedCount++;
+          matchedIdf += groupIdfs[g];
+          if (entry.tokenSet.has(grp[0])) {
+            exactStemHits++;
+          }
+        }
+      }
+
+      if (strictLive) {
+        const minReq = isFamousShortPhrase ? 2 : conceptGroups.length >= 6 ? 4 : 3;
+        if (matchedCount < minReq) continue;
+      }
+
+      let bigramHits = 0;
+      for (const bg of queryBigrams) {
+        if (entry.bigrams.has(bg)) bigramHits++;
+      }
+
+      const exactSubstring =
+        cleanedQuery.length >= 14 &&
+        (entry.kjvLower.includes(cleanedQuery) || entry.bsbLower.includes(cleanedQuery));
+
+      const conceptCoverage = matchedCount / Math.max(1, conceptGroups.length);
+      const idfCoverage = totalQueryIdf > 0 ? matchedIdf / totalQueryIdf : conceptCoverage;
+      const bigramRatio =
+        conceptGroups.length > 1
+          ? Math.min(1, bigramHits / Math.max(1, conceptGroups.length - 1))
+          : 0;
+      const exactBonus = (exactStemHits / Math.max(1, conceptGroups.length)) * 0.08;
+      const verseCoverageBonus = Math.min(
+        0.12,
+        (matchedCount / Math.max(6, entry.tokenSet.size)) * 0.25
+      );
+
+      let score =
+        conceptCoverage * 0.44 +
+        idfCoverage * 0.26 +
+        bigramRatio * 0.18 +
+        exactBonus +
+        verseCoverageBonus +
+        (exactSubstring ? 0.14 : 0);
+
+      if (strictLive && conceptGroups.length <= 4 && bigramHits === 0 && !exactSubstring) {
+        if (idfCoverage < 0.72) score *= 0.82;
+      }
+
+      const clamped = Math.min(0.99, Number(score.toFixed(2)));
+      const minThreshold = strictLive ? 0.54 : 0.36;
+      if (clamped >= minThreshold) {
+        scored.push({
+          entry,
+          score: clamped,
+          matchedKeywords: matchedCount,
+          verbatim: exactSubstring || (conceptCoverage >= 0.82 && bigramRatio >= 0.5),
+        });
+      }
+    }
+
+    scored.sort((a, b) => b.score - a.score || b.matchedKeywords - a.matchedKeywords);
+
+    const results: BibleQuoteMatch[] = [];
+    for (const item of scored.slice(0, limit)) {
+      const rec =
+        this.lookupVerse(item.entry.book, item.entry.chapter, item.entry.verse, preferredTranslation) ||
+        this.lookupVerse(item.entry.book, item.entry.chapter, item.entry.verse, 'KJV') ||
+        this.lookupVerse(item.entry.book, item.entry.chapter, item.entry.verse, 'BSB');
+      if (rec) {
+        results.push({
+          ...rec,
+          score: item.score,
+          matchedKeywords: item.matchedKeywords,
+          matchType: item.verbatim ? 'verbatim_quote' : 'paraphrase_quote',
+        });
+      }
+    }
+
+    return results;
+  }
+
   async searchByTextOrPhraseAsync(
     query: string,
     translation = 'KJV',
@@ -726,6 +1223,13 @@ export class VerifiedBibleStore {
       }
     }
 
+    const quoteMatches = this.findPossibleVersesFromQuote(query, translation, limit, {
+      strictLiveMode: false,
+    });
+    if (quoteMatches.length > 0) {
+      return quoteMatches;
+    }
+
     const qTokens = query
       .toLowerCase()
       .replace(/[^a-z0-9\s]/g, ' ')
@@ -743,10 +1247,8 @@ export class VerifiedBibleStore {
       for (const tok of qTokens) {
         if (lower.includes(tok)) hits++;
       }
-      const refString = `${v.book} ${v.chapter}:${v.verse}`.toLowerCase();
-      if (refString.includes(query.toLowerCase())) hits += qTokens.length;
       if (hits > 0) {
-        const score = Number((hits / Math.max(qTokens.length, 3)).toFixed(2));
+        const score = Number((hits / Math.max(qTokens.length, 2)).toFixed(2));
         if (score >= 0.34) {
           seenKeys.add(key);
           scored.push({ ...v, score: Math.min(1, score) });
@@ -757,25 +1259,6 @@ export class VerifiedBibleStore {
     for (const v of this.verses) {
       if (translation && v.translation.toLowerCase() !== translation.toLowerCase()) continue;
       addCandidate(v);
-    }
-
-    // Also search the full 31,102-verse bundled offline pack for the requested translation (or KJV)
-    const packCode = this.offlinePackCounts[translation] ? translation : 'KJV';
-    const pack = this.getOfflinePack(packCode);
-    if (pack) {
-      for (const [bName, chapters] of Object.entries(pack)) {
-        for (const [cNum, versesObj] of Object.entries(chapters)) {
-          for (const [vNum, vText] of Object.entries(versesObj)) {
-            addCandidate({
-              translation: packCode,
-              book: bName,
-              chapter: Number(cNum),
-              verse: Number(vNum),
-              text: vText,
-            });
-          }
-        }
-      }
     }
 
     return scored.sort((a, b) => b.score - a.score).slice(0, limit);

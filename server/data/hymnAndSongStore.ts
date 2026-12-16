@@ -1916,8 +1916,8 @@ export class HymnAndSongStore {
         }
       }
 
-      // Guard against accidental 1-word matches during long sermon speech without a hymn cue
-      if (!hasHymnCue && wordCount > 10 && score < 0.95) {
+      // Guard against accidental title matches on long sermon prose / Bible quotes without a hymnal cue
+      if (!hasHymnCue && wordCount > 7) {
         continue;
       }
 
@@ -1945,7 +1945,9 @@ export class HymnAndSongStore {
     currentSongId: string | null,
     currentSectionId: string | null
   ): LyricMatchResult | null {
-    const inputTokens = tokenize(spokenText);
+    const rawInput = tokenize(spokenText);
+    const meaningfulInput = rawInput.filter((t) => t.length >= 3 && !STOPWORDS.has(t));
+    const inputTokens = meaningfulInput.length >= 2 ? meaningfulInput : rawInput;
     if (inputTokens.length < 2) return null;
     const inputPhonetics = inputTokens.map(phoneticKey);
 
@@ -1983,7 +1985,9 @@ export class HymnAndSongStore {
 
         for (let lineIdx = 0; lineIdx < section.lines.length; lineIdx++) {
           const windowLines = section.lines.slice(lineIdx, lineIdx + 2).join(' ');
-          const targetTokens = tokenize(windowLines);
+          const rawTarget = tokenize(windowLines);
+          const meaningfulTarget = rawTarget.filter((t) => t.length >= 3 && !STOPWORDS.has(t));
+          const targetTokens = meaningfulTarget.length >= 2 ? meaningfulTarget : rawTarget;
           if (targetTokens.length === 0) continue;
 
           const targetPhonetics = targetTokens.map(phoneticKey);
@@ -2009,7 +2013,7 @@ export class HymnAndSongStore {
           const continuityBonus = isCurrentSong ? (isCurrentSection ? 0.14 : 0.08) : 0;
           const totalScore = Math.min(0.99, rawOverlap + continuityBonus);
 
-          if (totalScore > bestScore && rawOverlap >= 0.42) {
+          if (totalScore > bestScore && rawOverlap >= 0.48 && exactHits + phoneticHits >= 2) {
             bestScore = totalScore;
             const nextLine =
               section.lines[lineIdx + 1] ??

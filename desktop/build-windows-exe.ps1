@@ -57,8 +57,7 @@ $env:CSC_IDENTITY_AUTO_DISCOVERY = "false"
 npm install --no-save --legacy-peer-deps electron electron-builder
 Assert-LastExitCode "install electron and electron-builder"
 
-$electronVer = node -p "require('./node_modules/electron/package.json').version"
-.\node_modules\.bin\electron-builder.cmd --config desktop/electron-builder.yml --win -c.electronVersion=$electronVer
+node node_modules/electron-builder/cli.js --config desktop/electron-builder.yml --win
 Assert-LastExitCode "electron-builder Windows installer"
 
 Write-Host "SUCCESS! Your standalone ~1.6 GB installer is ready inside the 'release' folder." -ForegroundColor Green

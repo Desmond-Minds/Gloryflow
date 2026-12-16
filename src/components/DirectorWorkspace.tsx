@@ -671,6 +671,8 @@ export function DirectorWorkspace({
                     {[
                       { label: 'Verse: John 3:16', ch: 'Pastor' as const, txt: 'Open your Bibles to John chapter 3 verse 16' },
                       { label: 'Verse: 2 Chron 7:14', ch: 'Pastor' as const, txt: 'Read Second Chronicles chapter 7 verse 14' },
+                      { label: 'Quote (No Ref): Shepherd', ch: 'Pastor' as const, txt: 'The Lord is my shepherd I shall not want' },
+                      { label: 'Paraphrase: Jer 29:11', ch: 'Pastor' as const, txt: 'For I know the plans I have for you to give you a future and a hope' },
                       { label: 'Hymn: SS&S 120', ch: 'Worship leader' as const, txt: "Let's sing Sacred Songs and Solos number one hundred and twenty" },
                       { label: 'Hymnal + Title', ch: 'Worship leader' as const, txt: 'From Baptist Hymnal let us sing How Great Thou Art stanza 2' },
                       { label: 'Next Stanza / Verse', ch: 'Worship leader' as const, txt: 'Next stanza' },
@@ -691,14 +693,83 @@ export function DirectorWorkspace({
                 </div>
               </div>
 
-              {/* Scrolling Live Transcript & Detected Quotes/Announcements */}
-              <div className="lg:col-span-6 grid grid-cols-1 md:grid-cols-2 gap-3">
+              {/* Suggested Verses + Scrolling Live Transcript & Detected Quotes/Announcements */}
+              <div className="lg:col-span-6 space-y-3">
+                <div className="bg-[#0B0D11] border border-[#D4A853]/30 rounded-lg p-3 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <h4 className="text-xs font-semibold text-[#D4A853] inline-flex items-center gap-1.5">
+                      <BookOpen className="w-3.5 h-3.5" />
+                      Suggested / Possible Bible Verses
+                    </h4>
+                    <span className="text-[10px] text-neutral-400">
+                      Detected from quotes &amp; paraphrases (no reference needed)
+                    </span>
+                  </div>
+                  {(() => {
+                    const scriptureCues = serviceState.queuedSuggestions.filter(
+                      (s) => s.type === 'scripture'
+                    );
+                    if (scriptureCues.length === 0) {
+                      return (
+                        <p className="text-[11px] text-neutral-500 py-2">
+                          Speak or type any Bible quotation or paraphrase — even without the book, chapter, or verse — and matching scripture candidates will appear here for 1-click projection.
+                        </p>
+                      );
+                    }
+                    return (
+                      <div className="grid grid-cols-1 gap-2 max-h-[175px] overflow-y-auto pr-1">
+                        {scriptureCues.slice(0, 3).map((sug) => (
+                          <div
+                            key={sug.id}
+                            className="bg-[#12151D] border border-white/10 rounded-md p-2.5 flex items-start justify-between gap-3"
+                          >
+                            <div className="min-w-0 space-y-0.5">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="text-xs font-bold text-white">{sug.title}</span>
+                                <span className="text-[10px] text-[#D4A853]">
+                                  {sug.subtitle || `${Math.round((sug.confidence || 0.75) * 100)}% Match`}
+                                </span>
+                              </div>
+                              <p className="text-[11px] text-neutral-300 line-clamp-2">{sug.body}</p>
+                            </div>
+                            <div className="flex items-center gap-1.5 shrink-0 pt-0.5">
+                              <button
+                                type="button"
+                                onClick={() => onProjectSlide(sug, 'preview')}
+                                className="px-2 py-1 rounded bg-white/5 hover:bg-white/10 border border-white/10 text-[10px] text-neutral-200"
+                              >
+                                Preview
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => onProjectSlide(sug, 'live')}
+                                className="px-2.5 py-1 rounded bg-[#D4A853] hover:bg-[#e1b96b] text-[#0B0D11] text-[10px] font-bold"
+                              >
+                                Go Live
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => onDismissSuggestion(sug.id)}
+                                aria-label={`Dismiss ${sug.title}`}
+                                className="p-1 text-neutral-500 hover:text-white"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    );
+                  })()}
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                 <div className="bg-[#0B0D11] border border-white/10 rounded-lg p-3 space-y-2">
                   <h4 className="text-xs font-semibold text-white">Live Heard Transcript</h4>
                   <div className="max-h-[210px] overflow-y-auto divide-y divide-white/8 pr-1">
                     {transcripts.length === 0 ? (
                       <p className="text-xs text-neutral-500 py-8 text-center">
-                        Speak any Bible verse (e.g. “John 3:16”) or hymn title, number, or hymnal (e.g. “SS&S 120”, “Baptist Hymnal How Great Thou Art”) with Auto-Listen ON to project automatically.
+                        Speak any Bible reference, quotation/paraphrase (no ref needed), or hymn title/number (e.g. “SS&amp;S 120”) with Auto-Listen ON.
                       </p>
                     ) : (
                       [...transcripts].reverse().map((tr) => (
@@ -757,6 +828,7 @@ export function DirectorWorkspace({
                       </div>
                     ))}
                   </div>
+                </div>
                 </div>
               </div>
             </div>
@@ -908,7 +980,7 @@ export function DirectorWorkspace({
                     type="text"
                     value={bibleQuery}
                     onChange={(e) => setBibleQuery(e.target.value)}
-                    placeholder='Type any Bible verse (e.g. "Psalm 23:1", "2 Chronicles 7:14", "Romans 12:1")'
+                    placeholder='Search by reference or quote/paraphrase (e.g. "Psalm 23:1", "no weapon formed against me", "do not worry")'
                     className="w-full bg-[#0B0D11] border border-white/10 rounded-md pl-8 pr-3 py-1.5 text-xs text-white"
                   />
                 </div>

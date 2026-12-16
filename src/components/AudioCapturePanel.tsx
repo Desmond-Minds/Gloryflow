@@ -173,7 +173,7 @@ export function AudioCapturePanel({
   function checkFastInterimTrigger(interim: string) {
     if (interimTimerRef.current) clearTimeout(interimTimerRef.current);
     const hasActionableCue =
-      /\b(?:chapter\s+\w+|verse\s+\w+|\d+:\d+|next\s+(?:verse|stanza)|previous\s+(?:verse|stanza)|stanza\s+\w+|refrain|chorus|hymn(?:book|al)?|ss&s|s\.?\s*s\.?\s*(?:&|and)\s*s\.?|sacred\s+songs|sankey|baptist|methodist|anglican|redemption|advent|christ\s+in\s+song|let'?s\s+sing|blackout|unblank)\b/i.test(
+      /\b(?:chapter\s+\w+|verse\s+\w+|\d+:\d+|next\s+(?:verse|stanza)|previous\s+(?:verse|stanza)|stanza\s+\w+|refrain|chorus|hymn(?:book|al)?|ss&s|s\.?\s*s\.?\s*(?:&|and)\s*s\.?|sacred\s+songs|sankey|baptist|methodist|anglican|redemption|advent|christ\s+in\s+song|let'?s\s+sing|blackout|unblank|bible\s+says|scripture\s+says|word\s+of\s+god\s+says|as\s+it\s+is\s+written|for\s+god\s+so\s+loved|lord\s+is\s+my\s+shepherd|walk\s+through\s+the\s+valley|fear\s+no\s+evil|no\s+weapon\s+formed|all\s+things\s+work\s+together|do\s+all\s+things\s+through\s+christ|substance\s+of\s+things\s+hoped|assurance\s+of\s+things\s+hoped|plans\s+i\s+have\s+for\s+you|thoughts\s+that\s+i\s+think|be\s+still\s+and\s+know|love\s+is\s+patient|charity\s+suffereth|cast\s+all\s+your|seek\s+ye\s+first|come\s+unto\s+me|trust\s+in\s+the\s+lord|renew\s+their\s+strength|wings\s+as\s+eagles|by\s+his\s+stripes|greater\s+is\s+he|we\s+walk\s+by\s+faith|wages\s+of\s+sin|i\s+am\s+the\s+way|joy\s+of\s+the\s+lord)\b/i.test(
         interim
       );
     if (hasActionableCue && !isDuplicateRecent(interim)) {
@@ -594,7 +594,7 @@ export function AudioCapturePanel({
           type="text"
           value={manualCue}
           onChange={(e) => setManualCue(e.target.value)}
-          placeholder={`Type or speak a cue as ${activeChannel} (e.g. "Romans 8:28", "SS&S 120 stanza 2", or "Baptist Hymnal How Great Thou Art")`}
+          placeholder={`Speak or type a cue as ${activeChannel} (e.g. "Romans 8:28", "Plans I have to prosper you", or "SS&S 120 stanza 2")`}
           className="flex-1 min-w-0 bg-[#0B0D11] border border-white/10 rounded-md px-3 py-1.5 text-xs text-white placeholder:text-neutral-500 focus:outline-none focus:border-[#D4A853]"
         />
         <button

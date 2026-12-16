@@ -44,6 +44,14 @@ interface StructuredTranscriptAnalysis {
     translation?: string;
     isImplicitQuote?: boolean;
   } | null;
+  suggestedScriptures?: Array<{
+    book: string;
+    chapter: number;
+    verse: number;
+    translation?: string;
+    confidence?: number;
+    reason?: string;
+  }>;
   relativeScriptureNav?: 'next_verse' | 'prev_verse' | 'switch_translation' | 'show_both' | null;
   requestedTranslation?: string | null;
   songOrHymnCue?: {
@@ -348,13 +356,45 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
       store.serviceState.liveSlide.type === 'scripture' &&
       /\b(next verse|continue reading|previous verse|go back to verse|verse\s+\d+)\b/i.test(text);
 
+    const directQuoteMatches =
+      !directParsedRef && !isRelativeHymnNav && !isRelativeScriptureNav
+        ? bibleStore.findPossibleVersesFromQuote(text, 'KJV', 3, { strictLiveMode: true })
+        : [];
+
+    const isWorshipOrHymnContext =
+      ['Worship leader', 'Choir', 'Congregational microphone', 'Instruments'].includes(activeChannel) ||
+      ['High-energy praise', 'Slow worship', 'Congregational hymns', 'Choir ministration'].includes(
+        store.serviceState.currentStage
+      ) ||
+      store.serviceState.liveSlide.type === 'hymn' ||
+      store.serviceState.liveSlide.type === 'lyric';
+
+    const rollingSpokenHymn =
+      directSpokenHymn ||
+      isRelativeHymnNav ||
+      isRelativeScriptureNav ||
+      directQuoteMatches.length > 0 ||
+      !isWorshipOrHymnContext
+        ? null
+        : songStore.findHymnBySpokenInstruction(rollingWindowText);
+
     // 1. Immediate Deterministic Hymnal & Live Lyric Alignment
     const spokenHymn =
       directSpokenHymn ||
-      (isRelativeHymnNav || isRelativeScriptureNav
-        ? null
-        : songStore.findHymnBySpokenInstruction(rollingWindowText));
-    const lyricSyncResult = isRelativeHymnNav || isRelativeScriptureNav
+      (rollingSpokenHymn &&
+      (rollingSpokenHymn.matchReason === 'number' ||
+        rollingSpokenHymn.matchReason === 'hymnal_title')
+        ? rollingSpokenHymn
+        : null);
+
+    const shouldSkipLyricAlign =
+      isRelativeHymnNav ||
+      isRelativeScriptureNav ||
+      Boolean(directParsedRef) ||
+      (directQuoteMatches.length > 0 &&
+        (!isWorshipOrHymnContext || directQuoteMatches[0].score >= 0.62));
+
+    const lyricSyncResult = shouldSkipLyricAlign
       ? null
       : songStore.alignLiveLyrics(
           text,
@@ -362,14 +402,18 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
           store.serviceState.lyricSync.sectionId
         );
 
+    const minLyricConfidence = isWorshipOrHymnContext ? 0.56 : 0.78;
+    const validLyricSync =
+      lyricSyncResult && lyricSyncResult.confidence >= minLyricConfidence ? lyricSyncResult : null;
+
     const preferSpokenHymn =
       Boolean(spokenHymn) &&
       (spokenHymn!.matchReason === 'number' ||
         spokenHymn!.matchReason === 'hymnal_title' ||
         spokenHymn!.matchReason === 'title_cue' ||
         spokenHymn!.requestedSectionIndex !== undefined ||
-        !lyricSyncResult ||
-        lyricSyncResult.confidence < 0.78);
+        !validLyricSync ||
+        validLyricSync.confidence < 0.78);
 
     let activeSongAction: Record<string, unknown> | null = null;
     if (spokenHymn && preferSpokenHymn) {
@@ -413,7 +457,7 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
         section: targetSection.label,
         confidence: 0.96,
       };
-    } else if (lyricSyncResult && lyricSyncResult.confidence >= 0.56) {
+    } else if (lyricSyncResult && lyricSyncResult.confidence >= minLyricConfidence) {
       const ls = store.serviceState.lyricSync;
       const isRepeatSection =
         ls.songId === lyricSyncResult.song.id &&
@@ -613,12 +657,80 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
       }
     }
 
+    // 3. Offline Non-Verbatim & Verbatim Bible Quotation Detector (when no explicit reference was spoken)
+    let suggestedVerseCount = 0;
+    if (
+      !parsedRef &&
+      !verifiedScriptureSlide &&
+      !isRelativeScriptureNav &&
+      !isRelativeHymnNav &&
+      (!activeSongAction || Number(activeSongAction.confidence || 0) < 0.85)
+    ) {
+      const dualTrans = store.serviceState.dualTranslationEnabled ? 'WEB' : undefined;
+      const quoteMatches = directQuoteMatches;
+
+      if (quoteMatches.length > 0) {
+        suggestedVerseCount = quoteMatches.length;
+        const builtSlides: ProjectionSlide[] = [];
+        for (const qm of quoteMatches) {
+          const slide = await buildScriptureSlideAsync(
+            qm.book,
+            qm.chapter,
+            qm.verse,
+            qm.translation,
+            dualTrans
+          );
+          if (slide) {
+            slide.confidence = qm.score;
+            slide.subtitle = `${qm.book} ${qm.chapter}:${qm.verse} · ${qm.translation} · ${Math.round(
+              qm.score * 100
+            )}% Suggested`;
+            slide.verifiedSource =
+              qm.matchType === 'verbatim_quote'
+                ? `Bible Quote Match (${qm.translation})`
+                : `Suggested Paraphrase Match (${qm.translation})`;
+            builtSlides.push(slide);
+          }
+        }
+
+        // Enqueue suggested verses (highest score at the front, replacing stale suggestions for same ref)
+        for (let i = builtSlides.length - 1; i >= 0; i--) {
+          const sugSlide = builtSlides[i];
+          store.serviceState.queuedSuggestions = store.serviceState.queuedSuggestions.filter(
+            (existing) => existing.title !== sugSlide.title
+          );
+          engine.enqueueSuggestion(sugSlide);
+        }
+
+        const topSlide = builtSlides[0];
+        const topMatch = quoteMatches[0];
+        if (topSlide) {
+          if (!activeSongAction) {
+            store.serviceState.previewSlide = topSlide;
+          }
+          // Auto-project only for long high-confidence verbatim quotes in autonomous mode;
+          // otherwise show clearly in Suggested Verses + Preview for instant 1-click Live.
+          if (
+            store.serviceState.autonomyMode === 'autonomous' &&
+            topMatch.score >= 0.9 &&
+            topMatch.matchedKeywords >= 6
+          ) {
+            engine.applySlideToPreviewOrLive(topSlide, true);
+          }
+        }
+        entry.detectedIntent = `Possible Verse: ${quoteMatches
+          .map((m) => `${m.book} ${m.chapter}:${m.verse}`)
+          .join(' · ')}`;
+      }
+    }
+
     engine.persist();
     return {
       entry,
       activeChannel,
       timestamp,
       verifiedScriptureSlide,
+      suggestedVerseCount,
       activeSongAction,
       serviceState: store.serviceState,
       sermon: store.sermon,
@@ -648,7 +760,8 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
       sermon: result.sermon,
       announcements: result.announcements,
       activeSongAction: result.activeSongAction,
-      instantMatched: Boolean(result.verifiedScriptureSlide || result.activeSongAction || result.entry.detectedIntent),
+      instantMatched: Boolean(result.verifiedScriptureSlide || result.activeSongAction),
+      suggestedVerseCount: result.suggestedVerseCount,
       aiSummaryApplied: false,
     });
   });
@@ -701,9 +814,10 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
 Analyze the latest church service transcript chunk in context.
 CRITICAL POLICIES:
 1. NEVER invent or fabricate Bible verse text or song lyrics. Only output book/chapter/verse references or song identifiers.
-2. FAITHFUL QUOTATION POLICY: Only set quoteType='verbatim' if the verbatimQuote matches the speaker's actual words in the transcript. If you synthesize or summarize, set quoteType='key_point' or 'ai_summary'.
-3. Distinguish between active scripture reading, worship singing, sermon teaching, altar call, prayer, and consecutive church announcements.
-4. Recognize West African / Nigerian / International church expressions, code-switching, and local names. Vocabulary hints: ${dictionaryList}.`,
+2. IMPLICIT & NON-VERBATIM BIBLE QUOTES: Whenever the speaker quotes, paraphrases, or loosely alludes to ANY Bible verse WITHOUT stating the book/chapter/verse (e.g. "God has plans to give us a future", "no weapon formed against us", "love is patient", "do not be anxious"), return up to 3 possible matching references in suggestedScriptures (and set scriptureReference.isImplicitQuote=true for the best match).
+3. FAITHFUL QUOTATION POLICY: Only set quoteType='verbatim' if the verbatimQuote matches the speaker's actual words in the transcript. If you synthesize or summarize, set quoteType='key_point' or 'ai_summary'.
+4. Distinguish between active scripture reading, worship singing, sermon teaching, altar call, prayer, and consecutive church announcements.
+5. Recognize West African / Nigerian / International church expressions, code-switching, and local names. Vocabulary hints: ${dictionaryList}.`,
           input: `Current Service State:
 - Stage: ${store.serviceState.currentStage}
 - Active Channel: ${activeChannel}
@@ -737,6 +851,21 @@ Latest Utterance (${activeChannel}):
                     isImplicitQuote: { type: 'boolean' },
                   },
                   required: ['book', 'chapter', 'verse'],
+                },
+                suggestedScriptures: {
+                  type: 'array',
+                  items: {
+                    type: 'object',
+                    properties: {
+                      book: { type: 'string' },
+                      chapter: { type: 'integer' },
+                      verse: { type: 'integer' },
+                      translation: { type: 'string' },
+                      confidence: { type: 'number' },
+                      reason: { type: 'string' },
+                    },
+                    required: ['book', 'chapter', 'verse'],
+                  },
                 },
                 songOrHymnCue: {
                   type: 'object',
@@ -813,6 +942,10 @@ Latest Utterance (${activeChannel}):
         );
         if (slide) {
           slide.confidence = ref.isImplicitQuote ? 0.78 : 0.96;
+          if (ref.isImplicitQuote) {
+            slide.subtitle = `${slide.title} · ${ref.translation || 'KJV'} · Suggested Quote Match`;
+            slide.verifiedSource = `AI Suggested Bible Quote (${ref.translation || 'KJV'})`;
+          }
           engine.applySlideToPreviewOrLive(
             slide,
             !ref.isImplicitQuote && store.serviceState.autonomyMode !== 'manual'
@@ -824,6 +957,41 @@ Latest Utterance (${activeChannel}):
             timestamp,
           });
           if (entry && !entry.detectedIntent) entry.detectedIntent = `Scripture: ${slide.title}`;
+        }
+      }
+
+      if (analysis.suggestedScriptures?.length && !alreadyMatchedScripture) {
+        for (const sug of analysis.suggestedScriptures.slice(0, 3).reverse()) {
+          const sugSlide = await buildScriptureSlideAsync(
+            sug.book,
+            sug.chapter,
+            sug.verse,
+            sug.translation || 'KJV',
+            store.serviceState.dualTranslationEnabled ? 'WEB' : undefined
+          );
+          if (sugSlide) {
+            const conf = sug.confidence ?? 0.76;
+            sugSlide.confidence = conf;
+            sugSlide.subtitle = `${sugSlide.title} · ${sug.translation || 'KJV'} · ${Math.round(
+              conf * 100
+            )}% Suggested`;
+            sugSlide.verifiedSource = sug.reason
+              ? `AI Possible Verse: ${sug.reason}`
+              : `AI Suggested Bible Quote (${sug.translation || 'KJV'})`;
+            store.serviceState.queuedSuggestions = store.serviceState.queuedSuggestions.filter(
+              (existing) => existing.title !== sugSlide.title
+            );
+            engine.enqueueSuggestion(sugSlide);
+            if (!analysis.scriptureReference) {
+              store.serviceState.previewSlide = sugSlide;
+            }
+          }
+        }
+        if (entry && !entry.detectedIntent) {
+          entry.detectedIntent = `Possible Verse: ${analysis.suggestedScriptures
+            .slice(0, 3)
+            .map((s) => `${s.book} ${s.chapter}:${s.verse}`)
+            .join(' · ')}`;
         }
       }
 
