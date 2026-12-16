@@ -1,0 +1,15 @@
+node_modules/
+build/
+dist/
+dist-server/
+release/
+desktop/models/
+desktop/sidecar-bin/
+data/gloryflow-store.json
+__pycache__/
+*.spec
+coverage/
+.DS_Store
+*.log
+.env*
+!.env.example

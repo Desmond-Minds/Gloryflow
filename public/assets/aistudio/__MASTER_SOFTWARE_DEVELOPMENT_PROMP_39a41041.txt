@@ -1,0 +1,707 @@
+# MASTER SOFTWARE DEVELOPMENT PROMPT
+# GLORYFLOW AI
+## Autonomous AI Church Media Director, Worship Intelligence and Presentation System
+### Version 2.0 — Cloud-First Multimodal AI Architecture
+
+---
+
+## 1. ROLE AND DEVELOPMENT OBJECTIVE
+
+Act as an elite team of senior software engineers, Windows desktop application developers, multimodal AI architects, audio-processing engineers, machine learning specialists, database engineers, broadcast production specialists, professional graphic designers and church audiovisual experts.
+
+Design, develop, test and package a fully functional, production-grade Windows desktop application called **GLORYFLOW AI**.
+
+The application should combine and significantly expand upon the capabilities of AriaScreen, EasyWorship, ProPresenter, OpenLP and modern multimodal artificial intelligence systems.
+
+The objective is not merely to create church presentation software.
+
+The objective is to create an **autonomous AI church media director** capable of continuously listening to an entire church service, understanding its context, identifying meaningful information, synchronizing worship lyrics, interpreting instructions, generating appropriate visuals and controlling public presentation screens in real time.
+
+The system should behave like an experienced church media operator who understands Scripture, worship music, hymnals, sermon structure, announcements, visual design and the natural progression of a Christian worship service.
+
+It must be capable of operating with minimal human intervention while preserving complete human control whenever necessary.
+
+Develop a genuine, installable Windows desktop application, not a web application disguised as desktop software, a static dashboard or a simulated demonstration.
+
+---
+
+## 2. CORE PRODUCT INTELLIGENCE
+
+The application must possess the following interconnected intelligence systems:
+
+1. Real-time cloud-based audio intelligence.
+2. Contextual speech recognition.
+3. Bible reference and quotation intelligence.
+4. Spontaneous song recognition.
+5. Real-time worship lyric synchronization.
+6. Hymnal recognition and stanza synchronization.
+7. Sermon understanding and summarization.
+8. Punchline and key-point extraction.
+9. Automatic announcement recognition.
+10. Announcement summarization and presentation generation.
+11. Church service stage detection.
+12. Spiritual and thematic context recognition.
+13. AI-generated visual backgrounds.
+14. Intelligent visual composition.
+15. Predictive presentation preparation.
+16. Natural-language media control.
+17. Multilingual transcription and translation.
+18. Church-specific adaptive learning.
+19. Autonomous presentation decision-making.
+20. Professional multimedia and broadcast management.
+
+All intelligence systems should communicate with a centralized context and automation engine.
+
+The application should maintain an evolving understanding of what has happened, what is happening and what may happen next throughout the service.
+
+---
+
+## 3. CLOUD-FIRST MULTIMODAL AUDIO INTELLIGENCE
+
+Prioritize advanced online AI models over lightweight offline speech-recognition models.
+
+Offline recognition engines should remain available as optional fallback mechanisms, but they must not be the primary recognition solution when reliable cloud services are available.
+
+### 3.1 Primary AI integrations
+
+Implement genuine integrations with:
+
+**Google AI ecosystem:**
+
+- Gemini Live API.
+- Gemini native audio models.
+- Gemini live transcription models.
+- Google Cloud Speech-to-Text.
+- Gemini multimodal reasoning models.
+- Gemini structured output and function-calling capabilities.
+- Google Nano Banana image generation models.
+
+**OpenAI ecosystem:**
+
+- OpenAI Realtime API.
+- OpenAI real-time transcription models.
+- OpenAI audio-capable models.
+- GPT reasoning and contextual understanding models.
+- OpenAI image generation APIs.
+- Structured outputs and tool calling.
+
+**Alternative providers:**
+
+- Deepgram.
+- Azure AI Speech.
+- AssemblyAI.
+- Other compatible streaming transcription and multimodal audio providers.
+
+**Optional offline fallback:**
+
+- Whisper.cpp.
+- faster-whisper.
+- Vosk.
+- Local embedding models.
+- Ollama.
+- Other compatible local inference engines.
+
+Use current, documented, supported API endpoints.
+
+Do not permanently hardcode the application to a particular model name or model generation.
+
+Implement a provider registry that allows models to be selected, updated, added or replaced independently of the main application.
+
+### 3.2 Hybrid AI processing
+
+Allow different AI models to perform different tasks simultaneously.
+
+For example:
+
+- Gemini Live listens to and analyzes the service.
+- OpenAI real-time transcription generates accurate text.
+- A contextual reasoning model identifies scriptural references and sermon themes.
+- A specialized audio alignment engine follows song lyrics.
+- Nano Banana generates visually appropriate backgrounds.
+- Local SQLite databases retrieve verified Bible verses and song lyrics.
+
+Do not require every feature to depend on a single AI provider.
+
+Allow the user to select a preferred provider for each intelligence category.
+
+### 3.3 AI engine operating modes
+
+Provide the following configurable modes:
+
+**Cloud Priority:** Use advanced online models for primary recognition and reasoning.
+
+**Maximum Accuracy:** Use a secondary AI provider to verify uncertain or conflicting results when necessary.
+
+**Balanced:** Optimize API consumption, recognition accuracy and response latency.
+
+**Economy:** Use affordable cloud models and deterministic local processing for simple operations.
+
+**Offline:** Use installed local models and databases without internet connectivity.
+
+Avoid continuously sending the same audio to multiple paid providers unless the user enables that option.
+
+---
+
+## 4. PROFESSIONAL LIVE AUDIO CAPTURE
+
+Support continuous audio acquisition from:
+
+- Built-in microphones.
+- USB microphones.
+- Wireless microphone receivers.
+- Church sound mixers.
+- Audio interfaces.
+- Digital mixing consoles.
+- Windows system audio.
+- WASAPI loopback.
+- Virtual audio cables.
+- Multiple simultaneous audio channels.
+- Network audio sources where supported.
+- Recorded audio and video files.
+
+Provide independent audio inputs for:
+
+- Pastor.
+- Worship leader.
+- Choir.
+- Announcer.
+- Instruments.
+- Congregational microphone.
+- Master sound mixer.
+
+Implement audio normalization, voice activity detection, noise suppression, clipping detection, configurable buffering and microphone recovery.
+
+Where technically feasible, use vocal isolation to separate singing and speech from musical accompaniment.
+
+Prioritize direct mixer feeds over distant room microphones when available.
+
+Display real-time audio meters and identify the currently active audio channel.
+
+The AI should remain silent during ordinary operation. Never route an AI-generated spoken response into the church's public sound system unless explicitly requested and authorized.
+
+---
+
+## 5. ADVANCED SPEECH AND CONTEXTUAL RECOGNITION
+
+Optimize recognition for the linguistic and acoustic environments of African and international churches.
+
+Support:
+
+- Nigerian English.
+- West African English.
+- British English.
+- American English.
+- Nigerian Pidgin.
+- Hausa.
+- Yoruba.
+- Igbo.
+- French.
+- Additional configurable languages.
+
+Recognize code-switching between languages within the same conversation.
+
+The AI should understand that church speech frequently includes unusual biblical names, spiritual expressions, local pronunciations, shouting, repetition and incomplete sentences.
+
+Support customizable pronunciation dictionaries and biblical vocabulary hints.
+
+Use rolling contextual memory to improve recognition of:
+
+- Biblical books and characters.
+- Church names.
+- Pastors' names.
+- Local locations.
+- Hymnal names.
+- Frequently sung songs.
+- Church-specific terminology.
+
+Maintain partial and finalized transcripts with timestamps and source-channel information.
+
+Allow corrected transcripts to update the private archive, but prevent late corrections from unexpectedly changing unrelated live slides.
+
+---
+
+## 6. CONTINUOUS CHURCH SERVICE UNDERSTANDING
+
+Build a real-time context engine that continuously determines the current activity within the service.
+
+Recognize:
+
+- Pre-service preparation.
+- Welcome.
+- Opening prayer.
+- High-energy praise.
+- Slow worship.
+- Congregational hymns.
+- Choir ministration.
+- Scripture reading.
+- Testimonies.
+- Sermon introduction.
+- Main sermon.
+- Teaching session.
+- Altar call.
+- Intercessory prayer.
+- Offering.
+- Thanksgiving.
+- Communion.
+- Announcements.
+- Benediction.
+- Closing.
+
+Use speech content, song recognition, tempo, audio energy, scheduled service items and recent activity as evidence.
+
+Do not use volume or musical tempo alone to determine the spiritual or thematic context.
+
+Maintain a live service-state object containing:
+
+- Current service stage.
+- Previous stage.
+- Probable next stage.
+- Active speaker or audio channel.
+- Current sermon theme.
+- Current scripture.
+- Current song.
+- Active song section.
+- Worship intensity.
+- Current presentation.
+- Pending announcements.
+- Key points identified.
+- Visual theme.
+- Confidence and ambiguity indicators.
+
+Require stable evidence before changing the service state.
+
+The application should avoid switching presentation modes repeatedly when the service context is uncertain.
+
+---
+
+## 7. ADVANCED SCRIPTURE INTELLIGENCE
+
+Automatically detect explicit, implicit and contextual scriptural references.
+
+### 7.1 Spoken references
+
+Recognize natural expressions such as:
+
+- John chapter three, verse sixteen.
+- Romans eight twenty-eight.
+- First Corinthians chapter thirteen.
+- Genesis one, from verse twenty-six.
+- Psalm twenty-three.
+- Read the next verse.
+- Go back to verse five.
+- Continue reading.
+- Give me that in the Amplified Bible.
+- Read the same scripture in NLT.
+- Show both translations.
+
+Maintain contextual awareness of the currently discussed biblical passage.
+
+### 7.2 Direct and indirect quotations
+
+Recognize scriptures even when no book, chapter or verse is mentioned.
+
+Use:
+
+- Exact phrase matching.
+- Fuzzy text matching.
+- Semantic embeddings.
+- Phonetic similarity.
+- Contextual AI reasoning.
+- Biblical subject classification.
+- Current sermon context.
+
+Distinguish between direct quotations, paraphrases, theological interpretations and ordinary religious language.
+
+If multiple passages are plausible, rank them and require operator confirmation when confidence is insufficient.
+
+### 7.3 Biblical events and themes
+
+Recognize references to events and characters such as David and Goliath, Paul and Silas, Moses crossing the Red Sea and Jesus feeding the five thousand.
+
+Identify relevant scriptures and prepare them for possible projection.
+
+Do not automatically project every biblical story merely because it was mentioned.
+
+### 7.4 Bible translations
+
+Support KJV, NKJV, NIV, NLT, ESV, AMP, NASB, RSV, ASV, The Message, World English Bible and regional-language translations.
+
+Provide support for Hausa, Yoruba, Igbo and other local-language Bibles.
+
+Include legally redistributable versions and licensed import mechanisms.
+
+Support USFM, OSIS XML, Zefania XML, JSON, CSV and compatible Bible formats.
+
+**The AI must never invent or reconstruct Bible verse text from its own memory for public projection.**
+
+All projected scripture text must be retrieved from verified Bible sources.
+
+---
+
+## 8. ADVANCED ONLINE WORSHIP RECOGNITION
+
+Develop a specialized cloud-assisted worship intelligence engine.
+
+The application must recognize live singing even when the worship leader has not announced the song title.
+
+### 8.1 Song identification
+
+Use online multimodal audio intelligence to analyze:
+
+- Sung words.
+- Vocal phrasing.
+- Partial lyrics.
+- Opening lines.
+- Repeated choruses.
+- Phonetic patterns.
+- Melody and pitch contours where supported.
+- Musical tempo.
+- Song arrangements.
+- Previous worship context.
+
+The system should recognize contemporary gospel songs, traditional hymns, Nigerian praise choruses, African worship songs, local-language songs and familiar congregational songs.
+
+Do not rely exclusively on commercial recording fingerprinting, because live worship performances may differ substantially from studio recordings.
+
+Use a hybrid approach combining AI audio analysis, textual retrieval, phonetic matching and specialized music-recognition techniques.
+
+### 8.2 Online song discovery
+
+When a song is absent from the installed library:
+
+1. Analyze the available audio.
+2. Extract recognizable lyric fragments.
+3. Search authorized online song sources.
+4. Identify potential song titles.
+5. Rank possible matches.
+6. Retrieve lyrics from an authorized source.
+7. Organize the lyrics into presentation sections.
+8. Prepare the appropriate section.
+9. Synchronize with the live performance.
+10. Optionally save the song to the local library.
+
+Support licensed song providers, SongSelect where authorized, public-domain hymn repositories, church-owned collections and approved online lyric sources.
+
+The AI must never fabricate missing lyrics.
+
+If the song cannot be verified, offer provisional live transcription rather than presenting invented lyrics as an official song.
+
+---
+
+## 9. REAL-TIME LYRIC SYNCHRONIZATION AND PREDICTION
+
+This is a critical, non-negotiable feature.
+
+The application must be able to follow the lyrics being sung during praise and worship in real time.
+
+Do not implement a conventional timed slideshow that merely advances slides according to a prerecorded schedule.
+
+The system should continuously determine:
+
+- Current song.
+- Current verse.
+- Current line.
+- Current chorus.
+- Current bridge.
+- Current refrain.
+- Repeated phrases.
+- Vocal pacing.
+- Probable upcoming section.
+
+Support unconventional arrangements such as:
+
+Verse 1 → Chorus → Chorus → Bridge → Verse 3 → Chorus → Spontaneous refrain.
+
+The application must follow the actual performance, not the original published arrangement.
+
+### 9.1 Specialized synchronization pipeline
+
+Implement:
+
+- Rolling audio analysis.
+- Singing-aware speech recognition.
+- Cloud-based audio interpretation.
+- Lyric text alignment.
+- Phonetic sequence matching.
+- Dynamic time warping where appropriate.
+- Probabilistic song-position tracking.
+- Section transition graphs.
+- Repetition detection.
+- Tempo estimation.
+- Next-line prediction.
+- Confidence smoothing.
+
+Use Gemini Live or other suitable online audio models as intelligence providers, but do not assume that a general-purpose voice model alone can provide accurate word-level singing alignment.
+
+Implement and benchmark specialized alignment algorithms.
+
+### 9.2 Predictive lyric presentation
+
+The application should display upcoming lyrics slightly before the congregation needs to sing them.
+
+Provide adjustable lead-time settings from simultaneous presentation to several seconds of anticipation.
+
+Use likely next lines from the verified song arrangement rather than generating new lyrics.
+
+When the worship leader changes direction unexpectedly, immediately adjust the predicted song position.
+
+Prevent unstable recognition from causing rapid slide flickering.
+
+### 9.3 Repetition handling
+
+If the worship leader repeats a chorus seven times, the application must continue following that chorus.
+
+If a worship leader repeats only the last line of a chorus, the application should recognize and retain that line or its corresponding slide.
+
+### 9.4 Medley intelligence
+
+Automatically detect transitions between different songs during continuous praise medleys.
+
+The system should recognize when:
+
+- The current song has ended.
+- A new song has begun.
+- The choir returns to an earlier song.
+- A familiar chorus is inserted into another song.
+- The worship leader changes languages.
+- An instrumental break occurs.
+- Spontaneous singing begins.
+
+Maintain a history of songs used throughout the service.
+
+Support rapid manual correction when the wrong song is identified.
+
+---
+
+## 10. COMPREHENSIVE HYMNAL INTELLIGENCE
+
+Build a complete hymnal management and recognition system.
+
+Support:
+
+- Sacred Songs and Solos (SS&S).
+- Baptist Hymnal.
+- Methodist Hymn Book.
+- Anglican Hymnal.
+- Hymns Ancient and Modern.
+- Redemption Hymnal.
+- Songs of Praise.
+- Christian Hymns.
+- Hausa hymnals.
+- Yoruba hymnals.
+- Igbo hymnals.
+- Other denominational and custom hymnals.
+
+Recognize spoken instructions such as:
+
+- Let's sing SS&S number 120.
+- Give us hymn 256.
+- Open the Baptist Hymnal to number 200.
+- Sing the first and last stanzas.
+- Sing stanzas one, three and five.
+- Repeat the refrain.
+- Go back to stanza two.
+- Let's sing Amazing Grace.
+
+Identify the correct hymnal and edition because hymn numbering varies.
+
+Support default church hymnals and multiple installed editions.
+
+Follow live hymn singing and automatically synchronize the correct stanza and refrain.
+
+Store hymn number, hymnal edition, title, opening line, author, composer, tune, language, meter, lyrics, copyright and source information.
+
+Provide import mechanisms for scanned hymn books using optional OCR and AI-assisted proofreading.
+
+Preserve verified hymn texts and permit church-specific presentation arrangements.
+
+---
+
+## 11. AUTOMATIC SERMON UNDERSTANDING
+
+Develop a dedicated sermon intelligence engine that continuously listens to and understands the pastor's message.
+
+It must go beyond basic transcription.
+
+The system should identify:
+
+- Sermon title.
+- Central theme.
+- Main argument.
+- Introduction.
+- Major teaching points.
+- Subpoints.
+- Biblical references.
+- Illustrations.
+- Analogies.
+- Important quotations.
+- Spiritual declarations.
+- Instructions to the congregation.
+- Prayer points.
+- Practical applications.
+- Conclusions.
+
+Maintain a continuously evolving structured sermon outline.
+
+The AI should understand the relationship between different parts of the message even when the pastor does not explicitly announce the structure.
+
+For example, if the pastor begins by discussing Abraham, later speaks about obedience and finally connects obedience with faith, the system should recognize the developing theme rather than treating each statement as an unrelated topic.
+
+Support long sermons through rolling context windows, hierarchical summaries and persistent session memory.
+
+---
+
+## 12. INTELLIGENT PUNCHLINE AND KEY-POINT DETECTION
+
+Implement an advanced AI engine for detecting important, memorable and meaningful statements during the sermon.
+
+The system should identify statements that deserve presentation on the congregation's screen.
+
+Examples of signals include:
+
+- The pastor explicitly announces a point.
+- The pastor repeats an important statement.
+- The pastor says, "Write this down."
+- The pastor says, "Never forget this."
+- The pastor pauses after a significant statement.
+- The pastor emphasizes a theological principle.
+- A statement summarizes the central teaching.
+- The pastor presents a memorable contrast.
+- The pastor gives an actionable instruction.
+
+Use semantic importance, surrounding context, rhetorical structure, emphasis and repetition.
+
+Do not determine importance solely from loudness or congregational reactions.
+
+### 12.1 Automatic quotation slides
+
+If the pastor says:
+
+"Faith is not the absence of uncertainty; it is obedience in the presence of uncertainty."
+
+The AI should identify this as a potential sermon punchline and create an elegant quotation slide containing the pastor's actual words.
+
+Display optional metadata:
+
+- Pastor's name.
+- Sermon title.
+- Scripture reference, if genuinely associated.
+- Church logo.
+- Date.
+
+### 12.2 Faithful quotation policy
+
+Never rewrite an AI-generated statement and falsely attribute it to the pastor.
+
+Maintain three distinct content types:
+
+- **Verbatim quotation:** The pastor's actual spoken words.
+- **Key point:** A concise representation of the pastor's teaching.
+- **AI summary:** A generated synthesis of a longer passage.
+
+Use quotation marks only for sufficiently verified verbatim statements.
+
+If the transcription is uncertain, withhold automatic quotation projection until the operator approves it.
+
+### 12.3 Intelligent presentation timing
+
+The system should recognize when a punchline has finished before projecting it.
+
+Avoid interrupting:
+
+- Active scripture reading.
+- Congregational worship.
+- Prayer.
+- Sensitive testimonies.
+- Another important projected statement.
+
+Provide configurable minimum display duration and quotation frequency.
+
+Allow automatic projection of high-confidence verbatim statements when enabled.
+
+Keep paraphrased theological statements and AI-generated sermon conclusions in approval mode by default.
+
+---
+
+## 13. REAL-TIME SERMON SUMMARIZATION
+
+Generate a continuously updated sermon summary while the pastor is preaching.
+
+Do not wait until the sermon has ended.
+
+Provide several summary formats.
+
+### Live summary
+
+A short explanation of what has been taught so far.
+
+### Detailed sermon outline
+
+Include the introduction, main points, subpoints, relevant scriptures and illustrations.
+
+### Key takeaways
+
+Extract the most important principles from the sermon.
+
+### Action points
+
+Identify practical instructions and applications for the congregation.
+
+### Prayer points
+
+Identify prayers explicitly requested by the pastor and separately label any AI-suggested prayers.
+
+### Scripture index
+
+Create an organized list of all biblical passages referenced during the sermon.
+
+### Final sermon summary
+
+At the end of the message, produce a polished, structured sermon recap.
+
+The final output should contain:
+
+- Sermon title.
+- Speaker.
+- Date.
+- Central message.
+- Main teaching points.
+- Scripture references.
+- Memorable quotations.
+- Practical applications.
+- Closing message.
+
+Allow the operator to automatically generate a final recap slide containing three to five major points.
+
+Export sermon summaries and transcripts to PDF, DOCX, TXT, Markdown, SRT and supported church publishing formats.
+
+Prepare optional, editable social media captions and sermon quotation graphics.
+
+Never publish content externally without authorization.
+
+---
+
+## 14. AUTOMATIC ANNOUNCEMENT DETECTION
+
+Develop a dedicated AI announcement recognition and summarization engine.
+
+The application must recognize when the pastor, service leader or announcer begins delivering church announcements, even when the announcement is not explicitly introduced.
+
+Detect phrases and contextual signals such as:
+
+- Please take note.
+- There will be a meeting.
+- Our convention begins next week.
+- All workers should wait after service.
+- Remember that Bible study is on Wednesday.
+- The women's fellowship will be meeting.
+- Registration closes on Friday.
+- The wedding ceremony will take place.
+- We would like to inform the church.
+- These are our announcements for today.
+
+Recognize multiple announcements delivered consecutively.
+
+Separate each announcement into an independent structured record.
+
+### 14.1 Automatic information extraction

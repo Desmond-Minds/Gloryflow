@@ -1,0 +1,29 @@
+appId: ai.gloryflow.director
+productName: GLORYFLOW AI
+asar: false
+compression: store
+extraMetadata:
+  main: desktop/main.cjs
+directories:
+  output: release
+files:
+  - dist/**/*
+  - dist-server/**/*
+  - data/**/*
+  - desktop/main.cjs
+  - desktop/whisper-sidecar.py
+  - package.json
+extraResources:
+  - from: desktop/models
+    to: desktop/models
+  - from: desktop/sidecar-bin
+    to: desktop/sidecar-bin
+win:
+  target:
+    - nsis
+  artifactName: GLORYFLOW-AI-Windows-Setup.exe
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true

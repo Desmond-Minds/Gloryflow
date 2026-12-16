@@ -1,0 +1,189 @@
+import { GoogleGenAI } from '@google/genai';
+import type { AIEngineMode, IntelligenceCategory, ProviderModelOption } from '../shared/types.ts';
+
+const apiKey = process.env.GEMINI_API_KEY || '';
+
+export const ai = new GoogleGenAI({
+  apiKey,
+  httpOptions: {
+    headers: { 'User-Agent': 'aistudio-build' },
+  },
+});
+
+export const liveAi = new GoogleGenAI({
+  apiKey,
+  apiVersion: 'v1beta',
+  httpOptions: {
+    headers: { 'User-Agent': 'aistudio-build' },
+  },
+});
+
+export const audioAi = new GoogleGenAI({
+  apiKey,
+  apiVersion: 'v1beta',
+  httpOptions: {
+    headers: { 'User-Agent': 'aistudio-build' },
+  },
+});
+
+export function isGeminiConfigured(): boolean {
+  return Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim().length > 0);
+}
+
+export function createProviderRegistry(): ProviderModelOption[] {
+  const hasGemini = isGeminiConfigured();
+  const hasOpenAI = Boolean(process.env.OPENAI_API_KEY);
+  const hasDeepgram = Boolean(process.env.DEEPGRAM_API_KEY);
+  const hasAssembly = Boolean(process.env.ASSEMBLYAI_API_KEY);
+  const hasAzure = Boolean(process.env.AZURE_SPEECH_KEY);
+
+  return [
+    {
+      id: 'gemini-4-hydrogen',
+      provider: 'Google AI',
+      modelId: 'gemini-4-hydrogen',
+      label: 'Gemini 4 Hydrogen (Reasoning & Structured Director)',
+      categories: ['scripture_reasoning', 'sermon_intelligence', 'worship_alignment', 'visual_composition'],
+      requiresOnline: true,
+      configured: hasGemini,
+      latencyClass: 'low',
+    },
+    {
+      id: 'gemini-3.5-flash-lite',
+      provider: 'Google AI',
+      modelId: 'gemini-3.5-flash-lite',
+      label: 'Gemini 3.5 Flash Lite (Economy High-Speed)',
+      categories: ['scripture_reasoning', 'sermon_intelligence', 'worship_alignment'],
+      requiresOnline: true,
+      configured: hasGemini,
+      latencyClass: 'ultra-low',
+    },
+    {
+      id: 'gemini-3.5-transcribe-live',
+      provider: 'Google AI',
+      modelId: 'gemini-3.5-transcribe-live',
+      label: 'Gemini 3.5 Live Transcribe (Streaming Audio STT)',
+      categories: ['live_audio', 'transcription'],
+      requiresOnline: true,
+      configured: hasGemini,
+      latencyClass: 'ultra-low',
+    },
+    {
+      id: 'gemini-3.5-transcribe',
+      provider: 'Google AI',
+      modelId: 'gemini-3.5-transcribe',
+      label: 'Gemini 3.5 Transcribe (Audio File / Clip STT)',
+      categories: ['transcription', 'live_audio'],
+      requiresOnline: true,
+      configured: hasGemini,
+      latencyClass: 'low',
+    },
+    {
+      id: 'gemini-4-live',
+      provider: 'Google AI',
+      modelId: 'gemini-4-live',
+      label: 'Gemini 4 Live (Multimodal Native Audio)',
+      categories: ['live_audio', 'worship_alignment'],
+      requiresOnline: true,
+      configured: hasGemini,
+      latencyClass: 'ultra-low',
+    },
+    {
+      id: 'openai-realtime',
+      provider: 'OpenAI',
+      modelId: 'gpt-4o-realtime-preview',
+      label: 'OpenAI Realtime Audio & Transcription',
+      categories: ['live_audio', 'transcription', 'sermon_intelligence'],
+      requiresOnline: true,
+      configured: hasOpenAI,
+      latencyClass: 'ultra-low',
+    },
+    {
+      id: 'deepgram-nova',
+      provider: 'Deepgram',
+      modelId: 'nova-3',
+      label: 'Deepgram Nova Streaming STT',
+      categories: ['transcription'],
+      requiresOnline: true,
+      configured: hasDeepgram,
+      latencyClass: 'ultra-low',
+    },
+    {
+      id: 'assemblyai-streaming',
+      provider: 'AssemblyAI',
+      modelId: 'universal-streaming',
+      label: 'AssemblyAI Universal Streaming',
+      categories: ['transcription'],
+      requiresOnline: true,
+      configured: hasAssembly,
+      latencyClass: 'low',
+    },
+    {
+      id: 'azure-ai-speech',
+      provider: 'Azure AI Speech',
+      modelId: 'azure-speech-v2',
+      label: 'Azure AI Speech (Multilingual Church Profile)',
+      categories: ['transcription'],
+      requiresOnline: true,
+      configured: hasAzure,
+      latencyClass: 'low',
+    },
+    {
+      id: 'local-phonetic-dtw',
+      provider: 'Local Fallback',
+      modelId: 'gloryflow-phonetic-dtw-v2',
+      label: 'Local Phonetic DTW & Verified DB Matcher (Offline)',
+      categories: ['worship_alignment', 'scripture_reasoning', 'live_audio', 'transcription', 'sermon_intelligence', 'visual_composition'],
+      requiresOnline: false,
+      configured: true,
+      latencyClass: 'ultra-low',
+    },
+  ];
+}
+
+export function resolveModelForTask(
+  mode: AIEngineMode,
+  category: IntelligenceCategory,
+  selectedProviders: Record<IntelligenceCategory, string>
+): string {
+  if (mode === 'offline') {
+    return 'local-phonetic-dtw';
+  }
+  if (mode === 'economy' && (category === 'scripture_reasoning' || category === 'worship_alignment')) {
+    return 'gemini-3.5-flash-lite';
+  }
+  const preferred = selectedProviders[category];
+  if (preferred && preferred.startsWith('gemini-')) {
+    return preferred;
+  }
+  if (category === 'live_audio' || category === 'transcription') {
+    return 'gemini-3.5-transcribe-live';
+  }
+  return 'gemini-4-hydrogen';
+}
+
+export function extractGeminiErrorMessage(err: unknown): { status: number; message: string } {
+  const raw = err instanceof Error ? err.message : String(err);
+  if (raw.includes('PERMISSION_DENIED') || raw.includes('403')) {
+    return {
+      status: 403,
+      message: 'Gemini API permission denied. Please check your GEMINI_API_KEY in Settings > Secrets.',
+    };
+  }
+  if (raw.includes('API_KEY_INVALID') || raw.includes('400')) {
+    return {
+      status: 400,
+      message: `Gemini request error: ${raw}`,
+    };
+  }
+  if (raw.includes('RESOURCE_EXHAUSTED') || raw.includes('429')) {
+    return {
+      status: 429,
+      message: 'Gemini quota reached (429). Switch engine mode to Balanced/Economy or check billing in Settings > Secrets.',
+    };
+  }
+  return {
+    status: 500,
+    message: raw || 'Upstream AI service error',
+  };
+}

@@ -1,0 +1,656 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Monitor, AlertCircle } from 'lucide-react';
+import type {
+  AnnouncementItem,
+  AudioChannelRole,
+  DictionaryEntry,
+  DirectorBootstrapPayload,
+  ProjectionSlide,
+  SongRecord,
+  VisualTheme,
+} from '../shared/types.ts';
+import { DirectorWorkspace } from './components/DirectorWorkspace.tsx';
+import { ScriptureView } from './components/ScriptureView.tsx';
+import { SermonStudioView } from './components/SermonStudioView.tsx';
+import { SettingsView } from './components/SettingsView.tsx';
+import { StageCanvas } from './components/StageCanvas.tsx';
+import { WorshipHymnalView } from './components/WorshipHymnalView.tsx';
+
+type NavTab = 'director' | 'worship' | 'scripture' | 'sermon' | 'settings';
+
+const STAGE_CHANNEL_NAME = 'gloryflow_stage_sync';
+
+export default function App() {
+  const isStageOutputWindow =
+    typeof window !== 'undefined' &&
+    new URLSearchParams(window.location.search).get('output') === 'stage';
+
+  const [data, setData] = useState<DirectorBootstrapPayload | null>(null);
+  const [activeTab, setActiveTab] = useState<NavTab>('director');
+  const [isAnalyzing, setIsAnalyzing] = useState(false);
+  const [errorBanner, setErrorBanner] = useState<string | null>(null);
+
+  const channelRef = useRef<BroadcastChannel | null>(null);
+
+  const broadcastStage = useCallback(
+    (payload: {
+      serviceState: DirectorBootstrapPayload['serviceState'];
+      themes: VisualTheme[];
+    }) => {
+      try {
+        channelRef.current?.postMessage(payload);
+      } catch {
+        // Ignore broadcast errors in restricted contexts
+      }
+    },
+    []
+  );
+
+  const fetchBootstrap = useCallback(async () => {
+    try {
+      const resp = await fetch('/api/state');
+      if (!resp.ok) throw new Error('Failed to load GloryFlow AI state');
+      const json = (await resp.json()) as DirectorBootstrapPayload;
+      setData(json);
+      broadcastStage({ serviceState: json.serviceState, themes: json.visualThemes });
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : 'Unable to reach backend server');
+    }
+  }, [broadcastStage]);
+
+  useEffect(() => {
+    const bc = new BroadcastChannel(STAGE_CHANNEL_NAME);
+    channelRef.current = bc;
+    if (isStageOutputWindow) {
+      bc.onmessage = (event) => {
+        const msg = event.data as {
+          serviceState: DirectorBootstrapPayload['serviceState'];
+          themes: VisualTheme[];
+        };
+        setData((prev) =>
+          prev
+            ? { ...prev, serviceState: msg.serviceState, visualThemes: msg.themes }
+            : prev
+        );
+      };
+    }
+    fetchBootstrap();
+    return () => bc.close();
+  }, [fetchBootstrap, isStageOutputWindow]);
+
+  // Dedicated Fullscreen Stage Display Window (/?output=stage)
+  if (isStageOutputWindow) {
+    if (!data) {
+      return <div className="min-h-screen bg-black" />;
+    }
+    const liveTheme =
+      data.visualThemes.find((t) => t.id === data.serviceState.liveSlide.themeId) ||
+      data.visualThemes[0];
+
+    return (
+      <div
+        className="w-screen h-screen bg-black flex items-center justify-center overflow-hidden cursor-pointer"
+        onDoubleClick={() => document.documentElement.requestFullscreen?.().catch(() => {})}
+        title="Double-click to toggle fullscreen projection"
+      >
+        <StageCanvas
+          slide={data.serviceState.liveSlide}
+          theme={liveTheme}
+          blackout={data.serviceState.blackout}
+          clearTextOnly={data.serviceState.clearTextOnly}
+          lowerThirdMode={data.serviceState.lowerThirdMode}
+          className="max-h-screen max-w-screen"
+        />
+      </div>
+    );
+  }
+
+  if (!data) {
+    return (
+      <div className="min-h-screen bg-[#0B0D11] text-neutral-300 flex items-center justify-center text-sm">
+        Loading GLORYFLOW AI Studio…
+      </div>
+    );
+  }
+
+  const { serviceState } = data;
+
+  async function updateSettings(patch: Record<string, unknown>) {
+    setErrorBanner(null);
+    const resp = await fetch('/api/settings', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(patch),
+    });
+    const json = (await resp.json()) as {
+      serviceState: DirectorBootstrapPayload['serviceState'];
+      selectedProviders: DirectorBootstrapPayload['selectedProviders'];
+      sermon: DirectorBootstrapPayload['sermon'];
+    };
+    setData((prev) => {
+      if (!prev) return prev;
+      const next = {
+        ...prev,
+        serviceState: json.serviceState,
+        selectedProviders: json.selectedProviders,
+        sermon: json.sermon,
+      };
+      broadcastStage({ serviceState: next.serviceState, themes: next.visualThemes });
+      return next;
+    });
+  }
+
+  async function handleAnalyzeTranscript(text: string, channel: AudioChannelRole) {
+    setIsAnalyzing(true);
+    setErrorBanner(null);
+    try {
+      // 1. Instant local/deterministic match (<50ms): projects verses, hymns, lyrics, and commands immediately
+      const instantResp = await fetch('/api/analyze/instant', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text, channel }),
+      });
+      const instantJson = (await instantResp.json()) as {
+        error?: string;
+        entry?: DirectorBootstrapPayload['transcripts'][0];
+        serviceState?: DirectorBootstrapPayload['serviceState'];
+        sermon?: DirectorBootstrapPayload['sermon'];
+        announcements?: AnnouncementItem[];
+        instantMatched?: boolean;
+      };
+      if (!instantResp.ok && instantJson.error) {
+        setErrorBanner(instantJson.error);
+        setIsAnalyzing(false);
+        return;
+      }
+
+      setData((prev) => {
+        if (!prev) return prev;
+        const nextState = instantJson.serviceState || prev.serviceState;
+        const next = {
+          ...prev,
+          serviceState: nextState,
+          sermon: instantJson.sermon || prev.sermon,
+          announcements: instantJson.announcements || prev.announcements,
+          transcripts: instantJson.entry
+            ? [...prev.transcripts, instantJson.entry].slice(-80)
+            : prev.transcripts,
+        };
+        broadcastStage({ serviceState: next.serviceState, themes: next.visualThemes });
+        return next;
+      });
+      setIsAnalyzing(false);
+
+      // 2. Non-blocking background Gemini Deep Intelligence (sermon outline, quotes, announcements) when online
+      if (serviceState.engineMode !== 'offline') {
+        void fetch('/api/analyze/deep', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            text,
+            channel,
+            entryId: instantJson.entry?.id,
+            alreadyMatchedScripture: instantJson.instantMatched,
+          }),
+        })
+          .then(async (deepResp) => {
+            if (!deepResp.ok) return;
+            const deepJson = (await deepResp.json()) as {
+              entry?: DirectorBootstrapPayload['transcripts'][0];
+              serviceState?: DirectorBootstrapPayload['serviceState'];
+              sermon?: DirectorBootstrapPayload['sermon'];
+              announcements?: AnnouncementItem[];
+              aiSummaryApplied?: boolean;
+            };
+            if (!deepJson.aiSummaryApplied) return;
+            setData((prev) => {
+              if (!prev) return prev;
+              const nextState = deepJson.serviceState || prev.serviceState;
+              const updatedTranscripts = deepJson.entry
+                ? prev.transcripts.map((t) => (t.id === deepJson.entry!.id ? deepJson.entry! : t))
+                : prev.transcripts;
+              const next = {
+                ...prev,
+                serviceState: nextState,
+                sermon: deepJson.sermon || prev.sermon,
+                announcements: deepJson.announcements || prev.announcements,
+                transcripts: updatedTranscripts,
+              };
+              broadcastStage({ serviceState: next.serviceState, themes: next.visualThemes });
+              return next;
+            });
+          })
+          .catch(() => {
+            // Keep instant projection intact even if background cloud reasoning fails
+          });
+      }
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : 'Analysis request failed');
+      setIsAnalyzing(false);
+    }
+  }
+
+  async function handleSendCommand(command: string) {
+    setErrorBanner(null);
+    const resp = await fetch('/api/ai/command', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ command }),
+    });
+    const json = (await resp.json()) as {
+      serviceState?: DirectorBootstrapPayload['serviceState'];
+      error?: string;
+    };
+    if (!resp.ok) {
+      const msg = json.error || 'Command failed';
+      setErrorBanner(msg);
+      throw new Error(msg);
+    }
+    if (json.serviceState) {
+      setData((prev) => {
+        if (!prev) return prev;
+        const next = { ...prev, serviceState: json.serviceState! };
+        broadcastStage({ serviceState: next.serviceState, themes: next.visualThemes });
+        return next;
+      });
+    }
+  }
+
+  async function handleProjectSlide(slide?: ProjectionSlide, target: 'live' | 'preview' = 'live') {
+    const resp = await fetch('/api/projection/live', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ slide, target }),
+    });
+    const json = (await resp.json()) as {
+      serviceState: DirectorBootstrapPayload['serviceState'];
+    };
+    setData((prev) => {
+      if (!prev) return prev;
+      const next = { ...prev, serviceState: json.serviceState };
+      broadcastStage({ serviceState: next.serviceState, themes: next.visualThemes });
+      return next;
+    });
+  }
+
+  async function handleDismissSuggestion(id: string) {
+    const resp = await fetch('/api/projection/dismiss-suggestion', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id }),
+    });
+    const json = (await resp.json()) as { queuedSuggestions: ProjectionSlide[] };
+    setData((prev) =>
+      prev
+        ? {
+            ...prev,
+            serviceState: { ...prev.serviceState, queuedSuggestions: json.queuedSuggestions },
+          }
+        : prev
+    );
+  }
+
+  async function handleAddScheduleItem(item: Partial<DirectorBootstrapPayload['schedule'][0]>) {
+    const resp = await fetch('/api/schedule', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(item),
+    });
+    const json = (await resp.json()) as {
+      schedule: DirectorBootstrapPayload['schedule'];
+    };
+    setData((prev) => (prev ? { ...prev, schedule: json.schedule } : prev));
+  }
+
+  async function handleActivateScheduleItem(id: string) {
+    const resp = await fetch(`/api/schedule/${id}/activate`, { method: 'POST' });
+    const json = (await resp.json()) as {
+      schedule: DirectorBootstrapPayload['schedule'];
+      serviceState: DirectorBootstrapPayload['serviceState'];
+    };
+    setData((prev) => {
+      if (!prev) return prev;
+      const next = { ...prev, schedule: json.schedule, serviceState: json.serviceState };
+      broadcastStage({ serviceState: next.serviceState, themes: next.visualThemes });
+      return next;
+    });
+  }
+
+  async function handleAnnouncementStatus(id: string, status: AnnouncementItem['status']) {
+    const resp = await fetch(`/api/announcements/${id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ status }),
+    });
+    const json = (await resp.json()) as {
+      announcements: AnnouncementItem[];
+      serviceState: DirectorBootstrapPayload['serviceState'];
+    };
+    setData((prev) => {
+      if (!prev) return prev;
+      const next = {
+        ...prev,
+        announcements: json.announcements,
+        serviceState: json.serviceState,
+      };
+      broadcastStage({ serviceState: next.serviceState, themes: next.visualThemes });
+      return next;
+    });
+  }
+
+  async function handleQuoteStatus(id: string, status: 'approved' | 'projected' | 'dismissed') {
+    const resp = await fetch(`/api/sermon/quotes/${id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ status }),
+    });
+    const json = (await resp.json()) as {
+      sermon: DirectorBootstrapPayload['sermon'];
+      serviceState: DirectorBootstrapPayload['serviceState'];
+    };
+    setData((prev) => {
+      if (!prev) return prev;
+      const next = { ...prev, sermon: json.sermon, serviceState: json.serviceState };
+      broadcastStage({ serviceState: next.serviceState, themes: next.visualThemes });
+      return next;
+    });
+  }
+
+  async function handleTranslateLiveSlide(language: string) {
+    await updateSettings({ targetProjectionLanguage: language });
+    if (language === 'English') return;
+    setErrorBanner(null);
+    const resp = await fetch('/api/ai/translate-slide', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: serviceState.liveSlide.body, targetLanguage: language }),
+    });
+    const json = (await resp.json()) as { translatedText?: string; error?: string };
+    if (!resp.ok) {
+      setErrorBanner(json.error || 'Translation failed');
+      return;
+    }
+    if (json.translatedText) {
+      await handleProjectSlide(
+        {
+          ...serviceState.liveSlide,
+          secondaryBody: json.translatedText,
+          subtitle: `${serviceState.liveSlide.subtitle || serviceState.liveSlide.title} · ${language}`,
+        },
+        'live'
+      );
+    }
+  }
+
+  async function handleCreateSong(song: SongRecord) {
+    const resp = await fetch('/api/songs', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(song),
+    });
+    const json = (await resp.json()) as {
+      songs: SongRecord[];
+      totalSongCount?: number;
+      hymnalEditions?: DirectorBootstrapPayload['hymnalEditions'];
+    };
+    setData((prev) =>
+      prev
+        ? {
+            ...prev,
+            songs: json.songs,
+            totalSongCount: json.totalSongCount ?? prev.totalSongCount,
+            hymnalEditions: json.hymnalEditions ?? prev.hymnalEditions,
+          }
+        : prev
+    );
+  }
+
+  async function handleCreateAnnouncement(item: Partial<AnnouncementItem>) {
+    const resp = await fetch('/api/announcements', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(item),
+    });
+    const json = (await resp.json()) as { announcements: AnnouncementItem[] };
+    setData((prev) => (prev ? { ...prev, announcements: json.announcements } : prev));
+  }
+
+  async function handleAddDictionaryEntry(entry: {
+    term: string;
+    pronunciationHint: string;
+    category: DictionaryEntry['category'];
+  }) {
+    const resp = await fetch('/api/dictionary', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(entry),
+    });
+    const json = (await resp.json()) as { dictionary: DictionaryEntry[] };
+    setData((prev) => (prev ? { ...prev, dictionary: json.dictionary } : prev));
+  }
+
+  function openStageWindow() {
+    window.open(
+      `${window.location.origin}/?output=stage`,
+      'gloryflow_stage_output',
+      'popup,width=1280,height=720'
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-[#0B0D11] text-[#F4F5F7] flex flex-col">
+      {/* Strict 3-Zone Top Bar Contract */}
+      <header className="border-b border-white/10 bg-[#0E1117] px-6 py-3.5 flex items-center justify-between gap-8">
+        {/* Zone 1: Single-line Brand Wordmark */}
+        <a
+          href="/"
+          onClick={(e) => {
+            e.preventDefault();
+            setActiveTab('director');
+          }}
+          className="font-display text-lg font-extrabold tracking-tight text-white whitespace-nowrap shrink-0"
+        >
+          GLORYFLOW AI
+        </a>
+
+        {/* Zone 2: 5 concise single-line text nav links */}
+        <nav className="hidden md:flex items-center gap-7 text-sm font-medium">
+          {(
+            [
+              ['director', 'Director'],
+              ['worship', 'Worship & Hymns'],
+              ['scripture', 'Scripture'],
+              ['sermon', 'Sermon Studio'],
+              ['settings', 'Settings'],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setActiveTab(id)}
+              className={`whitespace-nowrap shrink-0 transition-colors pb-0.5 border-b-2 ${
+                activeTab === id
+                  ? 'text-white border-[#D4A853]'
+                  : 'text-neutral-400 border-transparent hover:text-neutral-200'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </nav>
+
+        {/* Zone 3: Single Primary Action */}
+        <div className="shrink-0">
+          <button
+            type="button"
+            onClick={openStageWindow}
+            className="px-4 py-2 rounded-md bg-[#D4A853] hover:bg-[#e1b96b] text-[#0B0D11] text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
+          >
+            <Monitor className="w-3.5 h-3.5" />
+            Open Stage Output
+          </button>
+        </div>
+      </header>
+
+      {/* Workspace Mode Toolbar (below header per Top Bar Contract) */}
+      <div className="border-b border-white/8 bg-[#10131B] px-6 py-2.5 flex flex-wrap items-center justify-between gap-4 text-xs">
+        <div className="flex flex-wrap items-center gap-2 text-neutral-400">
+          <span className="font-medium text-neutral-200">{serviceState.churchName}</span>
+          <span aria-hidden="true">·</span>
+          <span>{serviceState.serviceTitle}</span>
+          <span aria-hidden="true">·</span>
+          <span className="text-[#D4A853] font-medium">{serviceState.currentStage}</span>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-3">
+          {/* Mobile Tab Switcher */}
+          <div className="flex md:hidden items-center gap-2">
+            <select
+              value={activeTab}
+              onChange={(e) => setActiveTab(e.target.value as NavTab)}
+              className="bg-[#0B0D11] border border-white/10 rounded px-2 py-1 text-xs text-white"
+            >
+              <option value="director">Director</option>
+              <option value="worship">Worship & Hymns</option>
+              <option value="scripture">Scripture</option>
+              <option value="sermon">Sermon Studio</option>
+              <option value="settings">Settings</option>
+            </select>
+          </div>
+
+          <div className="flex items-center gap-1 p-0.5 bg-[#0B0D11] rounded border border-white/10">
+            {(['autonomous', 'assisted', 'manual'] as const).map((m) => (
+              <button
+                key={m}
+                type="button"
+                onClick={() => updateSettings({ autonomyMode: m })}
+                className={`px-2.5 py-1 rounded text-[11px] font-medium capitalize transition-colors whitespace-nowrap ${
+                  serviceState.autonomyMode === m
+                    ? 'bg-[#D4A853] text-[#0B0D11]'
+                    : 'text-neutral-400 hover:text-white'
+                }`}
+              >
+                {m}
+              </button>
+            ))}
+          </div>
+
+          <select
+            aria-label="AI Engine Mode"
+            value={serviceState.engineMode}
+            onChange={(e) => updateSettings({ engineMode: e.target.value })}
+            className="bg-[#0B0D11] border border-white/10 rounded px-2.5 py-1 text-[11px] text-neutral-200"
+          >
+            <option value="cloud_priority">Mode: Cloud Priority</option>
+            <option value="maximum_accuracy">Mode: Max Accuracy</option>
+            <option value="balanced">Mode: Balanced</option>
+            <option value="economy">Mode: Economy</option>
+            <option value="offline">Mode: Offline</option>
+          </select>
+        </div>
+      </div>
+
+      {errorBanner && (
+        <div className="mx-6 mt-4 flex items-center justify-between gap-3 bg-red-950/40 border border-red-500/30 text-red-200 px-4 py-2.5 rounded-md text-xs">
+          <div className="flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>{errorBanner}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setErrorBanner(null)}
+            className="text-red-300 hover:text-white text-xs font-medium"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {/* Main Content Container */}
+      <main className="flex-1 w-full max-w-[1600px] mx-auto px-6 py-5">
+        {activeTab === 'director' && (
+          <DirectorWorkspace
+            serviceState={serviceState}
+            themes={data.visualThemes}
+            songs={data.songs}
+            totalSongCount={data.totalSongCount || data.songs.length}
+            hymnalEditions={data.hymnalEditions || []}
+            bibleTranslations={data.bibleTranslations}
+            bibleBooks={data.bibleBooks}
+            sermon={data.sermon}
+            announcements={data.announcements}
+            schedule={data.schedule}
+            transcripts={data.transcripts}
+            isAnalyzing={isAnalyzing}
+            onAnalyzeTranscript={handleAnalyzeTranscript}
+            onSendCommand={handleSendCommand}
+            onUpdateSettings={updateSettings}
+            onProjectSlide={handleProjectSlide}
+            onDismissSuggestion={handleDismissSuggestion}
+            onActivateScheduleItem={handleActivateScheduleItem}
+            onAddScheduleItem={handleAddScheduleItem}
+            onAnnouncementStatus={handleAnnouncementStatus}
+            onQuoteStatus={handleQuoteStatus}
+            onTranslateLiveSlide={handleTranslateLiveSlide}
+          />
+        )}
+
+        {activeTab === 'worship' && (
+          <WorshipHymnalView
+            songs={data.songs}
+            totalSongCount={data.totalSongCount || data.songs.length}
+            hymnalEditions={data.hymnalEditions || []}
+            activeSongId={serviceState.lyricSync.songId}
+            activeSectionId={serviceState.lyricSync.sectionId}
+            onProjectSlide={handleProjectSlide}
+            onCreateSong={handleCreateSong}
+          />
+        )}
+
+        {activeTab === 'scripture' && (
+          <ScriptureView
+            translations={data.bibleTranslations}
+            bibleCatalog={data.bibleCatalog || []}
+            books={data.bibleBooks}
+            dualTranslationEnabled={serviceState.dualTranslationEnabled}
+            onToggleDualTranslation={() =>
+              updateSettings({ dualTranslationEnabled: !serviceState.dualTranslationEnabled })
+            }
+            onProjectSlide={handleProjectSlide}
+            onRefreshState={fetchBootstrap}
+          />
+        )}
+
+        {activeTab === 'sermon' && (
+          <SermonStudioView
+            sermon={data.sermon}
+            announcements={data.announcements}
+            churchName={serviceState.churchName}
+            onQuoteStatus={handleQuoteStatus}
+            onAnnouncementStatus={handleAnnouncementStatus}
+            onCreateAnnouncement={handleCreateAnnouncement}
+            onProjectSlide={handleProjectSlide}
+            onUpdateSermonMeta={(sermonTitle, sermonSpeaker) =>
+              updateSettings({ sermonTitle, sermonSpeaker })
+            }
+            onRefreshState={fetchBootstrap}
+          />
+        )}
+
+        {activeTab === 'settings' && (
+          <SettingsView
+            serviceState={serviceState}
+            providers={data.providers}
+            selectedProviders={data.selectedProviders}
+            themes={data.visualThemes}
+            dictionary={data.dictionary}
+            onUpdateSettings={updateSettings}
+            onProjectSlide={handleProjectSlide}
+            onAddDictionaryEntry={handleAddDictionaryEntry}
+            onOpenStageWindow={openStageWindow}
+          />
+        )}
+      </main>
+    </div>
+  );
+}

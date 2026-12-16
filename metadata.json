@@ -1,0 +1,6 @@
+{
+  "name": "GLORYFLOW AI",
+  "description": "Autonomous AI Church Media Director, Worship Intelligence and Presentation System",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

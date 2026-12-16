@@ -1,0 +1,2062 @@
+import { execFile } from 'child_process';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import express from 'express';
+import type {
+  AIEngineMode,
+  AnnouncementItem,
+  AudioChannelRole,
+  AutonomyMode,
+  IntelligenceCategory,
+  ProjectionSlide,
+  ScheduleItem,
+  ServiceStage,
+  SongRecord,
+  TranscriptEntry,
+} from '../shared/types.ts';
+import {
+  ai,
+  audioAi,
+  createProviderRegistry,
+  extractGeminiErrorMessage,
+  resolveModelForTask,
+} from './aiClient.ts';
+import {
+  buildScriptureSlide,
+  buildScriptureSlideAsync,
+  buildSongSectionSlide,
+  ServiceContextEngine,
+  themeIdForStage,
+} from './contextEngine.ts';
+import { bibleStore } from './data/bibleStore.ts';
+import { songStore } from './data/hymnAndSongStore.ts';
+import { VISUAL_THEMES } from './data/persistence.ts';
+
+interface StructuredTranscriptAnalysis {
+  detectedStage?: ServiceStage;
+  stageConfidence?: number;
+  ambiguityNote?: string;
+  scriptureReference?: {
+    book: string;
+    chapter: number;
+    verse: number;
+    translation?: string;
+    isImplicitQuote?: boolean;
+  } | null;
+  relativeScriptureNav?: 'next_verse' | 'prev_verse' | 'switch_translation' | 'show_both' | null;
+  requestedTranslation?: string | null;
+  songOrHymnCue?: {
+    titleOrNumber?: string;
+    hymnalEdition?: string;
+    requestedStanzaNumbers?: number[];
+    repeatRefrain?: boolean;
+  } | null;
+  sermonPoint?: {
+    outlineTitle?: string;
+    subpoint?: string;
+    takeaway?: string;
+    actionPoint?: string;
+    pastorPrayerPoint?: string;
+    aiSuggestedPrayer?: string;
+    verbatimQuote?: string;
+    quoteType?: 'verbatim' | 'key_point' | 'ai_summary';
+    quoteConfidence?: number;
+    sermonThemeUpdate?: string;
+  } | null;
+  announcements?: Array<{
+    title: string;
+    dateText: string;
+    timeText: string;
+    venue: string;
+    organizer: string;
+    targetGroup: string;
+    registrationDeadline?: string;
+    summary: string;
+  }>;
+  directorCommand?: {
+    action: 'none' | 'show_scripture' | 'show_song' | 'blackout' | 'clear_text' | 'unblank' | 'next_slide' | 'prev_slide' | 'switch_theme';
+    targetArg?: string;
+  } | null;
+  liveSummaryUpdate?: string | null;
+}
+
+export function createDirectorRouter(engine: ServiceContextEngine) {
+  const router = express.Router();
+
+  // Bootstrap full studio state
+  router.get('/state', (_req, res) => {
+    const store = engine.getStore();
+    res.json({
+      serviceState: store.serviceState,
+      providers: createProviderRegistry(),
+      selectedProviders: store.selectedProviders,
+      visualThemes: VISUAL_THEMES,
+      songs: songStore.getFeaturedSongs(150),
+      totalSongCount: songStore.getTotalCount(),
+      hymnalEditions: songStore.getEditions(),
+      bibleTranslations: bibleStore.getTranslations(),
+      bibleCatalog: bibleStore.getTranslationCatalog(),
+      bibleBooks: bibleStore.getBooks(),
+      sermon: store.sermon,
+      announcements: store.announcements,
+      schedule: store.schedule,
+      dictionary: store.dictionary,
+      transcripts: store.transcripts.slice(-80),
+    });
+  });
+
+  // Update engine mode, autonomy mode, provider registry, or church settings
+  router.patch('/settings', (req, res) => {
+    const store = engine.getStore();
+    const {
+      autonomyMode,
+      engineMode,
+      activeChannel,
+      currentStage,
+      targetProjectionLanguage,
+      dualTranslationEnabled,
+      blackout,
+      clearTextOnly,
+      lowerThirdMode,
+      minimumQuoteDurationSec,
+      autoProjectVerbatimQuotes,
+      leadTimeMs,
+      churchName,
+      serviceTitle,
+      selectedProviders,
+      sermonTitle,
+      sermonSpeaker,
+    } = req.body as {
+      autonomyMode?: AutonomyMode;
+      engineMode?: AIEngineMode;
+      activeChannel?: AudioChannelRole;
+      currentStage?: ServiceStage;
+      targetProjectionLanguage?: string;
+      dualTranslationEnabled?: boolean;
+      blackout?: boolean;
+      clearTextOnly?: boolean;
+      lowerThirdMode?: boolean;
+      minimumQuoteDurationSec?: number;
+      autoProjectVerbatimQuotes?: boolean;
+      leadTimeMs?: number;
+      churchName?: string;
+      serviceTitle?: string;
+      selectedProviders?: Partial<Record<IntelligenceCategory, string>>;
+      sermonTitle?: string;
+      sermonSpeaker?: string;
+    };
+
+    const s = store.serviceState;
+    if (autonomyMode) s.autonomyMode = autonomyMode;
+    if (engineMode) s.engineMode = engineMode;
+    if (activeChannel) s.activeChannel = activeChannel;
+    if (currentStage) engine.proposeStageTransition(currentStage, 0.99, s.activeChannel, null);
+    if (targetProjectionLanguage) s.targetProjectionLanguage = targetProjectionLanguage;
+    if (typeof dualTranslationEnabled === 'boolean') s.dualTranslationEnabled = dualTranslationEnabled;
+    if (typeof blackout === 'boolean') s.blackout = blackout;
+    if (typeof clearTextOnly === 'boolean') s.clearTextOnly = clearTextOnly;
+    if (typeof lowerThirdMode === 'boolean') s.lowerThirdMode = lowerThirdMode;
+    if (typeof minimumQuoteDurationSec === 'number') s.minimumQuoteDurationSec = minimumQuoteDurationSec;
+    if (typeof autoProjectVerbatimQuotes === 'boolean') s.autoProjectVerbatimQuotes = autoProjectVerbatimQuotes;
+    if (typeof leadTimeMs === 'number') s.lyricSync.leadTimeMs = leadTimeMs;
+    if (churchName) s.churchName = churchName;
+    if (serviceTitle) s.serviceTitle = serviceTitle;
+    if (selectedProviders) {
+      store.selectedProviders = { ...store.selectedProviders, ...selectedProviders };
+    }
+    if (sermonTitle) store.sermon.title = sermonTitle;
+    if (sermonSpeaker) store.sermon.speaker = sermonSpeaker;
+
+    engine.persist();
+    res.json({ serviceState: s, selectedProviders: store.selectedProviders, sermon: store.sermon });
+  });
+
+  // Projection controls (Send preview to live, push slide to preview/live, dismiss queue)
+  router.post('/projection/live', (req, res) => {
+    const { slide, target } = req.body as { slide?: ProjectionSlide; target?: 'live' | 'preview' };
+    const s = engine.getState();
+    if (!slide) {
+      engine.promotePreviewToLive();
+    } else if (target === 'preview') {
+      s.previewSlide = slide;
+      engine.persist();
+    } else {
+      engine.applySlideToPreviewOrLive(slide, true);
+    }
+    res.json({ serviceState: engine.getState() });
+  });
+
+  router.post('/projection/dismiss-suggestion', (req, res) => {
+    const { id } = req.body as { id: string };
+    const s = engine.getState();
+    s.queuedSuggestions = s.queuedSuggestions.filter((item) => item.id !== id);
+    engine.persist();
+    res.json({ queuedSuggestions: s.queuedSuggestions });
+  });
+
+  // Real-time audio clip transcription using Gemini 3.5 Transcribe
+  router.post('/ai/transcribe-audio', async (req, res) => {
+    const { audioBase64, mimeType, channel, languageHint } = req.body as {
+      audioBase64: string;
+      mimeType: string;
+      channel?: AudioChannelRole;
+      languageHint?: string;
+    };
+    if (!audioBase64) {
+      res.status(400).json({ error: 'Missing audioBase64 payload' });
+      return;
+    }
+
+    const store = engine.getStore();
+    if (store.serviceState.engineMode === 'offline') {
+      res.status(400).json({ error: 'Audio cloud transcription is disabled in Offline mode. Switch to Cloud Priority or Balanced mode.' });
+      return;
+    }
+
+    try {
+      const dictHints = store.dictionary.map((d) => `${d.term} (${d.pronunciationHint})`).join('; ');
+      const interaction = await audioAi.interactions.create({
+        model: 'gemini-3.5-transcribe',
+        input: [
+          {
+            type: 'audio',
+            data: audioBase64,
+            mime_type: mimeType || 'audio/webm',
+          },
+          {
+            type: 'text',
+            text: `Transcribe this live church audio accurately. Active audio channel: ${channel || 'Master sound mixer'}. Language context: ${languageHint || 'English / Nigerian English / Pidgin / Yoruba / Igbo / Hausa code-switching'}. Vocabulary hints: ${dictHints}. Output only the accurate spoken or sung transcript.`,
+          },
+        ],
+        store: false,
+      });
+
+      const transcript = (interaction.output_text || '').trim();
+      res.json({ transcript });
+    } catch (err) {
+      const mapped = extractGeminiErrorMessage(err);
+      res.status(mapped.status).json({ error: mapped.message });
+    }
+  });
+
+  async function runInstantAnalysis(
+    text: string,
+    channel?: AudioChannelRole,
+    language?: string
+  ) {
+    const store = engine.getStore();
+    const activeChannel = channel || store.serviceState.activeChannel;
+    const timestamp = new Date().toISOString();
+
+    const entry: TranscriptEntry = {
+      id: `tr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      timestamp,
+      channel: activeChannel,
+      language: language || 'English',
+      text: text.trim(),
+      isFinal: true,
+    };
+
+    store.transcripts.push(entry);
+    if (store.transcripts.length > 250) {
+      store.transcripts = store.transcripts.slice(-250);
+    }
+
+    const lowerText = text.toLowerCase();
+
+    // 0. Instant Deterministic Media Director Commands & Stage Cues
+    if (/\b(blackout|blank\s+(?:the\s+)?screen)\b/i.test(lowerText)) {
+      store.serviceState.blackout = true;
+      entry.detectedIntent = 'Director Cue: Blackout Stage';
+    } else if (/\b(unblank|restore\s+(?:the\s+)?screen|resume\s+screen)\b/i.test(lowerText)) {
+      store.serviceState.blackout = false;
+      store.serviceState.clearTextOnly = false;
+      entry.detectedIntent = 'Director Cue: Restore Stage';
+    } else if (/\bclear\s+(?:the\s+)?(?:text|lyrics|slide)\b/i.test(lowerText)) {
+      store.serviceState.clearTextOnly = true;
+      entry.detectedIntent = 'Director Cue: Clear Text';
+    }
+
+    // Fast deterministic stage hints
+    if (/\b(open your bibles?|turn (?:your bibles? )?to)\b/i.test(lowerText)) {
+      engine.proposeStageTransition('Scripture reading', 0.88, activeChannel, null);
+    } else if (/\b(open your hymn(?:book|al)?s?|turn (?:your hymnals? )?to|let'?s sing (?:a )?hymn|sacred songs and solos|ss&s)\b/i.test(lowerText)) {
+      engine.proposeStageTransition('Congregational hymns', 0.88, activeChannel, null);
+    } else if (/\b(take our offering|time for offering|tithes? and offering)\b/i.test(lowerText)) {
+      engine.proposeStageTransition('Offering', 0.88, activeChannel, null);
+    } else if (/\b(share the grace|may the grace|benediction)\b/i.test(lowerText)) {
+      engine.proposeStageTransition('Benediction', 0.88, activeChannel, null);
+    } else if (/\b(give your life to christ|altar call|come forward for prayer)\b/i.test(lowerText)) {
+      engine.proposeStageTransition('Altar call', 0.88, activeChannel, null);
+    }
+
+    // Fast deterministic verbatim quote detector ("write this down:", "hear this:")
+    const explicitQuoteMatch = text.match(/\b(?:write this down|quote this|hear this)[:\s,-]+(.{15,180})/i);
+    if (explicitQuoteMatch) {
+      const quoteText = explicitQuoteMatch[1].trim();
+      const quoteId = `q-${Date.now()}`;
+      const quoteSlide: ProjectionSlide = {
+        id: `slide-quote-${quoteId}`,
+        type: 'quotation',
+        title: store.sermon.speaker,
+        body: quoteText,
+        subtitle: store.sermon.title,
+        metadataLine: `${store.serviceState.churchName} · ${store.sermon.date}`,
+        themeId: 'theme-sermon',
+        isVerbatimQuote: true,
+        verifiedSource: 'Instant Verbatim Spoken Transcript',
+        confidence: 0.92,
+        timestamp,
+      };
+      const { projectedLive } = engine.applySlideToPreviewOrLive(quoteSlide, false);
+      store.sermon.quotes.unshift({
+        id: quoteId,
+        contentType: 'verbatim',
+        text: quoteText,
+        speaker: store.sermon.speaker,
+        sermonTitle: store.sermon.title,
+        confidence: 0.92,
+        status: projectedLive ? 'projected' : 'pending',
+        timestamp,
+      });
+      entry.detectedIntent = `Verbatim Quote: ${quoteText.slice(0, 48)}…`;
+    }
+
+    const rollingWindowText = store.transcripts
+      .filter((t) => t.channel === activeChannel)
+      .slice(-3)
+      .map((t) => t.text)
+      .join(' ');
+
+    const lowerTrimmed = lowerText.trim();
+    const directSpokenHymn = songStore.findHymnBySpokenInstruction(text);
+    const directParsedRef = bibleStore.parseSpokenReference(text);
+
+    const isRelativeHymnNav =
+      !directSpokenHymn &&
+      !directParsedRef &&
+      (store.serviceState.liveSlide.type === 'hymn' || store.serviceState.liveSlide.type === 'lyric') &&
+      Boolean(store.serviceState.lyricSync.songId) &&
+      /\b(?:next\s+(?:stanza|verse|slide)|previous\s+(?:stanza|verse|slide)|go\s+(?:back\s+)?to\s+(?:the\s+)?(?:chorus|refrain|bridge|stanza|verse)|(?:first|second|third|fourth|fifth|last|final)\s+(?:stanza|verse)|(?:stanza|verse)\s+(?:\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten)|^(?:the\s+)?(?:refrain|chorus|bridge)$)\b/i.test(
+        lowerTrimmed
+      );
+
+    const isRelativeScriptureNav =
+      !directParsedRef &&
+      !directSpokenHymn &&
+      store.serviceState.liveSlide.type === 'scripture' &&
+      /\b(next verse|continue reading|previous verse|go back to verse|verse\s+\d+)\b/i.test(text);
+
+    // 1. Immediate Deterministic Hymnal & Live Lyric Alignment
+    const spokenHymn =
+      directSpokenHymn ||
+      (isRelativeHymnNav || isRelativeScriptureNav
+        ? null
+        : songStore.findHymnBySpokenInstruction(rollingWindowText));
+    const lyricSyncResult = isRelativeHymnNav || isRelativeScriptureNav
+      ? null
+      : songStore.alignLiveLyrics(
+          text,
+          store.serviceState.lyricSync.songId,
+          store.serviceState.lyricSync.sectionId
+        );
+
+    const preferSpokenHymn =
+      Boolean(spokenHymn) &&
+      (spokenHymn!.matchReason === 'number' ||
+        spokenHymn!.matchReason === 'hymnal_title' ||
+        spokenHymn!.matchReason === 'title_cue' ||
+        spokenHymn!.requestedSectionIndex !== undefined ||
+        !lyricSyncResult ||
+        lyricSyncResult.confidence < 0.78);
+
+    let activeSongAction: Record<string, unknown> | null = null;
+    if (spokenHymn && preferSpokenHymn) {
+      const targetIdx = Math.min(
+        spokenHymn.song.sections.length - 1,
+        Math.max(0, spokenHymn.requestedSectionIndex ?? 0)
+      );
+      const targetSection = spokenHymn.song.sections[targetIdx];
+      const nextSection = spokenHymn.song.sections[targetIdx + 1] || null;
+      const nextLine = targetSection.lines[1] || nextSection?.lines[0] || null;
+
+      const slide = buildSongSectionSlide(spokenHymn.song, targetSection, 0, nextLine);
+      slide.confidence = 0.96;
+
+      const ls = store.serviceState.lyricSync;
+      ls.songId = spokenHymn.song.id;
+      ls.songTitle = spokenHymn.song.title;
+      ls.sectionId = targetSection.id;
+      ls.sectionLabel = targetSection.label;
+      ls.lineIndex = 0;
+      ls.nextLineText = nextLine;
+      ls.confidence = 0.96;
+      ls.matchedTokens = [];
+      if (!ls.songHistoryIds.includes(spokenHymn.song.id)) {
+        ls.songHistoryIds.push(spokenHymn.song.id);
+      }
+
+      const shouldProject = store.serviceState.autonomyMode !== 'manual';
+      engine.applySlideToPreviewOrLive(slide, shouldProject);
+      if (shouldProject && nextSection) {
+        store.serviceState.previewSlide = buildSongSectionSlide(
+          spokenHymn.song,
+          nextSection,
+          0,
+          nextSection.lines[1] || spokenHymn.song.sections[targetIdx + 2]?.lines[0] || null
+        );
+      }
+      entry.detectedIntent = `Hymnal Cue: ${spokenHymn.song.title} (${targetSection.label})`;
+      activeSongAction = {
+        songTitle: spokenHymn.song.title,
+        section: targetSection.label,
+        confidence: 0.96,
+      };
+    } else if (lyricSyncResult && lyricSyncResult.confidence >= 0.56) {
+      const ls = store.serviceState.lyricSync;
+      const isRepeatSection =
+        ls.songId === lyricSyncResult.song.id &&
+        ls.sectionId === lyricSyncResult.section.id;
+      const isMedleySwitch = Boolean(ls.songId && ls.songId !== lyricSyncResult.song.id);
+
+      ls.songId = lyricSyncResult.song.id;
+      ls.songTitle = lyricSyncResult.song.title;
+      ls.sectionId = lyricSyncResult.section.id;
+      ls.sectionLabel = lyricSyncResult.section.label;
+      ls.lineIndex = lyricSyncResult.lineIndex;
+      ls.nextLineText = lyricSyncResult.nextLineText;
+      ls.confidence = lyricSyncResult.confidence;
+      ls.repetitionCount = isRepeatSection ? ls.repetitionCount + 1 : 1;
+      ls.matchedTokens = lyricSyncResult.matchedTokens;
+      ls.isSpontaneousOrMedley = isMedleySwitch;
+      if (!ls.songHistoryIds.includes(lyricSyncResult.song.id)) {
+        ls.songHistoryIds.push(lyricSyncResult.song.id);
+      }
+
+      const slide = buildSongSectionSlide(
+        lyricSyncResult.song,
+        lyricSyncResult.section,
+        lyricSyncResult.lineIndex,
+        lyricSyncResult.nextLineText
+      );
+      slide.confidence = lyricSyncResult.confidence;
+      engine.applySlideToPreviewOrLive(slide, false);
+      entry.detectedIntent = `Lyric Sync: ${lyricSyncResult.song.title} (${lyricSyncResult.section.label})`;
+      activeSongAction = {
+        songTitle: lyricSyncResult.song.title,
+        section: lyricSyncResult.section.label,
+        confidence: lyricSyncResult.confidence,
+        medleyDetected: isMedleySwitch,
+      };
+    }
+
+    // 2. Immediate Verified Bible Reference Check (checks latest text + rolling 3-chunk context window)
+    const parsedRef =
+      directParsedRef ||
+      (isRelativeScriptureNav || isRelativeHymnNav
+        ? null
+        : bibleStore.parseSpokenReference(rollingWindowText));
+
+    let verifiedScriptureSlide: ProjectionSlide | null = null;
+    if (parsedRef) {
+      const primaryTrans = parsedRef.translation || 'KJV';
+      const dualTrans = store.serviceState.dualTranslationEnabled ? 'WEB' : undefined;
+      verifiedScriptureSlide = await buildScriptureSlideAsync(
+        parsedRef.book,
+        parsedRef.chapter,
+        parsedRef.verse,
+        primaryTrans,
+        dualTrans
+      );
+      if (verifiedScriptureSlide) {
+        const shouldAutoProject = store.serviceState.autonomyMode !== 'manual';
+        engine.applySlideToPreviewOrLive(verifiedScriptureSlide, shouldAutoProject);
+        if (shouldAutoProject) {
+          const nextV = await bibleStore.lookupAdjacentVerseVerified(
+            parsedRef.book,
+            parsedRef.chapter,
+            parsedRef.verse,
+            1,
+            primaryTrans
+          );
+          if (nextV) {
+            const nextPreview = await buildScriptureSlideAsync(
+              nextV.book,
+              nextV.chapter,
+              nextV.verse,
+              nextV.translation,
+              dualTrans
+            );
+            if (nextPreview) {
+              store.serviceState.previewSlide = nextPreview;
+            }
+          }
+        }
+        entry.detectedIntent = `Scripture: ${verifiedScriptureSlide.title}`;
+        store.sermon.scriptureIndex.unshift({
+          reference: verifiedScriptureSlide.title,
+          translation: primaryTrans,
+          context: text.slice(0, 90),
+          timestamp,
+        });
+        store.customVerses = bibleStore.getCustomVerses();
+      }
+    } else if (
+      store.serviceState.liveSlide.type === 'scripture' &&
+      /\b(next verse|continue reading|previous verse|go back to verse|verse\s+\d+)\b/i.test(text)
+    ) {
+      const cur = bibleStore.parseSpokenReference(store.serviceState.liveSlide.title);
+      if (cur) {
+        const specificVerse = text.match(/\bverse\s+(\d{1,3})\b/i);
+        const targetVerse = specificVerse
+          ? Number(specificVerse[1])
+          : /\b(previous|go back)\b/i.test(text)
+          ? Math.max(1, cur.verse - 1)
+          : cur.verse + 1;
+        const nextRec = await bibleStore.lookupVerseVerified(cur.book, cur.chapter, targetVerse, 'KJV');
+        if (nextRec) {
+          verifiedScriptureSlide = await buildScriptureSlideAsync(
+            nextRec.book,
+            nextRec.chapter,
+            nextRec.verse,
+            nextRec.translation,
+            store.serviceState.dualTranslationEnabled ? 'WEB' : undefined
+          );
+          if (verifiedScriptureSlide) {
+            engine.applySlideToPreviewOrLive(
+              verifiedScriptureSlide,
+              store.serviceState.autonomyMode !== 'manual'
+            );
+            entry.detectedIntent = `Scripture: ${verifiedScriptureSlide.title}`;
+            store.customVerses = bibleStore.getCustomVerses();
+          }
+        }
+      }
+    } else if (
+      !activeSongAction &&
+      (store.serviceState.liveSlide.type === 'hymn' || store.serviceState.liveSlide.type === 'lyric') &&
+      store.serviceState.lyricSync.songId &&
+      /\b(?:next\s+(?:stanza|verse|slide)|previous\s+(?:stanza|verse|slide)|go\s+(?:back\s+)?to\s+(?:chorus|refrain|bridge|stanza|verse)|(?:first|second|third|fourth|fifth|last|final)\s+(?:stanza|verse)|(?:stanza|verse)\s+(?:\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten)|refrain|chorus|bridge)\b/i.test(text)
+    ) {
+      const activeSong = songStore.getSongById(store.serviceState.lyricSync.songId);
+      if (activeSong && activeSong.sections.length > 0) {
+        const curIdx = Math.max(
+          0,
+          activeSong.sections.findIndex((sec) => sec.id === store.serviceState.lyricSync.sectionId)
+        );
+        let targetIdx = curIdx;
+
+        if (/\b(?:refrain|chorus)\b/i.test(lowerText)) {
+          const idx = activeSong.sections.findIndex(
+            (s) => s.type === 'refrain' || s.type === 'chorus' || /refrain|chorus/i.test(s.label)
+          );
+          if (idx >= 0) targetIdx = idx;
+        } else if (/\bbridge\b/i.test(lowerText)) {
+          const idx = activeSong.sections.findIndex(
+            (s) => s.type === 'bridge' || /bridge/i.test(s.label)
+          );
+          if (idx >= 0) targetIdx = idx;
+        } else if (/\b(?:last|final)\s+(?:stanza|verse)\b/i.test(lowerText)) {
+          targetIdx = activeSong.sections.length - 1;
+        } else if (/\b(?:previous|go back)\b/i.test(lowerText)) {
+          targetIdx = Math.max(0, curIdx - 1);
+        } else if (/\bnext\b/i.test(lowerText)) {
+          targetIdx = Math.min(activeSong.sections.length - 1, curIdx + 1);
+        } else {
+          const m =
+            lowerText.match(/\b(?:stanza|verse)\s+(\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten)\b/i) ||
+            lowerText.match(/\b(first|second|third|fourth|fifth)\s+(?:stanza|verse)\b/i);
+          if (m) {
+            const mapOrd: Record<string, number> = {
+              one: 1, first: 1, two: 2, second: 2, three: 3, third: 3, four: 4, fourth: 4,
+              five: 5, fifth: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10,
+            };
+            const n = /^\d+$/.test(m[1]) ? Number(m[1]) : mapOrd[m[1].toLowerCase()];
+            if (n && n >= 1) {
+              const labelIdx = activeSong.sections.findIndex((s) =>
+                new RegExp(`\\b(?:stanza|verse)\\s+${n}\\b`, 'i').test(s.label)
+              );
+              if (labelIdx >= 0) {
+                targetIdx = labelIdx;
+              } else {
+                const stanzas = activeSong.sections
+                  .map((sec, idx) => ({ sec, idx }))
+                  .filter(({ sec }) => sec.type === 'stanza' || sec.type === 'verse' || /stanza|verse/i.test(sec.label));
+                if (stanzas[n - 1]) targetIdx = stanzas[n - 1].idx;
+              }
+            }
+          }
+        }
+
+        const targetSec = activeSong.sections[targetIdx];
+        const nextSec = activeSong.sections[targetIdx + 1] || null;
+        const slide = buildSongSectionSlide(
+          activeSong,
+          targetSec,
+          0,
+          targetSec.lines[1] || nextSec?.lines[0] || null
+        );
+        slide.confidence = 0.96;
+        store.serviceState.lyricSync.sectionId = targetSec.id;
+        store.serviceState.lyricSync.sectionLabel = targetSec.label;
+        store.serviceState.lyricSync.lineIndex = 0;
+        store.serviceState.lyricSync.nextLineText = nextSec?.lines[0] || null;
+
+        const shouldProject = store.serviceState.autonomyMode !== 'manual';
+        engine.applySlideToPreviewOrLive(slide, shouldProject);
+        if (shouldProject && nextSec) {
+          store.serviceState.previewSlide = buildSongSectionSlide(activeSong, nextSec, 0, nextSec.lines[1] || null);
+        }
+        entry.detectedIntent = `Hymnal Nav: ${activeSong.title} (${targetSec.label})`;
+        activeSongAction = { songTitle: activeSong.title, section: targetSec.label, confidence: 0.96 };
+      }
+    }
+
+    engine.persist();
+    return {
+      entry,
+      activeChannel,
+      timestamp,
+      verifiedScriptureSlide,
+      activeSongAction,
+      serviceState: store.serviceState,
+      sermon: store.sermon,
+      announcements: store.announcements,
+    };
+  }
+
+  /**
+   * Ultra-Fast Instant Projection Route (<15ms for offline/cached items).
+   * Never blocks on cloud LLM calls so verses, lyrics, hymns, and commands fire immediately.
+   */
+  router.post('/analyze/instant', async (req, res) => {
+    const { text, channel, language } = req.body as {
+      text: string;
+      channel?: AudioChannelRole;
+      language?: string;
+    };
+    if (!text || !text.trim()) {
+      res.status(400).json({ error: 'Transcript text is required' });
+      return;
+    }
+
+    const result = await runInstantAnalysis(text, channel, language);
+    res.json({
+      entry: result.entry,
+      serviceState: result.serviceState,
+      sermon: result.sermon,
+      announcements: result.announcements,
+      activeSongAction: result.activeSongAction,
+      instantMatched: Boolean(result.verifiedScriptureSlide || result.activeSongAction || result.entry.detectedIntent),
+      aiSummaryApplied: false,
+    });
+  });
+
+  /**
+   * Asynchronous Deep Intelligence Route (Gemini 4 Hydrogen):
+   * Runs non-blockingly in the background for sermon outline, quotes, stage detection, and announcements.
+   */
+  router.post('/analyze/deep', async (req, res) => {
+    const { text, channel, entryId, alreadyMatchedScripture } = req.body as {
+      text: string;
+      channel?: AudioChannelRole;
+      entryId?: string;
+      alreadyMatchedScripture?: boolean;
+    };
+    if (!text || !text.trim()) {
+      res.status(400).json({ error: 'Transcript text is required' });
+      return;
+    }
+
+    const store = engine.getStore();
+    if (store.serviceState.engineMode === 'offline') {
+      res.json({
+        serviceState: store.serviceState,
+        sermon: store.sermon,
+        announcements: store.announcements,
+        aiSummaryApplied: false,
+      });
+      return;
+    }
+
+    const activeChannel = channel || store.serviceState.activeChannel;
+    const timestamp = new Date().toISOString();
+    const model = resolveModelForTask(
+      store.serviceState.engineMode,
+      'sermon_intelligence',
+      store.selectedProviders
+    );
+    const recentTranscripts = store.transcripts
+      .slice(-6)
+      .map((t) => `[${t.channel}] ${t.text}`)
+      .join('\n');
+    const dictionaryList = store.dictionary.map((d) => d.term).join(', ');
+
+    try {
+      const interaction = await ai.interactions.create(
+        {
+          model: model === 'local-phonetic-dtw' ? 'gemini-4-hydrogen' : model,
+          system_instruction: `You are GLORYFLOW AI, an expert autonomous church media director.
+Analyze the latest church service transcript chunk in context.
+CRITICAL POLICIES:
+1. NEVER invent or fabricate Bible verse text or song lyrics. Only output book/chapter/verse references or song identifiers.
+2. FAITHFUL QUOTATION POLICY: Only set quoteType='verbatim' if the verbatimQuote matches the speaker's actual words in the transcript. If you synthesize or summarize, set quoteType='key_point' or 'ai_summary'.
+3. Distinguish between active scripture reading, worship singing, sermon teaching, altar call, prayer, and consecutive church announcements.
+4. Recognize West African / Nigerian / International church expressions, code-switching, and local names. Vocabulary hints: ${dictionaryList}.`,
+          input: `Current Service State:
+- Stage: ${store.serviceState.currentStage}
+- Active Channel: ${activeChannel}
+- Current Live Slide: ${store.serviceState.liveSlide.type} — ${store.serviceState.liveSlide.title}
+- Current Sermon Title: ${store.sermon.title} by ${store.sermon.speaker}
+- Current Sermon Theme: ${store.sermon.centralTheme}
+
+Recent Transcript Context:
+${recentTranscripts}
+
+Latest Utterance (${activeChannel}):
+"${text.trim()}"`,
+          generation_config: { thinking_level: 'low' },
+          store: false,
+          response_format: {
+            type: 'text',
+            mime_type: 'application/json',
+            schema: {
+              type: 'object',
+              properties: {
+                detectedStage: { type: 'string' },
+                stageConfidence: { type: 'number' },
+                ambiguityNote: { type: 'string' },
+                scriptureReference: {
+                  type: 'object',
+                  properties: {
+                    book: { type: 'string' },
+                    chapter: { type: 'integer' },
+                    verse: { type: 'integer' },
+                    translation: { type: 'string' },
+                    isImplicitQuote: { type: 'boolean' },
+                  },
+                  required: ['book', 'chapter', 'verse'],
+                },
+                songOrHymnCue: {
+                  type: 'object',
+                  properties: {
+                    titleOrNumber: { type: 'string' },
+                    hymnalEdition: { type: 'string' },
+                    requestedStanzaNumbers: {
+                      type: 'array',
+                      items: { type: 'integer' },
+                    },
+                    repeatRefrain: { type: 'boolean' },
+                  },
+                },
+                sermonPoint: {
+                  type: 'object',
+                  properties: {
+                    outlineTitle: { type: 'string' },
+                    subpoint: { type: 'string' },
+                    takeaway: { type: 'string' },
+                    actionPoint: { type: 'string' },
+                    pastorPrayerPoint: { type: 'string' },
+                    aiSuggestedPrayer: { type: 'string' },
+                    verbatimQuote: { type: 'string' },
+                    quoteType: { type: 'string', enum: ['verbatim', 'key_point', 'ai_summary'] },
+                    quoteConfidence: { type: 'number' },
+                    sermonThemeUpdate: { type: 'string' },
+                  },
+                },
+                announcements: {
+                  type: 'array',
+                  items: {
+                    type: 'object',
+                    properties: {
+                      title: { type: 'string' },
+                      dateText: { type: 'string' },
+                      timeText: { type: 'string' },
+                      venue: { type: 'string' },
+                      organizer: { type: 'string' },
+                      targetGroup: { type: 'string' },
+                      registrationDeadline: { type: 'string' },
+                      summary: { type: 'string' },
+                    },
+                    required: ['title', 'summary'],
+                  },
+                },
+                liveSummaryUpdate: { type: 'string' },
+              },
+            },
+          },
+        },
+        { timeout: 12_000 }
+      );
+
+      const analysis = JSON.parse(interaction.output_text || '{}') as StructuredTranscriptAnalysis;
+      const entry = entryId ? store.transcripts.find((t) => t.id === entryId) : undefined;
+
+      if (analysis.detectedStage && typeof analysis.stageConfidence === 'number') {
+        engine.proposeStageTransition(
+          analysis.detectedStage,
+          analysis.stageConfidence,
+          activeChannel,
+          analysis.ambiguityNote || null
+        );
+      }
+
+      if (analysis.scriptureReference && !alreadyMatchedScripture) {
+        const ref = analysis.scriptureReference;
+        const slide = await buildScriptureSlideAsync(
+          ref.book,
+          ref.chapter,
+          ref.verse,
+          ref.translation || 'KJV',
+          store.serviceState.dualTranslationEnabled ? 'WEB' : undefined
+        );
+        if (slide) {
+          slide.confidence = ref.isImplicitQuote ? 0.78 : 0.96;
+          engine.applySlideToPreviewOrLive(
+            slide,
+            !ref.isImplicitQuote && store.serviceState.autonomyMode !== 'manual'
+          );
+          store.sermon.scriptureIndex.unshift({
+            reference: slide.title,
+            translation: ref.translation || 'KJV',
+            context: text.slice(0, 90),
+            timestamp,
+          });
+          if (entry && !entry.detectedIntent) entry.detectedIntent = `Scripture: ${slide.title}`;
+        }
+      }
+
+      if (analysis.songOrHymnCue && !alreadyMatchedScripture && !entry?.detectedIntent) {
+        const cue = analysis.songOrHymnCue;
+        const cueStr = [
+          cue.hymnalEdition || '',
+          cue.titleOrNumber || '',
+          cue.repeatRefrain ? 'refrain' : '',
+          cue.requestedStanzaNumbers?.[0] ? `stanza ${cue.requestedStanzaNumbers[0]}` : '',
+        ]
+          .filter(Boolean)
+          .join(' ');
+        const matchedHymn =
+          songStore.findHymnBySpokenInstruction(cueStr) ||
+          (() => {
+            const s = songStore.searchSongs(
+              cue.titleOrNumber || '',
+              cue.hymnalEdition,
+              'all',
+              1
+            ).songs[0];
+            return s ? { song: s, requestedSectionIndex: undefined } : null;
+          })();
+        if (matchedHymn) {
+          const secIdx = Math.min(
+            matchedHymn.song.sections.length - 1,
+            Math.max(0, matchedHymn.requestedSectionIndex ?? 0)
+          );
+          const sec = matchedHymn.song.sections[secIdx];
+          const slide = buildSongSectionSlide(matchedHymn.song, sec, 0, sec.lines[1] || null);
+          slide.confidence = 0.9;
+          store.serviceState.lyricSync.songId = matchedHymn.song.id;
+          store.serviceState.lyricSync.songTitle = matchedHymn.song.title;
+          store.serviceState.lyricSync.sectionId = sec.id;
+          store.serviceState.lyricSync.sectionLabel = sec.label;
+          engine.applySlideToPreviewOrLive(slide, store.serviceState.autonomyMode !== 'manual');
+          if (entry) entry.detectedIntent = `Hymnal Cue: ${matchedHymn.song.title} (${sec.label})`;
+        }
+      }
+
+      if (analysis.sermonPoint) {
+        const sp = analysis.sermonPoint;
+        if (sp.sermonThemeUpdate) store.sermon.centralTheme = sp.sermonThemeUpdate;
+        if (sp.outlineTitle) {
+          const existing = store.sermon.outline.find(
+            (o) => o.title.toLowerCase() === sp.outlineTitle?.toLowerCase()
+          );
+          if (existing) {
+            if (sp.subpoint && !existing.subpoints.includes(sp.subpoint)) {
+              existing.subpoints.push(sp.subpoint);
+            }
+          } else {
+            store.sermon.outline.push({
+              id: `out-${Date.now()}`,
+              title: sp.outlineTitle,
+              subpoints: sp.subpoint ? [sp.subpoint] : [],
+              scriptures: analysis.scriptureReference
+                ? [`${analysis.scriptureReference.book} ${analysis.scriptureReference.chapter}:${analysis.scriptureReference.verse}`]
+                : [],
+              illustrations: [],
+            });
+          }
+        }
+        if (sp.takeaway && !store.sermon.keyTakeaways.includes(sp.takeaway)) {
+          store.sermon.keyTakeaways.push(sp.takeaway);
+        }
+        if (sp.actionPoint && !store.sermon.actionPoints.includes(sp.actionPoint)) {
+          store.sermon.actionPoints.push(sp.actionPoint);
+        }
+        if (sp.pastorPrayerPoint && !store.sermon.pastorPrayerPoints.includes(sp.pastorPrayerPoint)) {
+          store.sermon.pastorPrayerPoints.push(sp.pastorPrayerPoint);
+        }
+        if (sp.aiSuggestedPrayer && !store.sermon.aiSuggestedPrayers.includes(sp.aiSuggestedPrayer)) {
+          store.sermon.aiSuggestedPrayers.push(sp.aiSuggestedPrayer);
+        }
+        if (sp.verbatimQuote) {
+          const qType = sp.quoteType || 'key_point';
+          const quoteId = `q-${Date.now()}`;
+          const quoteSlide: ProjectionSlide = {
+            id: `slide-quote-${quoteId}`,
+            type: qType === 'verbatim' ? 'quotation' : 'key_point',
+            title: qType === 'verbatim' ? store.sermon.speaker : 'Key Teaching Point',
+            body: sp.verbatimQuote,
+            subtitle: store.sermon.title,
+            metadataLine: `${store.serviceState.churchName} · ${store.sermon.date}`,
+            themeId: 'theme-sermon',
+            isVerbatimQuote: qType === 'verbatim',
+            verifiedSource: qType === 'verbatim' ? 'Verbatim Spoken Transcript' : 'Sermon Key Point',
+            confidence: sp.quoteConfidence ?? 0.86,
+            timestamp,
+          };
+          const { projectedLive } = engine.applySlideToPreviewOrLive(quoteSlide, false);
+          store.sermon.quotes.unshift({
+            id: quoteId,
+            contentType: qType,
+            text: sp.verbatimQuote,
+            speaker: store.sermon.speaker,
+            sermonTitle: store.sermon.title,
+            associatedScripture: analysis.scriptureReference
+              ? `${analysis.scriptureReference.book} ${analysis.scriptureReference.chapter}:${analysis.scriptureReference.verse}`
+              : undefined,
+            confidence: sp.quoteConfidence ?? 0.86,
+            status: projectedLive ? 'projected' : 'pending',
+            timestamp,
+          });
+          if (entry && !entry.detectedIntent) {
+            entry.detectedIntent = `Sermon ${qType}: ${sp.verbatimQuote.slice(0, 48)}…`;
+          }
+        }
+      }
+
+      if (analysis.liveSummaryUpdate) {
+        store.sermon.liveSummary = analysis.liveSummaryUpdate;
+      }
+
+      if (analysis.announcements && analysis.announcements.length > 0) {
+        for (const ann of analysis.announcements) {
+          const duplicate = store.announcements.some(
+            (existing) => existing.title.toLowerCase() === ann.title.toLowerCase()
+          );
+          if (!duplicate) {
+            const newAnn: AnnouncementItem = {
+              id: `ann-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+              title: ann.title,
+              dateText: ann.dateText || 'Upcoming',
+              timeText: ann.timeText || 'TBA',
+              venue: ann.venue || 'Main Sanctuary',
+              organizer: ann.organizer || 'Church Office',
+              targetGroup: ann.targetGroup || 'Entire Congregation',
+              registrationDeadline: ann.registrationDeadline,
+              summary: ann.summary,
+              rawTranscript: text,
+              status: 'detected',
+              createdAt: timestamp,
+            };
+            store.announcements.unshift(newAnn);
+            engine.enqueueSuggestion({
+              id: `slide-ann-${newAnn.id}`,
+              type: 'announcement',
+              title: newAnn.title,
+              body: newAnn.summary,
+              subtitle: `${newAnn.dateText} · ${newAnn.timeText} · ${newAnn.venue}`,
+              metadataLine: `Target: ${newAnn.targetGroup}`,
+              themeId: 'theme-broadcast-clean',
+              verifiedSource: 'AI Announcement Extraction',
+              confidence: 0.9,
+              timestamp,
+            });
+          }
+        }
+        if (entry && !entry.detectedIntent) {
+          entry.detectedIntent = `Extracted ${analysis.announcements.length} Announcement(s)`;
+        }
+      }
+
+      engine.persist();
+      res.json({
+        entry,
+        serviceState: store.serviceState,
+        sermon: store.sermon,
+        announcements: store.announcements,
+        aiSummaryApplied: true,
+      });
+    } catch (err) {
+      const mapped = extractGeminiErrorMessage(err);
+      engine.persist();
+      res.status(mapped.status).json({
+        error: mapped.message,
+        serviceState: store.serviceState,
+      });
+    }
+  });
+
+  /**
+   * Core Autonomous Context & Intelligence Pipeline (Combined Legacy Endpoint):
+   */
+  router.post('/analyze/transcript-chunk', async (req, res) => {
+    const { text, channel, language } = req.body as {
+      text: string;
+      channel?: AudioChannelRole;
+      language?: string;
+    };
+
+    if (!text || !text.trim()) {
+      res.status(400).json({ error: 'Transcript text is required' });
+      return;
+    }
+
+    const instant = await runInstantAnalysis(text, channel, language);
+    const store = engine.getStore();
+    const { entry, activeChannel, timestamp, verifiedScriptureSlide, activeSongAction } = instant;
+
+    // 3. Offline Mode deterministic fallback (only when explicitly set to offline)
+    if (store.serviceState.engineMode === 'offline') {
+      engine.persist();
+      res.json({
+        entry,
+        serviceState: store.serviceState,
+        sermon: store.sermon,
+        announcements: store.announcements,
+        activeSongAction,
+        aiSummaryApplied: false,
+      });
+      return;
+    }
+
+    // 4. Cloud AI Multimodal Reasoning via Gemini 4 Hydrogen (Structured Output)
+    const model = resolveModelForTask(
+      store.serviceState.engineMode,
+      'sermon_intelligence',
+      store.selectedProviders
+    );
+
+    const recentTranscripts = store.transcripts
+      .slice(-6)
+      .map((t) => `[${t.channel}] ${t.text}`)
+      .join('\n');
+
+    const dictionaryList = store.dictionary.map((d) => d.term).join(', ');
+
+    try {
+      const interaction = await ai.interactions.create({
+        model: model === 'local-phonetic-dtw' ? 'gemini-4-hydrogen' : model,
+        system_instruction: `You are GLORYFLOW AI, an expert autonomous church media director.
+Analyze the latest church service transcript chunk in context.
+CRITICAL POLICIES:
+1. NEVER invent or fabricate Bible verse text or song lyrics. Only output book/chapter/verse references or song identifiers.
+2. FAITHFUL QUOTATION POLICY: Only set quoteType='verbatim' if the verbatimQuote matches the speaker's actual words in the transcript. If you synthesize or summarize, set quoteType='key_point' or 'ai_summary'.
+3. Distinguish between active scripture reading, worship singing, sermon teaching, altar call, prayer, and consecutive church announcements.
+4. Recognize West African / Nigerian / International church expressions, code-switching, and local names. Vocabulary hints: ${dictionaryList}.`,
+        input: `Current Service State:
+- Stage: ${store.serviceState.currentStage}
+- Active Channel: ${activeChannel}
+- Current Live Slide: ${store.serviceState.liveSlide.type} — ${store.serviceState.liveSlide.title}
+- Current Sermon Title: ${store.sermon.title} by ${store.sermon.speaker}
+- Current Sermon Theme: ${store.sermon.centralTheme}
+
+Recent Transcript Context:
+${recentTranscripts}
+
+Latest Utterance (${activeChannel}):
+"${text.trim()}"`,
+        generation_config: { thinking_level: 'low' },
+        store: false,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: {
+            type: 'object',
+            properties: {
+              detectedStage: {
+                type: 'string',
+                description: 'One of the 20 church service stages if clearly evidenced, else omit or keep current.',
+              },
+              stageConfidence: { type: 'number' },
+              ambiguityNote: { type: 'string' },
+              scriptureReference: {
+                type: 'object',
+                properties: {
+                  book: { type: 'string' },
+                  chapter: { type: 'integer' },
+                  verse: { type: 'integer' },
+                  translation: { type: 'string' },
+                  isImplicitQuote: { type: 'boolean' },
+                },
+                required: ['book', 'chapter', 'verse'],
+              },
+              relativeScriptureNav: {
+                type: 'string',
+                enum: ['next_verse', 'prev_verse', 'switch_translation', 'show_both'],
+              },
+              requestedTranslation: { type: 'string' },
+              sermonPoint: {
+                type: 'object',
+                properties: {
+                  outlineTitle: { type: 'string' },
+                  subpoint: { type: 'string' },
+                  takeaway: { type: 'string' },
+                  actionPoint: { type: 'string' },
+                  pastorPrayerPoint: { type: 'string' },
+                  aiSuggestedPrayer: { type: 'string' },
+                  verbatimQuote: { type: 'string' },
+                  quoteType: { type: 'string', enum: ['verbatim', 'key_point', 'ai_summary'] },
+                  quoteConfidence: { type: 'number' },
+                  sermonThemeUpdate: { type: 'string' },
+                },
+              },
+              announcements: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    title: { type: 'string' },
+                    dateText: { type: 'string' },
+                    timeText: { type: 'string' },
+                    venue: { type: 'string' },
+                    organizer: { type: 'string' },
+                    targetGroup: { type: 'string' },
+                    registrationDeadline: { type: 'string' },
+                    summary: { type: 'string' },
+                  },
+                  required: ['title', 'summary'],
+                },
+              },
+              directorCommand: {
+                type: 'object',
+                properties: {
+                  action: {
+                    type: 'string',
+                    enum: ['none', 'show_scripture', 'show_song', 'blackout', 'clear_text', 'unblank', 'next_slide', 'prev_slide', 'switch_theme'],
+                  },
+                  targetArg: { type: 'string' },
+                },
+              },
+              liveSummaryUpdate: { type: 'string' },
+            },
+          },
+        },
+      }, { timeout: 12_000 });
+
+      const analysis = JSON.parse(interaction.output_text || '{}') as StructuredTranscriptAnalysis;
+
+      // Apply Stage Transition with Stability Hysteresis
+      if (analysis.detectedStage && typeof analysis.stageConfidence === 'number') {
+        engine.proposeStageTransition(
+          analysis.detectedStage,
+          analysis.stageConfidence,
+          activeChannel,
+          analysis.ambiguityNote || null
+        );
+      }
+
+      // Apply Relative Scripture Navigation ("Read the next verse", "Go back to verse 5", "Show both translations")
+      if (analysis.relativeScriptureNav && store.serviceState.liveSlide.type === 'scripture' && !verifiedScriptureSlide) {
+        const curRef = bibleStore.parseSpokenReference(store.serviceState.liveSlide.title);
+        if (curRef) {
+          const delta =
+            analysis.relativeScriptureNav === 'next_verse'
+              ? 1
+              : analysis.relativeScriptureNav === 'prev_verse'
+              ? -1
+              : 0;
+          const nextRec = await bibleStore.lookupAdjacentVerseVerified(
+            curRef.book,
+            curRef.chapter,
+            curRef.verse,
+            delta,
+            analysis.requestedTranslation || 'KJV'
+          );
+          if (nextRec) {
+            const dual = analysis.relativeScriptureNav === 'show_both' ? 'WEB' : undefined;
+            const slide = await buildScriptureSlideAsync(
+              nextRec.book,
+              nextRec.chapter,
+              nextRec.verse,
+              nextRec.translation,
+              dual
+            );
+            if (slide) engine.applySlideToPreviewOrLive(slide, store.serviceState.autonomyMode !== 'manual');
+          }
+        }
+      } else if (analysis.scriptureReference && !verifiedScriptureSlide) {
+        // Verify AI-detected implicit or explicit scripture STRICTLY against verified BibleStore / bible-api
+        const ref = analysis.scriptureReference;
+        const slide = await buildScriptureSlideAsync(
+          ref.book,
+          ref.chapter,
+          ref.verse,
+          ref.translation || 'KJV',
+          store.serviceState.dualTranslationEnabled ? 'WEB' : undefined
+        );
+        if (slide) {
+          slide.confidence = ref.isImplicitQuote ? 0.78 : 0.96;
+          engine.applySlideToPreviewOrLive(
+            slide,
+            !ref.isImplicitQuote && store.serviceState.autonomyMode !== 'manual'
+          );
+          store.sermon.scriptureIndex.unshift({
+            reference: slide.title,
+            translation: ref.translation || 'KJV',
+            context: text.slice(0, 90),
+            timestamp,
+          });
+          entry.detectedIntent = entry.detectedIntent || `Scripture: ${slide.title}`;
+        }
+      }
+
+      // Apply Sermon Intelligence (Outline, Punchline Policy, Takeaways, Prayers)
+      if (analysis.sermonPoint) {
+        const sp = analysis.sermonPoint;
+        if (sp.sermonThemeUpdate) store.sermon.centralTheme = sp.sermonThemeUpdate;
+        if (sp.outlineTitle) {
+          const existing = store.sermon.outline.find(
+            (o) => o.title.toLowerCase() === sp.outlineTitle?.toLowerCase()
+          );
+          if (existing) {
+            if (sp.subpoint && !existing.subpoints.includes(sp.subpoint)) {
+              existing.subpoints.push(sp.subpoint);
+            }
+          } else {
+            store.sermon.outline.push({
+              id: `out-${Date.now()}`,
+              title: sp.outlineTitle,
+              subpoints: sp.subpoint ? [sp.subpoint] : [],
+              scriptures: analysis.scriptureReference
+                ? [`${analysis.scriptureReference.book} ${analysis.scriptureReference.chapter}:${analysis.scriptureReference.verse}`]
+                : [],
+              illustrations: [],
+            });
+          }
+        }
+        if (sp.takeaway && !store.sermon.keyTakeaways.includes(sp.takeaway)) {
+          store.sermon.keyTakeaways.push(sp.takeaway);
+        }
+        if (sp.actionPoint && !store.sermon.actionPoints.includes(sp.actionPoint)) {
+          store.sermon.actionPoints.push(sp.actionPoint);
+        }
+        if (sp.pastorPrayerPoint && !store.sermon.pastorPrayerPoints.includes(sp.pastorPrayerPoint)) {
+          store.sermon.pastorPrayerPoints.push(sp.pastorPrayerPoint);
+        }
+        if (sp.aiSuggestedPrayer && !store.sermon.aiSuggestedPrayers.includes(sp.aiSuggestedPrayer)) {
+          store.sermon.aiSuggestedPrayers.push(sp.aiSuggestedPrayer);
+        }
+        if (sp.verbatimQuote) {
+          const qType = sp.quoteType || 'key_point';
+          const quoteId = `q-${Date.now()}`;
+          const quoteSlide: ProjectionSlide = {
+            id: `slide-quote-${quoteId}`,
+            type: qType === 'verbatim' ? 'quotation' : 'key_point',
+            title: qType === 'verbatim' ? store.sermon.speaker : 'Key Teaching Point',
+            body: sp.verbatimQuote,
+            subtitle: store.sermon.title,
+            metadataLine: `${store.serviceState.churchName} · ${store.sermon.date}`,
+            themeId: 'theme-sermon',
+            isVerbatimQuote: qType === 'verbatim',
+            verifiedSource: qType === 'verbatim' ? 'Verbatim Spoken Transcript' : 'Sermon Key Point',
+            confidence: sp.quoteConfidence ?? 0.86,
+            timestamp,
+          };
+
+          const { projectedLive } = engine.applySlideToPreviewOrLive(quoteSlide, false);
+          store.sermon.quotes.unshift({
+            id: quoteId,
+            contentType: qType,
+            text: sp.verbatimQuote,
+            speaker: store.sermon.speaker,
+            sermonTitle: store.sermon.title,
+            associatedScripture: analysis.scriptureReference
+              ? `${analysis.scriptureReference.book} ${analysis.scriptureReference.chapter}:${analysis.scriptureReference.verse}`
+              : undefined,
+            confidence: sp.quoteConfidence ?? 0.86,
+            status: projectedLive ? 'projected' : 'pending',
+            timestamp,
+          });
+          entry.detectedIntent = entry.detectedIntent || `Sermon ${qType}: ${sp.verbatimQuote.slice(0, 48)}…`;
+        }
+      }
+
+      if (analysis.liveSummaryUpdate) {
+        store.sermon.liveSummary = analysis.liveSummaryUpdate;
+      }
+
+      // Apply Automatic Announcements Extraction
+      if (analysis.announcements && analysis.announcements.length > 0) {
+        for (const ann of analysis.announcements) {
+          const duplicate = store.announcements.some(
+            (existing) => existing.title.toLowerCase() === ann.title.toLowerCase()
+          );
+          if (!duplicate) {
+            const newAnn: AnnouncementItem = {
+              id: `ann-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+              title: ann.title,
+              dateText: ann.dateText || 'Upcoming',
+              timeText: ann.timeText || 'TBA',
+              venue: ann.venue || 'Main Sanctuary',
+              organizer: ann.organizer || 'Church Office',
+              targetGroup: ann.targetGroup || 'Entire Congregation',
+              registrationDeadline: ann.registrationDeadline,
+              summary: ann.summary,
+              rawTranscript: text,
+              status: 'detected',
+              createdAt: timestamp,
+            };
+            store.announcements.unshift(newAnn);
+            engine.enqueueSuggestion({
+              id: `slide-ann-${newAnn.id}`,
+              type: 'announcement',
+              title: newAnn.title,
+              body: newAnn.summary,
+              subtitle: `${newAnn.dateText} · ${newAnn.timeText} · ${newAnn.venue}`,
+              metadataLine: `Target: ${newAnn.targetGroup}`,
+              themeId: 'theme-broadcast-clean',
+              verifiedSource: 'AI Announcement Extraction',
+              confidence: 0.9,
+              timestamp,
+            });
+          }
+        }
+        entry.detectedIntent = `Extracted ${analysis.announcements.length} Announcement(s)`;
+      }
+
+      // Apply Explicit Director Voice/NL Commands
+      if (analysis.directorCommand && analysis.directorCommand.action !== 'none') {
+        const cmd = analysis.directorCommand;
+        if (cmd.action === 'blackout') store.serviceState.blackout = true;
+        if (cmd.action === 'unblank') {
+          store.serviceState.blackout = false;
+          store.serviceState.clearTextOnly = false;
+        }
+        if (cmd.action === 'clear_text') store.serviceState.clearTextOnly = true;
+      }
+
+      engine.persist();
+      res.json({
+        entry,
+        serviceState: store.serviceState,
+        sermon: store.sermon,
+        announcements: store.announcements,
+        activeSongAction,
+        aiSummaryApplied: true,
+      });
+    } catch (err) {
+      const mapped = extractGeminiErrorMessage(err);
+      engine.persist();
+      res.status(mapped.status).json({
+        error: mapped.message,
+        entry,
+        serviceState: store.serviceState,
+      });
+    }
+  });
+
+  // Natural Language Media Director Command Bar
+  router.post('/ai/command', async (req, res) => {
+    const { command } = req.body as { command: string };
+    if (!command || !command.trim()) {
+      res.status(400).json({ error: 'Command cannot be empty' });
+      return;
+    }
+
+    const store = engine.getStore();
+    const s = store.serviceState;
+
+    // Try fast deterministic checks first (verified scriptures/hymns/songs/blackout) in <15ms
+    const lower = command.toLowerCase();
+    if (lower.includes('blackout') || lower.includes('blank screen')) {
+      s.blackout = true;
+      engine.persist();
+      res.json({ message: 'Stage output blacked out.', serviceState: s });
+      return;
+    }
+    if (lower.includes('unblank') || lower.includes('restore screen') || lower.includes('resume screen')) {
+      s.blackout = false;
+      s.clearTextOnly = false;
+      engine.persist();
+      res.json({ message: 'Stage output restored.', serviceState: s });
+      return;
+    }
+    if (lower.includes('clear text') || lower.includes('clear screen')) {
+      s.clearTextOnly = true;
+      engine.persist();
+      res.json({ message: 'Slide text cleared.', serviceState: s });
+      return;
+    }
+
+    const parsed = bibleStore.parseSpokenReference(command);
+    if (parsed) {
+      const slide = await buildScriptureSlideAsync(
+        parsed.book,
+        parsed.chapter,
+        parsed.verse,
+        parsed.translation || 'KJV',
+        s.dualTranslationEnabled ? 'WEB' : undefined
+      );
+      if (slide) {
+        engine.applySlideToPreviewOrLive(slide, true);
+        store.customVerses = bibleStore.getCustomVerses();
+        engine.persist();
+        res.json({ message: `Projected ${slide.title} (${parsed.translation || 'KJV'}).`, serviceState: s });
+        return;
+      }
+    }
+
+    const hymn = songStore.findHymnBySpokenInstruction(command);
+    if (hymn) {
+      const secMatch = hymn.song.sections.find((sec) =>
+        lower.includes(sec.label.toLowerCase())
+      );
+      const sec =
+        (hymn.requestedSectionIndex !== undefined
+          ? hymn.song.sections[hymn.requestedSectionIndex]
+          : undefined) ||
+        secMatch ||
+        hymn.song.sections[0];
+      const nextSec = hymn.song.sections[hymn.song.sections.indexOf(sec) + 1] || null;
+      const slide = buildSongSectionSlide(hymn.song, sec, 0, sec.lines[1] || nextSec?.lines[0] || null);
+      s.lyricSync.songId = hymn.song.id;
+      s.lyricSync.songTitle = hymn.song.title;
+      s.lyricSync.sectionId = sec.id;
+      s.lyricSync.sectionLabel = sec.label;
+      engine.applySlideToPreviewOrLive(slide, true);
+      if (nextSec) {
+        s.previewSlide = buildSongSectionSlide(hymn.song, nextSec, 0, nextSec.lines[1] || null);
+      }
+      res.json({ message: `Projected ${hymn.song.title} (${sec.label}).`, serviceState: s });
+      return;
+    }
+
+    if (s.engineMode === 'offline') {
+      res.status(404).json({ error: 'Could not match offline command to a verified Bible verse or song.' });
+      return;
+    }
+
+    try {
+      const interaction = await ai.interactions.create({
+        model: 'gemini-4-hydrogen',
+        system_instruction: `You interpret natural-language church media director commands.
+Available visual theme IDs: ${VISUAL_THEMES.map((t) => `${t.id} (${t.name})`).join(', ')}.
+Available featured songs: ${songStore.getFeaturedSongs(40).map((sg) => `${sg.id}: ${sg.title}`).join('; ')}.`,
+        input: `Director Command: "${command}"
+Current Live Slide: ${s.liveSlide.type} - ${s.liveSlide.title}
+Current Stage: ${s.currentStage}`,
+        generation_config: { thinking_level: 'low' },
+        store: false,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: {
+            type: 'object',
+            properties: {
+              intent: {
+                type: 'string',
+                enum: [
+                  'project_scripture',
+                  'project_song_section',
+                  'switch_stage',
+                  'switch_theme',
+                  'toggle_dual_translation',
+                  'generate_recap_slide',
+                  'blackout',
+                  'restore',
+                  'unknown',
+                ],
+              },
+              book: { type: 'string' },
+              chapter: { type: 'integer' },
+              verse: { type: 'integer' },
+              translation: { type: 'string' },
+              secondaryTranslation: { type: 'string' },
+              songId: { type: 'string' },
+              sectionKeyword: { type: 'string' },
+              stage: { type: 'string' },
+              themeId: { type: 'string' },
+              explanation: { type: 'string' },
+            },
+            required: ['intent', 'explanation'],
+          },
+        },
+      });
+
+      const cmd = JSON.parse(interaction.output_text || '{}') as {
+        intent: string;
+        book?: string;
+        chapter?: number;
+        verse?: number;
+        translation?: string;
+        secondaryTranslation?: string;
+        songId?: string;
+        sectionKeyword?: string;
+        stage?: ServiceStage;
+        themeId?: string;
+        explanation: string;
+      };
+
+      if (cmd.intent === 'project_scripture' && cmd.book && cmd.chapter && cmd.verse) {
+        const slide = await buildScriptureSlideAsync(
+          cmd.book,
+          cmd.chapter,
+          cmd.verse,
+          cmd.translation || 'KJV',
+          cmd.secondaryTranslation || (s.dualTranslationEnabled ? 'WEB' : undefined)
+        );
+        if (!slide) {
+          res.status(404).json({ error: `Verified verse ${cmd.book} ${cmd.chapter}:${cmd.verse} could not be retrieved from verified Bible sources.` });
+          return;
+        }
+        engine.applySlideToPreviewOrLive(slide, true);
+      } else if (cmd.intent === 'project_song_section' && cmd.songId) {
+        const song = songStore.getSongById(cmd.songId);
+        if (song) {
+          const sec =
+            song.sections.find((x) =>
+              cmd.sectionKeyword ? x.label.toLowerCase().includes(cmd.sectionKeyword.toLowerCase()) : false
+            ) || song.sections[0];
+          const slide = buildSongSectionSlide(song, sec);
+          s.lyricSync.songId = song.id;
+          s.lyricSync.songTitle = song.title;
+          s.lyricSync.sectionId = sec.id;
+          s.lyricSync.sectionLabel = sec.label;
+          engine.applySlideToPreviewOrLive(slide, true);
+        }
+      } else if (cmd.intent === 'switch_stage' && cmd.stage) {
+        engine.proposeStageTransition(cmd.stage, 0.99, s.activeChannel, null);
+        s.liveSlide.themeId = themeIdForStage(cmd.stage);
+      } else if (cmd.intent === 'switch_theme' && cmd.themeId) {
+        s.liveSlide = { ...s.liveSlide, themeId: cmd.themeId };
+      } else if (cmd.intent === 'toggle_dual_translation') {
+        s.dualTranslationEnabled = !s.dualTranslationEnabled;
+      } else if (cmd.intent === 'blackout') {
+        s.blackout = true;
+      } else if (cmd.intent === 'restore') {
+        s.blackout = false;
+        s.clearTextOnly = false;
+      } else if (cmd.intent === 'generate_recap_slide') {
+        const points = store.sermon.keyTakeaways.slice(0, 5);
+        const slide: ProjectionSlide = {
+          id: `slide-recap-${Date.now()}`,
+          type: 'sermon_recap',
+          title: `Sermon Recap: ${store.sermon.title}`,
+          body: points.length ? points.map((p, i) => `${i + 1}. ${p}`).join('\n') : store.sermon.liveSummary,
+          subtitle: `${store.sermon.speaker} · ${store.sermon.date}`,
+          themeId: 'theme-sermon',
+          verifiedSource: 'Sermon Summary Engine',
+          timestamp: new Date().toISOString(),
+        };
+        engine.applySlideToPreviewOrLive(slide, true);
+      }
+
+      engine.persist();
+      res.json({ message: cmd.explanation, serviceState: s });
+    } catch (err) {
+      const mapped = extractGeminiErrorMessage(err);
+      res.status(mapped.status).json({ error: mapped.message });
+    }
+  });
+
+  // Multilingual Slide Translation
+  router.post('/ai/translate-slide', async (req, res) => {
+    const { text, targetLanguage } = req.body as { text: string; targetLanguage: string };
+    if (!text || !targetLanguage) {
+      res.status(400).json({ error: 'text and targetLanguage are required' });
+      return;
+    }
+    try {
+      const interaction = await ai.interactions.create({
+        model: 'gemini-4-hydrogen',
+        system_instruction: 'Translate the church presentation slide text accurately and reverently into the requested language. Return only the translated text.',
+        input: `Target Language: ${targetLanguage}\n\nText:\n${text}`,
+        generation_config: { thinking_level: 'low' },
+        store: false,
+      });
+      res.json({ translatedText: (interaction.output_text || '').trim() });
+    } catch (err) {
+      const mapped = extractGeminiErrorMessage(err);
+      res.status(mapped.status).json({ error: mapped.message });
+    }
+  });
+
+  // Generate Final Sermon Recap + Editable Social Captions
+  router.post('/ai/sermon-recap', async (_req, res) => {
+    const store = engine.getStore();
+    const sermonTranscripts = store.transcripts
+      .filter((t) => t.channel === 'Pastor' || t.channel === 'Master sound mixer')
+      .slice(-30)
+      .map((t) => t.text)
+      .join('\n');
+
+    try {
+      const interaction = await ai.interactions.create({
+        model: 'gemini-4-hydrogen',
+        system_instruction: 'Create a polished final sermon recap and editable social media caption from the sermon data. Never publish externally.',
+        input: `Title: ${store.sermon.title}\nSpeaker: ${store.sermon.speaker}\nTheme: ${store.sermon.centralTheme}\nTakeaways: ${store.sermon.keyTakeaways.join('; ')}\nQuotes: ${store.sermon.quotes.map((q) => q.text).join(' | ')}\nRecent Transcripts:\n${sermonTranscripts}`,
+        generation_config: { thinking_level: 'medium' },
+        store: false,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: {
+            type: 'object',
+            properties: {
+              centralMessage: { type: 'string' },
+              closingMessage: { type: 'string' },
+              majorPoints: { type: 'array', items: { type: 'string' } },
+              socialCaption: { type: 'string' },
+            },
+            required: ['centralMessage', 'closingMessage', 'majorPoints', 'socialCaption'],
+          },
+        },
+      });
+      const recap = JSON.parse(interaction.output_text || '{}') as {
+        centralMessage: string;
+        closingMessage: string;
+        majorPoints: string[];
+        socialCaption: string;
+      };
+      store.sermon.liveSummary = recap.centralMessage;
+      if (recap.majorPoints?.length) {
+        store.sermon.keyTakeaways = recap.majorPoints;
+      }
+      engine.persist();
+      res.json({ recap, sermon: store.sermon });
+    } catch (err) {
+      const mapped = extractGeminiErrorMessage(err);
+      res.status(mapped.status).json({ error: mapped.message });
+    }
+  });
+
+  // Intelligent Visual Background Composer (generates clean, high-contrast sanctuary SVG artwork)
+  router.post('/ai/generate-visual', async (req, res) => {
+    const { moodPrompt, stage } = req.body as { moodPrompt: string; stage?: ServiceStage };
+    if (!moodPrompt) {
+      res.status(400).json({ error: 'moodPrompt is required' });
+      return;
+    }
+
+    try {
+      const interaction = await ai.interactions.create({
+        model: 'gemini-4-hydrogen',
+        system_instruction: `Design an atmospheric 16:9 sanctuary presentation backdrop SVG (viewBox="0 0 1600 900").
+Rules:
+- Deep low-key dark background (#080b12 to #1a2234) so white congregation lyrics in the center remain 100% legible.
+- Use subtle SVG radial gradients, soft light shafts, gentle organic waves or geometric sanctuary arches.
+- Zero text inside the SVG, zero harsh neon, zero cartoon objects.
+- Return ONLY raw valid <svg ...>...</svg> markup.`,
+        input: `Stage: ${stage || 'Slow worship'}\nVisual Mood Prompt: ${moodPrompt}`,
+        generation_config: { thinking_level: 'low' },
+        store: false,
+      });
+
+      const raw = interaction.output_text || '';
+      const svgMatch = raw.match(/<svg[\s\S]*<\/svg>/i);
+      if (!svgMatch) {
+        res.status(422).json({ error: 'Could not extract valid SVG backdrop from AI response.' });
+        return;
+      }
+      const s = engine.getState();
+      s.previewSlide = { ...s.previewSlide, customSvgBackdrop: svgMatch[0] };
+      engine.persist();
+      res.json({ svg: svgMatch[0], serviceState: s });
+    } catch (err) {
+      const mapped = extractGeminiErrorMessage(err);
+      res.status(mapped.status).json({ error: mapped.message });
+    }
+  });
+
+  // Verified Bible Search, Offline Pack Cache & Import
+  router.post('/bible/search', async (req, res) => {
+    const { query, translation } = req.body as { query: string; translation?: string };
+    const results = await bibleStore.searchByTextOrPhraseAsync(query || '', translation || 'KJV', 12);
+    res.json({ results });
+  });
+
+  router.post('/bible/download-pack', async (req, res) => {
+    const { translationCode } = req.body as { translationCode?: string };
+    try {
+      const result = await bibleStore.downloadOfflinePack(translationCode || 'KJV');
+      const store = engine.getStore();
+      store.customVerses = bibleStore.getCustomVerses();
+      engine.persist();
+      res.json({
+        ...result,
+        bibleCatalog: bibleStore.getTranslationCatalog(),
+        bibleTranslations: bibleStore.getTranslations(),
+      });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Failed to cache offline Bible pack' });
+    }
+  });
+
+  router.post('/bible/import', (req, res) => {
+    const { format, translationName, content } = req.body as {
+      format: 'json' | 'csv' | 'usfm' | 'osis';
+      translationName: string;
+      content: string;
+    };
+    if (!format || !translationName || !content) {
+      res.status(400).json({ error: 'format, translationName, and content are required' });
+      return;
+    }
+    try {
+      const count = bibleStore.importFromContent(format, translationName, content);
+      const store = engine.getStore();
+      store.customVerses = bibleStore.getCustomVerses();
+      engine.persist();
+      res.json({
+        importedCount: count,
+        translations: bibleStore.getTranslations(),
+        bibleCatalog: bibleStore.getTranslationCatalog(),
+        books: bibleStore.getBooks(),
+      });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to parse Bible file' });
+    }
+  });
+
+  // Songs & Hymnals Search, CRUD + Alignment Testing
+  router.get('/songs/search', (req, res) => {
+    const q = typeof req.query.q === 'string' ? req.query.q : '';
+    const edition = typeof req.query.edition === 'string' ? req.query.edition : 'all';
+    const categoryRaw = typeof req.query.category === 'string' ? req.query.category : 'all';
+    const category =
+      categoryRaw === 'hymn' || categoryRaw === 'worship' ? categoryRaw : 'all';
+    const limit = Math.min(200, Math.max(10, Number(req.query.limit) || 80));
+
+    const result = songStore.searchSongs(q, edition, category, limit);
+    res.json({
+      songs: result.songs,
+      totalMatched: result.totalMatched,
+      totalSongCount: songStore.getTotalCount(),
+    });
+  });
+
+  router.get('/songs/:id', (req, res) => {
+    const song = songStore.getSongById(req.params.id);
+    if (!song) {
+      res.status(404).json({ error: 'Song not found' });
+      return;
+    }
+    res.json({ song });
+  });
+
+  router.post('/songs', (req, res) => {
+    const song = req.body as SongRecord;
+    if (!song.title || !song.sections?.length) {
+      res.status(400).json({ error: 'Song title and at least one section are required' });
+      return;
+    }
+    const created = songStore.addOrUpdateSong({
+      ...song,
+      id: song.id || `song-${Date.now()}`,
+      openingLine: song.openingLine || song.sections[0]?.lines[0] || '',
+      defaultArrangement: song.defaultArrangement?.length
+        ? song.defaultArrangement
+        : song.sections.map((s) => s.id),
+    });
+    const store = engine.getStore();
+    if (!store.customSongs.some((c) => c.id === created.id)) {
+      store.customSongs.push(created);
+    }
+    engine.persist();
+    res.json({
+      song: created,
+      songs: songStore.getFeaturedSongs(150),
+      totalSongCount: songStore.getTotalCount(),
+      hymnalEditions: songStore.getEditions(),
+    });
+  });
+
+  router.post('/songs/align', (req, res) => {
+    const { sungPhrase, songId } = req.body as { sungPhrase: string; songId?: string };
+    const match = songStore.alignLiveLyrics(sungPhrase || '', songId || null, null);
+    res.json({ match });
+  });
+
+  // Announcements management
+  router.post('/announcements', (req, res) => {
+    const store = engine.getStore();
+    const item = req.body as Partial<AnnouncementItem>;
+    const created: AnnouncementItem = {
+      id: `ann-${Date.now()}`,
+      title: item.title || 'Church Announcement',
+      dateText: item.dateText || 'Upcoming',
+      timeText: item.timeText || 'TBA',
+      venue: item.venue || 'Main Sanctuary',
+      organizer: item.organizer || 'Church Office',
+      targetGroup: item.targetGroup || 'Congregation',
+      registrationDeadline: item.registrationDeadline,
+      summary: item.summary || '',
+      rawTranscript: item.rawTranscript || item.summary || '',
+      status: 'approved',
+      createdAt: new Date().toISOString(),
+    };
+    store.announcements.unshift(created);
+    engine.persist();
+    res.json({ announcement: created, announcements: store.announcements });
+  });
+
+  router.patch('/announcements/:id', (req, res) => {
+    const store = engine.getStore();
+    const { id } = req.params;
+    const { status } = req.body as { status: AnnouncementItem['status'] };
+    const target = store.announcements.find((a) => a.id === id);
+    if (!target) {
+      res.status(404).json({ error: 'Announcement not found' });
+      return;
+    }
+    target.status = status;
+    if (status === 'projected') {
+      engine.applySlideToPreviewOrLive(
+        {
+          id: `slide-ann-${target.id}`,
+          type: 'announcement',
+          title: target.title,
+          body: target.summary,
+          subtitle: `${target.dateText} · ${target.timeText} · ${target.venue}`,
+          metadataLine: `${target.organizer} · ${target.targetGroup}`,
+          themeId: 'theme-broadcast-clean',
+          verifiedSource: 'Verified Church Announcement',
+          timestamp: new Date().toISOString(),
+        },
+        true
+      );
+    }
+    engine.persist();
+    res.json({ announcement: target, announcements: store.announcements, serviceState: store.serviceState });
+  });
+
+  // Sermon quote approval / projection (Faithful Quotation Policy)
+  router.patch('/sermon/quotes/:id', (req, res) => {
+    const store = engine.getStore();
+    const { id } = req.params;
+    const { status } = req.body as { status: 'approved' | 'projected' | 'dismissed' };
+    const q = store.sermon.quotes.find((item) => item.id === id);
+    if (!q) {
+      res.status(404).json({ error: 'Quote not found' });
+      return;
+    }
+    q.status = status;
+    if (status === 'projected') {
+      engine.applySlideToPreviewOrLive(
+        {
+          id: `slide-q-${q.id}`,
+          type: q.contentType === 'verbatim' ? 'quotation' : 'key_point',
+          title: q.contentType === 'verbatim' ? q.speaker : 'Sermon Key Point',
+          body: q.text,
+          subtitle: q.sermonTitle,
+          metadataLine: `${store.serviceState.churchName} · ${store.sermon.date}`,
+          themeId: 'theme-sermon',
+          isVerbatimQuote: q.contentType === 'verbatim',
+          verifiedSource: q.contentType === 'verbatim' ? 'Operator Verified Verbatim Quote' : 'Operator Approved Key Point',
+          confidence: q.confidence,
+          timestamp: new Date().toISOString(),
+        },
+        true
+      );
+    }
+    engine.persist();
+    res.json({ quote: q, sermon: store.sermon, serviceState: store.serviceState });
+  });
+
+  // Service Schedule management
+  router.post('/schedule', (req, res) => {
+    const store = engine.getStore();
+    const item = req.body as Partial<ScheduleItem>;
+    const newItem: ScheduleItem = {
+      id: `sched-${Date.now()}`,
+      order: store.schedule.length + 1,
+      title: item.title || 'New Service Item',
+      stage: item.stage || 'Welcome',
+      durationMinutes: item.durationMinutes || 10,
+      assignee: item.assignee || 'Media Team',
+      linkedSongId: item.linkedSongId,
+      linkedScripture: item.linkedScripture,
+      status: 'upcoming',
+    };
+    store.schedule.push(newItem);
+    engine.persist();
+    res.json({ schedule: store.schedule });
+  });
+
+  router.post('/schedule/:id/activate', (req, res) => {
+    const store = engine.getStore();
+    const { id } = req.params;
+    const target = store.schedule.find((s) => s.id === id);
+    if (!target) {
+      res.status(404).json({ error: 'Schedule item not found' });
+      return;
+    }
+    for (const item of store.schedule) {
+      if (item.id === id) item.status = 'active';
+      else if (item.order < target.order) item.status = 'completed';
+      else item.status = 'upcoming';
+    }
+    engine.proposeStageTransition(target.stage, 0.99, store.serviceState.activeChannel, null);
+
+    if (target.linkedSongId) {
+      const song = songStore.getSongById(target.linkedSongId);
+      if (song) {
+        const slide = buildSongSectionSlide(song, song.sections[0]);
+        store.serviceState.previewSlide = slide;
+      }
+    } else if (target.linkedScripture) {
+      const ref = bibleStore.parseSpokenReference(target.linkedScripture);
+      if (ref) {
+        const slide = buildScriptureSlide(ref.book, ref.chapter, ref.verse, 'KJV');
+        if (slide) store.serviceState.previewSlide = slide;
+      }
+    }
+
+    engine.persist();
+    res.json({ schedule: store.schedule, serviceState: store.serviceState });
+  });
+
+  // Pronunciation dictionary
+  router.post('/dictionary', (req, res) => {
+    const store = engine.getStore();
+    const { term, pronunciationHint, category } = req.body as {
+      term: string;
+      pronunciationHint: string;
+      category: 'biblical' | 'pastor' | 'church' | 'song_phrase' | 'local_language';
+    };
+    if (!term) {
+      res.status(400).json({ error: 'Term is required' });
+      return;
+    }
+    store.dictionary.unshift({
+      id: `dict-${Date.now()}`,
+      term,
+      pronunciationHint: pronunciationHint || term,
+      category: category || 'church',
+    });
+    engine.persist();
+    res.json({ dictionary: store.dictionary });
+  });
+
+  // Sermon & Transcript Exports (Markdown, TXT, SRT, RTF/DOCX-friendly, HTML Print-to-PDF)
+  router.get('/export/sermon/:format', (req, res) => {
+    const store = engine.getStore();
+    const { format } = req.params;
+    const { sermon, transcripts } = store;
+
+    if (format === 'srt') {
+      const srt = transcripts
+        .map((t, idx) => {
+          const startSec = idx * 5;
+          const endSec = startSec + 4;
+          const fmt = (s: number) => {
+            const h = String(Math.floor(s / 3600)).padStart(2, '0');
+            const m = String(Math.floor((s % 3600) / 60)).padStart(2, '0');
+            const sec = String(s % 60).padStart(2, '0');
+            return `${h}:${m}:${sec},000`;
+          };
+          return `${idx + 1}\n${fmt(startSec)} --> ${fmt(endSec)}\n[${t.channel}] ${t.text}\n`;
+        })
+        .join('\n');
+      res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="sermon-transcript-${sermon.date}.srt"`);
+      res.send(srt);
+      return;
+    }
+
+    const md = [
+      `# ${sermon.title}`,
+      `**Speaker:** ${sermon.speaker}  `,
+      `**Date:** ${sermon.date}  `,
+      `**Church:** ${store.serviceState.churchName}`,
+      '',
+      `## Central Theme`,
+      sermon.centralTheme,
+      '',
+      `## Live Summary`,
+      sermon.liveSummary,
+      '',
+      `## Sermon Outline`,
+      ...(sermon.outline.length
+        ? sermon.outline.map(
+            (o, i) => `### ${i + 1}. ${o.title}\n${o.subpoints.map((s) => `- ${s}`).join('\n')}`
+          )
+        : ['_No outline points captured yet._']),
+      '',
+      `## Key Takeaways`,
+      ...(sermon.keyTakeaways.length ? sermon.keyTakeaways.map((k) => `- ${k}`) : ['_None yet._']),
+      '',
+      `## Action Points`,
+      ...(sermon.actionPoints.length ? sermon.actionPoints.map((a) => `- ${a}`) : ['_None yet._']),
+      '',
+      `## Memorable Quotations`,
+      ...(sermon.quotes.length
+        ? sermon.quotes.map((q) => `- [${q.contentType.toUpperCase()}] "${q.text}" (${q.speaker})`)
+        : ['_None yet._']),
+      '',
+      `## Scripture Index`,
+      ...(sermon.scriptureIndex.length
+        ? sermon.scriptureIndex.map((s) => `- **${s.reference}** (${s.translation}) — ${s.context}`)
+        : ['_None yet._']),
+    ].join('\n');
+
+    if (format === 'txt') {
+      res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="sermon-summary-${sermon.date}.txt"`);
+      res.send(md.replace(/[#*_]/g, ''));
+      return;
+    }
+
+    if (format === 'doc' || format === 'rtf') {
+      const rtfBody = md.replace(/\n/g, '\\par\n');
+      const rtf = `{\\rtf1\\ansi\\deff0 {\\fonttbl {\\f0 Georgia;}}\\f0\\fs24 ${rtfBody}}`;
+      res.setHeader('Content-Type', 'application/rtf');
+      res.setHeader('Content-Disposition', `attachment; filename="sermon-summary-${sermon.date}.rtf"`);
+      res.send(rtf);
+      return;
+    }
+
+    res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="sermon-summary-${sermon.date}.md"`);
+    res.send(md);
+  });
+
+  // Download Windows Desktop App + Offline Whisper Builder Bundle (.zip)
+  router.get('/desktop/download-bundle', (_req, res) => {
+    const tmpZip = path.join(os.tmpdir(), `gloryflow-builder-${Date.now()}.zip`);
+    const rootDir = process.cwd();
+    const pyScript = [
+      'import os, sys, zipfile',
+      'root, out_zip = sys.argv[1], sys.argv[2]',
+      'include_dirs = ["src", "server", "shared", "desktop", "public", "data"]',
+      'include_files = ["index.html", "package.json", "tsconfig.json", "vite.config.ts", "server.ts", "metadata.json", ".env.example"]',
+      'with zipfile.ZipFile(out_zip, "w", zipfile.ZIP_DEFLATED) as zf:',
+      '  for f in include_files:',
+      '    p = os.path.join(root, f)',
+      '    if os.path.isfile(p): zf.write(p, f)',
+      '  for d in include_dirs:',
+      '    dp = os.path.join(root, d)',
+      '    if not os.path.isdir(dp): continue',
+      '    for cur, _, files in os.walk(dp):',
+      '      for fn in files:',
+      '        if fn.startswith(".env") or fn == "gloryflow-store.json": continue',
+      '        full = os.path.join(cur, fn)',
+      '        ct = zipfile.ZIP_STORED if fn.endswith((".gz", ".jpg", ".png", ".webp")) else zipfile.ZIP_DEFLATED',
+      '        zf.write(full, os.path.relpath(full, root), compress_type=ct)',
+    ].join('\n');
+
+    execFile('python3', ['-c', pyScript, rootDir, tmpZip], { timeout: 20_000 }, (err) => {
+      if (err) {
+        res.status(500).json({ error: `Failed to package bundle: ${err.message}` });
+        return;
+      }
+      res.download(tmpZip, 'GLORYFLOW-AI-Windows-Builder.zip', () => {
+        fs.unlink(tmpZip, () => {});
+      });
+    });
+  });
+
+  return router;
+}

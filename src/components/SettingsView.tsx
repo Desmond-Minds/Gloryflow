@@ -1,0 +1,412 @@
+import { useState } from 'react';
+import { BookA, Cpu, Download, Monitor, Palette, Plus, Sparkles } from 'lucide-react';
+import type {
+  AIEngineMode,
+  AutonomyMode,
+  DictionaryEntry,
+  IntelligenceCategory,
+  ProjectionSlide,
+  ProviderModelOption,
+  ServiceState,
+  VisualTheme,
+} from '../../shared/types.ts';
+
+interface SettingsViewProps {
+  serviceState: ServiceState;
+  providers: ProviderModelOption[];
+  selectedProviders: Record<IntelligenceCategory, string>;
+  themes: VisualTheme[];
+  dictionary: DictionaryEntry[];
+  onUpdateSettings: (patch: Record<string, unknown>) => Promise<void>;
+  onProjectSlide: (slide: ProjectionSlide, target?: 'live' | 'preview') => Promise<void>;
+  onAddDictionaryEntry: (entry: { term: string; pronunciationHint: string; category: DictionaryEntry['category'] }) => Promise<void>;
+  onOpenStageWindow: () => void;
+}
+
+const CATEGORIES: Array<{ key: IntelligenceCategory; label: string }> = [
+  { key: 'live_audio', label: 'Live Audio Intelligence' },
+  { key: 'transcription', label: 'Speech Recognition / STT' },
+  { key: 'scripture_reasoning', label: 'Scripture Reasoning' },
+  { key: 'worship_alignment', label: 'Worship Lyric Alignment' },
+  { key: 'sermon_intelligence', label: 'Sermon & Announcement AI' },
+  { key: 'visual_composition', label: 'Visual Composition' },
+];
+
+export function SettingsView({
+  serviceState,
+  providers,
+  selectedProviders,
+  themes,
+  dictionary,
+  onUpdateSettings,
+  onProjectSlide,
+  onAddDictionaryEntry,
+  onOpenStageWindow,
+}: SettingsViewProps) {
+  const [term, setTerm] = useState('');
+  const [hint, setHint] = useState('');
+  const [dictCat, setDictCat] = useState<DictionaryEntry['category']>('church');
+  const [moodPrompt, setMoodPrompt] = useState(
+    'Calm golden sunrise beams over deep midnight sanctuary stone'
+  );
+  const [generatingVisual, setGeneratingVisual] = useState(false);
+  const [visualStatus, setVisualStatus] = useState<string | null>(null);
+  const [downloadingBundle, setDownloadingBundle] = useState(false);
+  const [bundleStatus, setBundleStatus] = useState<string | null>(null);
+
+  async function handleDownloadBundle() {
+    setDownloadingBundle(true);
+    setBundleStatus('Packaging 20 offline Bibles, hymnals, and Windows .exe builder…');
+    try {
+      const resp = await fetch('/api/desktop/download-bundle');
+      const contentType = resp.headers.get('content-type') || '';
+      if (!resp.ok || !contentType.includes('zip')) {
+        throw new Error('Server did not return a valid ZIP archive.');
+      }
+      const blob = await resp.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'GLORYFLOW-AI-Windows-Builder.zip';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      setBundleStatus(`Downloaded GLORYFLOW-AI-Windows-Builder.zip (${(blob.size / 1024 / 1024).toFixed(1)} MB).`);
+    } catch (err) {
+      setBundleStatus(err instanceof Error ? err.message : 'Download failed');
+    } finally {
+      setDownloadingBundle(false);
+    }
+  }
+
+  async function handleGenerateVisual(e: React.FormEvent) {
+    e.preventDefault();
+    setGeneratingVisual(true);
+    setVisualStatus(null);
+    try {
+      const resp = await fetch('/api/ai/generate-visual', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ moodPrompt, stage: serviceState.currentStage }),
+      });
+      const data = (await resp.json()) as { svg?: string; serviceState?: ServiceState; error?: string };
+      if (!resp.ok) {
+        setVisualStatus(data.error || 'Visual composition failed');
+      } else if (data.serviceState) {
+        await onProjectSlide(data.serviceState.previewSlide, 'preview');
+        setVisualStatus('Custom AI visual backdrop applied to Preview Stage.');
+      }
+    } catch (err) {
+      setVisualStatus(err instanceof Error ? err.message : 'Failed to generate visual');
+    } finally {
+      setGeneratingVisual(false);
+    }
+  }
+
+  return (
+    <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+      {/* Left: Hybrid AI Provider Registry & Operating Modes */}
+      <div className="lg:col-span-7 space-y-5">
+        <section className="bg-[#12151D] border border-white/10 rounded-lg p-5 space-y-4">
+          <div className="flex items-center justify-between gap-2 border-b border-white/8 pb-3">
+            <h2 className="text-sm font-semibold text-white inline-flex items-center gap-2">
+              <Cpu className="w-4 h-4 text-[#D4A853]" />
+              Cloud-First AI Provider Registry & Operating Modes
+            </h2>
+            <span className="text-xs text-neutral-400">Modular Multi-Provider Routing</span>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-[11px] text-neutral-400 mb-1">
+                AI Engine Operating Mode
+              </label>
+              <select
+                value={serviceState.engineMode}
+                onChange={(e) =>
+                  onUpdateSettings({ engineMode: e.target.value as AIEngineMode })
+                }
+                className="w-full bg-[#0B0D11] border border-white/10 rounded px-3 py-2 text-xs text-white"
+              >
+                <option value="cloud_priority">Cloud Priority (Gemini Live + Cloud Reasoning)</option>
+                <option value="maximum_accuracy">Maximum Accuracy (Cross-Verification)</option>
+                <option value="balanced">Balanced (Latency & API Optimization)</option>
+                <option value="economy">Economy (Flash Lite + Local Alignment)</option>
+                <option value="offline">Offline Fallback (Local Phonetic & Verified DBs)</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-[11px] text-neutral-400 mb-1">
+                Autonomy & Projection Policy
+              </label>
+              <select
+                value={serviceState.autonomyMode}
+                onChange={(e) =>
+                  onUpdateSettings({ autonomyMode: e.target.value as AutonomyMode })
+                }
+                className="w-full bg-[#0B0D11] border border-white/10 rounded px-3 py-2 text-xs text-white"
+              >
+                <option value="autonomous">Autonomous Director (Auto-Project Verified Cues)</option>
+                <option value="assisted">Assisted Mode (Auto Lyrics, Queue Quotes & Scripture)</option>
+                <option value="manual">Manual Control (AI Prepares Preview Only)</option>
+              </select>
+            </div>
+          </div>
+
+          {/* Per-Category Provider Selector */}
+          <div className="divide-y divide-white/8 pt-2">
+            {CATEGORIES.map((cat) => {
+              const compatible = providers.filter((p) => p.categories.includes(cat.key));
+              return (
+                <div
+                  key={cat.key}
+                  className="py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                >
+                  <span className="text-xs font-medium text-neutral-200">{cat.label}</span>
+                  <select
+                    value={selectedProviders[cat.key]}
+                    onChange={(e) =>
+                      onUpdateSettings({
+                        selectedProviders: { [cat.key]: e.target.value },
+                      })
+                    }
+                    className="sm:w-72 bg-[#0B0D11] border border-white/10 rounded px-2.5 py-1.5 text-xs text-white"
+                  >
+                    {compatible.map((opt) => (
+                      <option key={opt.id} value={opt.id} disabled={!opt.configured && opt.requiresOnline}>
+                        {opt.provider} · {opt.modelId}
+                        {!opt.configured && opt.requiresOnline ? ' (Key not set)' : ''}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              );
+            })}
+          </div>
+
+          {/* Faithful Quotation Timing Controls */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-white/8">
+            <label className="flex items-center justify-between gap-2 text-xs text-neutral-200 cursor-pointer">
+              <span>Auto-project high-confidence verbatim quotes</span>
+              <input
+                type="checkbox"
+                checked={serviceState.autoProjectVerbatimQuotes}
+                onChange={(e) =>
+                  onUpdateSettings({ autoProjectVerbatimQuotes: e.target.checked })
+                }
+                className="accent-[#D4A853]"
+              />
+            </label>
+            <div className="flex items-center justify-between gap-2 text-xs text-neutral-200">
+              <span>Min quote display (sec)</span>
+              <input
+                type="number"
+                min={5}
+                max={60}
+                value={serviceState.minimumQuoteDurationSec}
+                onChange={(e) =>
+                  onUpdateSettings({ minimumQuoteDurationSec: Number(e.target.value) })
+                }
+                className="w-20 bg-[#0B0D11] border border-white/10 rounded px-2 py-1 text-xs font-mono-tabular text-white"
+              />
+            </div>
+          </div>
+        </section>
+
+        {/* Intelligent Visual Theme Studio */}
+        <section className="bg-[#12151D] border border-white/10 rounded-lg p-5 space-y-4">
+          <div className="flex items-center justify-between">
+            <h3 className="text-sm font-semibold text-white inline-flex items-center gap-2">
+              <Palette className="w-4 h-4 text-[#D4A853]" />
+              Stage Visual Themes & AI Backdrop Composer
+            </h3>
+            <button
+              type="button"
+              onClick={onOpenStageWindow}
+              className="px-3 py-1.5 rounded bg-white/10 hover:bg-white/15 text-xs font-medium text-white inline-flex items-center gap-1.5"
+            >
+              <Monitor className="w-3.5 h-3.5" />
+              Launch Fullscreen Stage Display
+            </button>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+            {themes.map((t) => {
+              const isActive = serviceState.liveSlide.themeId === t.id;
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() =>
+                    onProjectSlide(
+                      { ...serviceState.liveSlide, themeId: t.id, customSvgBackdrop: undefined },
+                      'live'
+                    )
+                  }
+                  className={`group text-left rounded-md overflow-hidden border transition-colors ${
+                    isActive ? 'border-[#D4A853]' : 'border-white/10 hover:border-white/30'
+                  }`}
+                >
+                  <div
+                    className="h-20 relative bg-[#080A0F]"
+                    style={{ background: t.gradientCss }}
+                  >
+                    {t.imageUrl && (
+                      <img
+                        src={t.imageUrl}
+                        alt={t.name}
+                        referrerPolicy="no-referrer"
+                        className="w-full h-full object-cover opacity-85"
+                      />
+                    )}
+                  </div>
+                  <div className="p-2 bg-[#0B0D11]">
+                    <p className="text-xs font-medium text-white truncate">{t.name}</p>
+                    <p className="text-[11px] text-neutral-400 truncate">{t.stageAffinity}</p>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+
+          <form onSubmit={handleGenerateVisual} className="flex gap-2 pt-2 border-t border-white/8">
+            <input
+              type="text"
+              value={moodPrompt}
+              onChange={(e) => setMoodPrompt(e.target.value)}
+              placeholder="Describe stage visual mood for Gemini Visual Composer…"
+              className="flex-1 min-w-0 bg-[#0B0D11] border border-white/10 rounded px-3 py-1.5 text-xs text-white"
+            />
+            <button
+              type="submit"
+              disabled={generatingVisual}
+              className="px-3.5 py-1.5 rounded bg-[#D4A853] text-[#0B0D11] text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              {generatingVisual ? 'Composing…' : 'Compose Backdrop'}
+            </button>
+          </form>
+          {visualStatus && <p className="text-xs text-[#D4A853]">{visualStatus}</p>}
+        </section>
+      </div>
+
+      {/* Right: Church Pronunciation Dictionary & Adaptive Memory */}
+      <div className="lg:col-span-5 space-y-5">
+        <section className="bg-[#12151D] border border-white/10 rounded-lg p-5 space-y-4">
+          <div>
+            <h3 className="text-sm font-semibold text-white inline-flex items-center gap-2">
+              <BookA className="w-4 h-4 text-[#D4A853]" />
+              Church Vocabulary & Pronunciation Dictionary
+            </h3>
+            <p className="text-xs text-neutral-400 mt-1">
+              Improves recognition of Nigerian/African names, biblical terms, local languages (Yoruba, Hausa, Igbo, Pidgin), and church-specific expressions.
+            </p>
+          </div>
+
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              if (!term.trim()) return;
+              await onAddDictionaryEntry({
+                term: term.trim(),
+                pronunciationHint: hint.trim() || term.trim(),
+                category: dictCat,
+              });
+              setTerm('');
+              setHint('');
+            }}
+            className="space-y-2"
+          >
+            <div className="grid grid-cols-2 gap-2">
+              <input
+                type="text"
+                required
+                value={term}
+                onChange={(e) => setTerm(e.target.value)}
+                placeholder="Term (e.g. Chukwuemeka)"
+                className="bg-[#0B0D11] border border-white/10 rounded px-2.5 py-1.5 text-xs text-white"
+              />
+              <select
+                value={dictCat}
+                onChange={(e) => setDictCat(e.target.value as DictionaryEntry['category'])}
+                className="bg-[#0B0D11] border border-white/10 rounded px-2.5 py-1.5 text-xs text-white"
+              >
+                <option value="pastor">Pastor / Speaker</option>
+                <option value="biblical">Biblical Name</option>
+                <option value="local_language">Local Language</option>
+                <option value="song_phrase">Song Phrase</option>
+                <option value="church">Church Term</option>
+              </select>
+            </div>
+            <div className="flex gap-2">
+              <input
+                type="text"
+                value={hint}
+                onChange={(e) => setHint(e.target.value)}
+                placeholder="Pronunciation / Context Hint"
+                className="flex-1 min-w-0 bg-[#0B0D11] border border-white/10 rounded px-2.5 py-1.5 text-xs text-white"
+              />
+              <button
+                type="submit"
+                className="px-3 py-1.5 rounded bg-white/10 hover:bg-white/15 text-xs font-medium text-white inline-flex items-center gap-1 whitespace-nowrap"
+              >
+                <Plus className="w-3.5 h-3.5" /> Add
+              </button>
+            </div>
+          </form>
+
+          <div className="divide-y divide-white/8 max-h-[360px] overflow-y-auto pr-1">
+            {dictionary.map((entry) => (
+              <div key={entry.id} className="py-2.5 flex items-center justify-between gap-2 text-xs">
+                <div>
+                  <span className="font-semibold text-white">{entry.term}</span>
+                  <p className="text-[11px] text-neutral-400">{entry.pronunciationHint}</p>
+                </div>
+                <span className="text-[11px] text-neutral-500">{entry.category.replace('_', ' ')}</span>
+              </div>
+            ))}
+          </div>
+        </section>
+
+        <section className="bg-[#12151D] border border-white/10 rounded-lg p-5 space-y-2">
+          <h4 className="text-xs font-semibold text-white">Church Identity</h4>
+          <div className="grid grid-cols-1 gap-2">
+            <input
+              type="text"
+              defaultValue={serviceState.churchName}
+              onBlur={(e) => onUpdateSettings({ churchName: e.target.value })}
+              placeholder="Church Name"
+              className="bg-[#0B0D11] border border-white/10 rounded px-3 py-1.5 text-xs text-white"
+            />
+            <input
+              type="text"
+              defaultValue={serviceState.serviceTitle}
+              onBlur={(e) => onUpdateSettings({ serviceTitle: e.target.value })}
+              placeholder="Service Title"
+              className="bg-[#0B0D11] border border-white/10 rounded px-3 py-1.5 text-xs text-white"
+            />
+          </div>
+        </section>
+
+        <section className="bg-[#12151D] border border-[#D4A853]/30 rounded-lg p-5 space-y-2.5">
+          <h4 className="text-xs font-semibold text-white">Standalone Windows Desktop (.exe) Builder (~28 MB Bundle → ~1.6 GB .exe)</h4>
+          <p className="text-[11px] text-neutral-400 leading-relaxed">
+            Includes the full app, 20 complete 66-book offline Bibles, offline hymnal library, and <span className="text-neutral-200">desktop/build-windows-exe.ps1</span>. Running the script on Windows downloads the ~1.5 GB offline <span className="text-neutral-200">faster-whisper</span> speech model + Electron runtime and compiles the standalone 1–2 GB <span className="text-neutral-200">.exe</span> installer.
+          </p>
+          <button
+            type="button"
+            disabled={downloadingBundle}
+            onClick={handleDownloadBundle}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md bg-[#D4A853] hover:bg-[#e1b96b] text-[#0B0D11] text-xs font-semibold disabled:opacity-60"
+          >
+            <Download className="w-3.5 h-3.5" />
+            {downloadingBundle ? 'Preparing Bundle…' : 'Download Windows Builder (.zip)'}
+          </button>
+          {bundleStatus && <p className="text-[11px] text-[#D4A853]">{bundleStatus}</p>}
+        </section>
+      </div>
+    </div>
+  );
+}
