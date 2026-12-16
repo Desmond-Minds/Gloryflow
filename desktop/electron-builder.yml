@@ -48,13 +48,7 @@ extraResources:
     to: desktop/sidecar-bin
 win:
   target:
-    - target: nsis
+    - target: dir
       arch:
         - x64
-  artifactName: GLORYFLOW-AI-Windows-Setup.exe
   signAndEditExecutable: false
-nsis:
-  oneClick: false
-  allowToChangeInstallationDirectory: true
-  createDesktopShortcut: true
-  createStartMenuShortcut: true

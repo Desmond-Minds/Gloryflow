@@ -52,12 +52,22 @@ Write-Host "=== Step 3: Building standalone offline Whisper sidecar (.exe) ===" 
 & $PyCmd -m PyInstaller --noconfirm --onefile --collect-all faster_whisper --collect-all ctranslate2 --exclude-module tkinter --exclude-module matplotlib --exclude-module scipy --exclude-module PIL --exclude-module pytest --distpath "desktop/sidecar-bin" --name "whisper-sidecar" "desktop/whisper-sidecar.py"
 Assert-LastExitCode "PyInstaller whisper-sidecar.exe"
 
-Write-Host "=== Step 4: Packaging final GLORYFLOW AI Windows Installer (.exe) ===" -ForegroundColor Cyan
+Write-Host "=== Step 4: Packaging final GLORYFLOW AI Windows app & installer ===" -ForegroundColor Cyan
 $env:CSC_IDENTITY_AUTO_DISCOVERY = "false"
 npm install --no-save --legacy-peer-deps electron electron-builder
 Assert-LastExitCode "install electron and electron-builder"
 
-node node_modules/electron-builder/cli.js --config desktop/electron-builder.yml --win
-Assert-LastExitCode "electron-builder Windows installer"
+node node_modules/electron-builder/cli.js --config desktop/electron-builder.yml --win --dir
+Assert-LastExitCode "electron-builder unpacked directory build"
 
-Write-Host "SUCCESS! Your standalone ~1.6 GB installer is ready inside the 'release' folder." -ForegroundColor Green
+$iscc = Get-Command "ISCC.exe" -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source
+if (-not $iscc -and (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe")) {
+    $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+}
+if ($iscc) {
+    & $iscc "desktop\gloryflow-installer.iss"
+    Assert-LastExitCode "Inno Setup installer"
+    Write-Host "SUCCESS! Your standalone ~1.6 GB installer is ready inside 'release\installer'." -ForegroundColor Green
+} else {
+    Write-Host "SUCCESS! Standalone app built in 'release\win-unpacked\GLORYFLOW AI.exe'. (Install Inno Setup 6 to also generate Setup.exe)" -ForegroundColor Green
+}

@@ -1,0 +1,39 @@
+; GLORYFLOW AI — Inno Setup 6 Installer Script
+; Uses DiskSpanning=yes to support 1.6+ GB offline Whisper AI payloads without hitting 2 GiB PE/NSIS limits.
+
+[Setup]
+AppId={{B7D2F9A4-8E1C-4C3A-9D5E-1A2B3C4D5E6F}
+AppName=GLORYFLOW AI
+AppVersion=1.0.0
+AppPublisher=GLORYFLOW AI
+DefaultDirName={autopf}\GLORYFLOW AI
+DefaultGroupName=GLORYFLOW AI
+AllowNoIcons=yes
+OutputDir=..\release\installer
+OutputBaseFilename=GLORYFLOW-AI-Windows-Setup
+Compression=lzma2/fast
+SolidCompression=no
+DiskSpanning=yes
+DiskSliceSize=1450000000
+ArchitecturesAllowed=x64
+ArchitecturesInstallIn64BitMode=x64
+PrivilegesRequired=lowest
+PrivilegesRequiredOverridesAllowed=dialog
+DisableProgramGroupPage=yes
+WizardStyle=modern
+
+[Languages]
+Name: "english"; MessagesFile: "compiler:Default.isl"
+
+[Tasks]
+Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
+
+[Files]
+Source: "..\release\win-unpacked\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+[Icons]
+Name: "{autoprograms}\GLORYFLOW AI"; Filename: "{app}\GLORYFLOW AI.exe"
+Name: "{autodesktop}\GLORYFLOW AI"; Filename: "{app}\GLORYFLOW AI.exe"; Tasks: desktopicon
+
+[Run]
+Filename: "{app}\GLORYFLOW AI.exe"; Description: "{cm:LaunchProgram,GLORYFLOW AI}"; Flags: nowait postinstall skipifsilent

@@ -74,15 +74,28 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "runtime npm install failed" }
           npm install --save-dev electron electron-builder
           if ($LASTEXITCODE -ne 0) { throw "electron-builder install failed" }
-          node node_modules/electron-builder/cli.js --config desktop/electron-builder.yml --win
-          if ($LASTEXITCODE -ne 0) { throw "electron-builder packaging failed" }
-          Get-ChildItem release
+          node node_modules/electron-builder/cli.js --config desktop/electron-builder.yml --win --dir
+          if ($LASTEXITCODE -ne 0) { throw "electron-builder unpacked directory build failed" }
+
+          $iscc = Get-Command "ISCC.exe" -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source
+          if (-not $iscc -and (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe")) {
+            $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          }
+          if (-not $iscc) {
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw "choco install innosetup failed" }
+            $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          }
+          Write-Host "Compiling Windows installer with Inno Setup: $iscc"
+          & $iscc "desktop\gloryflow-installer.iss"
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup installer compilation failed" }
+          Get-ChildItem release/installer
 
       - name: Upload Windows .exe Installer Artifact
         uses: actions/upload-artifact@v4
         with:
           name: GLORYFLOW-AI-Windows-Installer
-          path: release/GLORYFLOW-AI-Windows-Setup.exe
+          path: release/installer/
           compression-level: 0
           retention-days: 30
           if-no-files-found: error
