@@ -1014,6 +1014,25 @@ export class VerifiedBibleStore {
     };
   }
 
+  getLastVerseOfChapter(book: string, chapter: number, translation = 'KJV'): BibleVerseRecord | null {
+    const first = this.lookupVerse(book, chapter, 1, translation);
+    if (!first) return null;
+    let lo = 1;
+    let hi = 176;
+    let best: BibleVerseRecord = first;
+    while (lo <= hi) {
+      const mid = Math.floor((lo + hi) / 2);
+      const hit = this.lookupVerse(book, chapter, mid, translation);
+      if (hit && hit.chapter === chapter && hit.verse === mid) {
+        best = hit;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    return best;
+  }
+
   async lookupAdjacentVerseVerified(
     book: string,
     chapter: number,
@@ -1021,8 +1040,23 @@ export class VerifiedBibleStore {
     delta: number,
     translation = 'KJV'
   ): Promise<BibleVerseRecord | null> {
-    const nextVerseNum = Math.max(1, verse + delta);
-    return this.lookupVerseVerified(book, chapter, nextVerseNum, translation);
+    if (delta > 0) {
+      const sameChapter = await this.lookupVerseVerified(book, chapter, verse + delta, translation);
+      if (sameChapter) return sameChapter;
+      // Roll over cleanly to verse 1 of the next chapter when past the end of a chapter
+      return this.lookupVerseVerified(book, chapter + 1, 1, translation);
+    }
+    if (delta < 0) {
+      if (verse + delta >= 1) {
+        return this.lookupVerseVerified(book, chapter, verse + delta, translation);
+      }
+      if (chapter > 1) {
+        const prevLast = this.getLastVerseOfChapter(book, chapter - 1, translation);
+        if (prevLast) return prevLast;
+      }
+      return this.lookupVerseVerified(book, chapter, 1, translation);
+    }
+    return this.lookupVerseVerified(book, chapter, verse, translation);
   }
 
   private tokenizeForIndex(text: string): { tokens: string[]; bigrams: string[] } {

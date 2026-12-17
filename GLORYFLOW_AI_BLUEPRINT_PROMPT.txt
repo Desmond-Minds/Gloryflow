@@ -1,0 +1,1021 @@
+================================================================================
+GLORYFLOW AI — COMPLETE MASTER BLUEPRINT & ENGINEERING PROMPT
+================================================================================
+Project Name: GLORYFLOW AI
+Tagline: Autonomous AI Church Media Director, Worship Intelligence & Presentation System
+Target Repository: Desmond-Minds/Gloryflow (continue from existing codebase or build cleanly to match every requirement below)
+Format: Plain-text specification for an AI software developer or senior engineer
+Primary Targets:
+  1. Standalone offline-first Windows 64-bit Desktop Installer (.exe, ~1.7 GB)
+  2. Local Web / Dual-Screen Broadcast App (Express + React + Vite)
+
+--------------------------------------------------------------------------------
+HOW TO USE THIS PROMPT (INSTRUCTIONS FOR THE AI DEVELOPER)
+--------------------------------------------------------------------------------
+You are acting as a senior full-stack TypeScript, Electron, Python/Whisper, and
+Windows packaging engineer. Build, refine, and verify GLORYFLOW AI using the
+exact architecture, features, data contracts, guardrails, and packaging rules
+below.
+
+IMPORTANT — WHAT IS ALREADY BUILT VS. WHAT YOU MUST UPGRADE:
+- If working inside the existing Desmond-Minds/Gloryflow repository, KEEP all
+  existing working features, offline Bibles, offline hymns, ~1.7 GB dual-stage
+  Whisper build pipeline, sermon-first listening rules, hymnal guard, live key
+  point capture, customizable voice cue words & verse navigation, bold
+  full-screen editable stage typography, and EasyWorship-style HDMI hot-plug
+  display auto-detection intact. Do NOT shrink the installer back down to ~300 MB.
+- The section marked [MUST UPGRADE / NEW] is the critical requested feature that
+  is NOT yet complete in the baseline repo and MUST be implemented end-to-end:
+    (A) Section 3: In-App API Key Paste, Save, Test & Live Linking UI + real
+        backend routing for ALL listed AI/STT providers (plus mapping to public
+        model IDs so personal API keys do not 404).
+- Never fabricate or hallucinate Bible verse text. Every displayed scripture
+  must come from the verified Bible database or a user-imported Bible file.
+- Never hardcode API keys or secrets anywhere in the repository or frontend
+  bundle.
+
+================================================================================
+1. PRODUCT VISION & CORE PRINCIPLES
+================================================================================
+GLORYFLOW AI is a church media director and live projection system designed for
+real church services (including sanctuaries with unreliable or zero internet and
+diverse international accents such as Nigerian/African, UK, US, Caribbean, and
+Indian English).
+
+Core Principles:
+1. Offline-First & Zero-Dependency PC Deployment:
+   - A church media volunteer installs ONE Windows installer (.exe) and runs it
+     with ZERO separate Node.js or Python installation required.
+   - Without any API key or internet, the app still provides:
+       * Dual-stage offline accent-sensitive live speech transcription (~1.7 GB
+         bundled Faster-Whisper)
+       * Instant Bible reference & verbatim/near-verbatim quote matching across
+         20 bundled offline Bibles
+       * Manual browsing/search and explicit-cue projection of 9,572 offline
+         hymns & songs (including Sacred Songs & Solos / SS&S)
+       * Automatic live sermon key point & quote detection
+       * Built-in offline extractive sermon summarizer
+       * Built-in offline Sanctuary SVG backdrop generator
+   - With optional API keys pasted in Settings (or optional local open-source
+     runtimes like Ollama and Stable Diffusion WebUI / Forge), the app upgrades
+     seamlessly to cloud/local LLM reasoning, live cloud STT, sermon recaps,
+     and AI image generation.
+
+2. Sermon-First Listening & Strict Hymnal Guard:
+   - During live listening, prioritize sermons, Bible references, verbatim and
+     near-verbatim Bible quotations (with or without references), and live
+     sermon key points.
+   - NEVER quote, display, or suggest hymnal lyrics automatically during live
+     listening unless the speaker explicitly says a hymnal keyword ("hymn",
+     "hymnal", "hymnbook", "Sacred Songs and Solos", "S.S & S" / "SS&S", etc.).
+   - Keep all 9,572 hymns/songs fully searchable in the manual library.
+
+3. Assisted (Suggest-First) by Default + Automatic (Auto-Live) Mode:
+   - Default mode is ASSISTED: detected verses, quotes, key points, and hymns
+     appear under Preview and Suggested Cues so an operator confirms before
+     sending them live.
+   - AUTOMATIC mode: verified references, high-confidence Bible quotes, voice
+     verse navigation ("next", "go back"), explicit hymns, and unguarded sermon
+     key points project directly to the live screen.
+   - MANUAL mode: listening transcribes only; the operator pushes all slides.
+
+4. Dual-Screen Projection & Bold Full-Screen Stage Output:
+   - Operator Console: http://127.0.0.1:3000/
+   - Fullscreen Stage Output: http://127.0.0.1:3000/?output=stage
+   - Instant sync via BroadcastChannel('gloryflow_stage_sync') plus backend
+     state persistence.
+   - EasyWorship-style HDMI auto-detection in Electron: when an external HDMI
+     display or projector is connected (at launch or hot-plugged live, with
+     Windows set to Extend via Win+P), automatically open ONLY a clean frameless
+     fullscreen stage output window on the external screen while keeping the
+     operator console locked to the primary monitor.
+   - Bold, full-screen, editable stage output typography: 1080p-normalized
+     auto-fit scales text edge-to-edge proportionally across operator previews
+     and 1080p/4K projectors, with quick live text controls + inline Edit Text.
+
+================================================================================
+2. TECH STACK & REPOSITORY STRUCTURE
+================================================================================
+Tech Stack:
+- Frontend: React 19, TypeScript, Vite 8, Tailwind CSS v4, lucide-react, motion
+- Backend: Node.js 22 (ESM), Express 4, ws (WebSocket), dotenv, @google/genai,
+  esbuild (bundles server.ts -> dist-server/server.mjs for Electron)
+- Desktop Shell: Electron + electron-builder (--win --dir, asar: false) +
+  Inno Setup 6 (DiskSpanning=yes to support 1.6+ GB payloads past 2 GiB limits)
+- Offline Speech Engine: Python 3.11, faster-whisper>=1.1.0 (ctranslate2),
+  websockets, numpy, huggingface_hub, compiled with PyInstaller --onefile into
+  desktop/sidecar-bin/whisper-sidecar.exe
+
+Existing Repository Map:
+  /package.json                          - Dependencies & scripts (dev, start, build, lint)
+  /metadata.json                         - App metadata (name, description, microphone permission)
+  /.env.example                          - Documented environment variables (no secrets)
+  /index.html                            - HTML entry with Google Fonts
+  /vite.config.ts                        - Vite config (port 3000)
+  /tsconfig.json                         - TypeScript config
+  /server.ts                             - Express app, Vite dev middleware, static prod serving,
+                                           and WebSocket bridge at /ws/live-audio
+  /shared/types.ts                       - Shared TypeScript interfaces & union types
+  /server/aiClient.ts                    - Env/secret loader, SDK clients, provider registry,
+                                           model resolver, hot-reload, error mapping
+  /server/aiDirectorRoutes.ts            - All /api/* REST routes, interim/instant/deep pipeline,
+                                           hymnal guard, quote thresholds, voice cues & CRUD
+  /server/voiceCueEngine.ts              - 17 default church/Bible/worship/projection voice cue
+                                           rules, spoken number parser (1-176), verse jumps,
+                                           longest-phrase matcher & false-positive guards
+  /server/contextEngine.ts               - Slide builders, Assisted/Autonomous routing, queue
+                                           deduplication, scriptureHistory stack (20), stage &
+                                           scripture-hold protection
+  /server/openSourceAi.ts                - Ollama, Hugging Face, Stable Diffusion / ComfyUI,
+                                           offline SVG generator, offline extractive summarizer,
+                                           offline live sermon key point detector
+  /server/data/bibleStore.ts             - 20 offline gzipped Bibles, spoken ref parser,
+                                           quote matcher, 48+ canonical phrase rules,
+                                           chapter rollover & getLastVerseOfChapter,
+                                           embedded sliding window, canonical tie-breakers
+  /server/data/hymnAndSongStore.ts       - 9,572 offline hymns/songs across 18 editions,
+                                           spoken hymn instruction parser, lyric alignment
+  /server/data/persistence.ts            - Default store, DEFAULT_STAGE_TYPOGRAPHY, 6 themes,
+                                           voiceCueRules persistence, JSON store
+                                           (gloryflow-store.json), autonomyDefaultVersion: 2
+  /src/App.tsx                           - Shell, 5-tab navigation, BroadcastChannel stage sync,
+                                           dual-screen /?output=stage (idle cursor hide, Esc),
+                                           Electron display bridge & API handlers
+  /src/desktopBridge.ts                  - Shared window.gloryflowDesktop TypeScript interface
+  /src/index.css                         - Tailwind v4 theme variables & obsidian scrollbar
+  /src/components/DirectorWorkspace.tsx  - Main live console (Live/Preview, quick stage text
+                                           toolbar, inline Edit Text, cues, key points)
+  /src/components/AudioCapturePanel.tsx  - Mic/mixer capture, 3 STT engines, live transcript
+  /src/components/StageCanvas.tsx        - WYSIWYG 1080p-normalized ResizeObserver + binary-search
+                                           bold auto-fit & editable stage renderer (10 slide types)
+  /src/components/StageDisplaySettingsCard.tsx - HDMI display picker, auto-open toggle & full
+                                           editable stage output typography controls
+  /src/components/VoiceCueManager.tsx    - Customizable voice cue rules UI (filter, search,
+                                           toggle, add, inline edit, delete, reset samples)
+  /src/components/WorshipHymnalView.tsx  - Manual search/browse/add for 9,572 hymns & songs
+  /src/components/ScriptureView.tsx      - Bible browser, search, dual translation, import/pack
+  /src/components/SermonStudioView.tsx   - Live sermon notes, outline, quotes, recap, visuals,
+                                           and MD/TXT/SRT/RTF exports
+  /src/components/SettingsView.tsx       - Stage display & typography, voice cue manager,
+                                           operating modes, provider dropdowns, API key config,
+                                           local open-source AI status, dictionary, themes
+  /desktop/main.cjs                      - Electron main process, auto .env init, backend spawn
+                                           (ELECTRON_RUN_AS_NODE=1), Whisper sidecar spawn,
+                                           EasyWorship-style HDMI hot-plug auto-detect &
+                                           display-config.json, Display/Config menus & IPC
+  /desktop/preload.cjs                   - Safe contextBridge (window.gloryflowDesktop: env &
+                                           display discovery/open/close/config/events)
+  /desktop/download-whisper-models.py    - Downloads base (~145 MB) + large-v3-turbo (~1.62 GB)
+  /desktop/whisper-sidecar.py            - Dual-stage WebSocket STT sidecar (ws://127.0.0.1:8765)
+  /desktop/ci-prepare-package.cjs        - Strips dev deps into clean runtime package.json
+  /desktop/electron-builder.yml          - Unpacked Windows x64 build config (asar: false)
+  /desktop/gloryflow-installer.iss       - Inno Setup 6 installer script (DiskSpanning=yes)
+  /desktop/build-windows-exe.ps1         - Local Windows build helper script
+  /.github/workflows/build-windows-exe.yml - GitHub Actions CI (~1.7 GB .exe build)
+  /data/offline-bibles/*.json.gz         - 20 compressed offline Bible translations + index.json
+  /data/offline-hymns.json.gz            - Compressed archive of 9,572 hymns & songs
+
+================================================================================
+3. [MUST UPGRADE / NEW] IN-APP API KEY INPUT, STORAGE & REAL PROVIDER LINKING
+================================================================================
+Previously, the app displayed working "Get API Key" links and opened a `.env`
+file in Notepad on desktop, with no in-app text input slot.
+
+You MUST add a clean, secure, paste-and-link API key manager directly inside
+Settings -> "AI Providers & API Keys", and wire every provider end-to-end so
+pasting a key immediately links that AI service with the app (no restart needed).
+
+3.1 UI Requirements (SettingsView.tsx):
+- Render one row/card per provider containing:
+    1. Provider name, role summary (e.g., "Live STT, Reasoning, Recaps, Images"),
+       and live status badge:
+         * Connected (green) — key saved and verified (or present)
+         * Not Set (neutral) — no key saved
+         * Invalid Key (red) — test failed with 401/403
+         * Quota / Error (amber) — test failed with 429/network error
+    2. Masked text input (type="password", autocomplete="off", spellcheck=false)
+       with placeholder showing expected prefix/hint (e.g., "Paste AIza... key").
+       When a key is already stored, NEVER populate the raw key back into the
+       input; instead show a read-only masked preview badge like "Saved: ••••a9F2"
+       and let the user type/paste a new key to replace it.
+    3. Inline action buttons:
+         * Show / Hide toggle (eye icon) for the currently typed/pasted value
+         * Paste button (reads clipboard if permitted, graceful fallback)
+         * Save & Link button (saves key, hot-reloads clients, refreshes status)
+         * Test Connection button (runs lightweight server-side ping to confirm
+           the key is valid and active; displays concise result + latency)
+         * Remove / Clear button (deletes stored key and reverts to Not Set)
+         * Get API Key button/link (opens in system browser via Electron
+           shell.openExternal or target="_blank" rel="noopener noreferrer")
+- Also include an editable configuration section for optional 100% offline local
+  open-source endpoints (no key needed):
+    * Ollama Base URL (default http://127.0.0.1:11434) + Model selector dropdown
+      populated dynamically from live GET /api/ai/local-status (default qwen2.5:7b)
+    * Stable Diffusion WebUI / Forge URL (default http://127.0.0.1:7860)
+    * ComfyUI URL (default http://127.0.0.1:8188)
+    * Offline Whisper Language selector: "en" (recommended for accented English)
+      or "auto" (multilingual code-switching)
+- Keep the existing desktop "Open .env in Notepad", "Open Config Folder", and
+  "Reload Config" utility buttons collapsed or in a small footer bar for power
+  users.
+
+3.2 Exact Provider List & Direct "Get API Key" Links:
+  1. Google AI (Gemini)
+     - Env key: GEMINI_API_KEY
+     - Link: https://aistudio.google.com/apikey
+  2. Hugging Face (Open-Source FLUX.1 & Qwen2.5)
+     - Env key: HUGGINGFACE_API_KEY
+     - Link: https://huggingface.co/settings/tokens
+  3. OpenAI (Realtime Audio, Whisper, GPT, Images)
+     - Env key: OPENAI_API_KEY
+     - Link: https://platform.openai.com/api-keys
+  4. Deepgram (Nova-3 Streaming STT)
+     - Env key: DEEPGRAM_API_KEY
+     - Link: https://console.deepgram.com/
+  5. AssemblyAI (Universal Streaming STT)
+     - Env key: ASSEMBLYAI_API_KEY
+     - Link: https://www.assemblyai.com/app/api-keys
+  6. Azure AI Speech (Multilingual Church Profile)
+     - Env keys: AZURE_SPEECH_KEY + AZURE_SPEECH_REGION (include small region
+       text input next to key, e.g., eastus / westeurope / southafricanorth)
+     - Link: https://portal.azure.com/#create/Microsoft.CognitiveServicesSpeechServices
+  7. Ollama (Local Offline LLM) — Download: https://ollama.com/download
+  8. Stable Diffusion WebUI / Forge (Local Offline Images) — Download:
+     https://github.com/lllyasviel/stable-diffusion-webui-forge
+
+3.3 Backend Storage, Encryption & Security:
+- NEVER store API keys in browser localStorage, IndexedDB, sessionStorage, or
+  VITE_* client variables.
+- NEVER return raw API keys in any GET response or console log.
+- Strict allow-list of writable keys (ALLOWED_ENV_KEYS + AZURE_SPEECH_REGION +
+  COMFYUI_URL).
+- Storage priority:
+    1. Electron Desktop: expose secure IPC handlers in desktop/main.cjs and
+       desktop/preload.cjs using Electron's safeStorage API (Windows DPAPI /
+       macOS Keychain / Linux libsecret) persisted to:
+         path.join(app.getPath('userData'), 'secrets.enc')
+       When a key is saved, also pass it securely to the local Express backend
+       (or via a one-time per-launch auth token header) and update process.env
+       in memory. Also continue reading userData/.env on startup as fallback
+       for users who manually edit .env.
+    2. Standalone Node/Web Server: write allow-listed keys to the resolved local
+       .env file (atomic write: write .env.tmp then rename, mode 0o600 where
+       supported), preserving comments and unrelated keys, and update
+       process.env immediately. Ensure .env is listed in .gitignore.
+- Restrict key-management endpoints to loopback clients (127.0.0.1 / ::1) by
+  default so another machine on church Wi-Fi cannot overwrite or probe keys.
+- New REST endpoints:
+    * GET    /api/settings/api-keys
+      Returns: { providers: [{ id, envKey, configured, maskedTail, status, lastTestedAt }] }
+    * POST   /api/settings/api-keys
+      Body: { keys: Record<string, string> } (allow-listed only; trims whitespace
+      and strips accidental surrounding quotes)
+      Action: persists encrypted/.env -> calls reloadAiEnv() -> returns masked
+      status + refreshed providers array (so "(Key not set)" disappears instantly
+      in every dropdown without restarting!).
+    * DELETE /api/settings/api-keys/:envKey
+      Action: removes key from secrets store + process.env -> calls reloadAiEnv().
+    * POST   /api/settings/test-provider
+      Body: { providerId: string } (tests currently stored key or optional
+      unsaved candidate key without saving)
+      Action: runs a tiny real upstream verification request (e.g., list models
+      or /v1/models or lightweight auth check, 6s timeout) and returns
+      { ok: boolean, status: 'connected' | 'invalid' | 'quota' | 'error',
+        message: string, latencyMs: number }.
+
+3.4 End-to-End Provider Linking & Model ID Compatibility:
+- Fix stale WebSocket client references: in server.ts (/ws/live-audio), read
+  the latest reloaded client dynamically (e.g., getter getLiveAi() / getter
+  getAi()) instead of capturing a stale binding before reloadAiEnv().
+- IMPORTANT Gemini Model ID Check: The baseline repo references internal
+  aliases (gemini-4-hydrogen, gemini-3.5-flash-lite, gemini-3.5-transcribe-live,
+  gemini-3.5-transcribe, gemini-4-live). When a user pastes a personal Google
+  AI Studio API key, map/update those to valid public Google Gemini API models
+  supported by @google/genai (for example: gemini-2.5-flash for fast reasoning,
+  gemini-2.5-pro for maximum accuracy, gemini-2.5-flash-lite for economy,
+  gemini-2.5-flash-native-audio-preview or Live API for streaming transcription,
+  and imagen-3.0-generate-002 / gemini-2.5-flash-image for backdrop generation)
+  and allow overriding model IDs in config so the app never fails with 404.
+- Wire ALL listed providers for real when selected and configured (not stubs):
+    * OpenAI: GPT chat completions (sermon reasoning/recap), Whisper/gpt-4o-transcribe
+      (clip & streaming STT), gpt-image-1 (optional backdrop generation).
+    * Deepgram: WebSocket proxy bridge to wss://api.deepgram.com/v1/listen
+      (model=nova-3, interim_results=true, encoding=linear16, sample_rate=16000)
+      returning { type: 'interim' | 'final', text }.
+    * AssemblyAI: WebSocket proxy to Universal-Streaming returning interim/final.
+    * Azure AI Speech: streaming speech recognition using AZURE_SPEECH_KEY +
+      AZURE_SPEECH_REGION returning interim/final.
+    * Hugging Face: FLUX.1-schnell (images) + Qwen/Qwen2.5-72B-Instruct (recaps).
+    * Remember to include any newly installed runtime npm packages inside
+      desktop/ci-prepare-package.cjs so they are packaged into the .exe!
+    * When a user switches the Live Audio / STT dropdown to Gemini, OpenAI,
+      Deepgram, AssemblyAI, or Azure and pastes its key, the live mic capture
+      actually routes through that chosen provider via /ws/live-audio?provider=...
+    * When any cloud provider fails or hits quota (429), automatically fall back
+      cleanly to offline/local engines without interrupting the church service.
+
+================================================================================
+4. [IMPLEMENTED — KEEP INTACT] LIVE SERMON VOICE VERSE NAVIGATION & CUSTOM CUES
+================================================================================
+During sermons, scripture readings, and teaching sessions, once a Bible
+reference or quotation is displayed, the speaker frequently moves forward or
+backward through verses using short verbal cues instead of repeating the full
+book and chapter. In addition, churches can customize cue words and map them
+to automatic projection actions.
+
+Implemented architecture (server/voiceCueEngine.ts + server/aiDirectorRoutes.ts
++ src/components/VoiceCueManager.tsx):
+- Replaces hardcoded relative-verse regexes with a rule-driven engine so every
+  cue phrase, category, pause guard, and enabled/disabled toggle is honored.
+4.1 Scripture Context & History Stack:
+- Track in server state (ServiceState or engine):
+    * lastDisplayedScripture: { book, chapter, verse, translation, timestamp } | null
+    * scriptureHistory: array of up to 20 recently displayed scriptures (newest
+      last), updated whenever a distinct scripture slide goes live.
+- Always preserve the currently displayed Bible translation (and secondary
+  translation when dualTranslationEnabled is true) instead of hardcoding KJV.
+
+4.2 Supported Spoken Commands (case-insensitive, punctuation/accent tolerant):
+Strip optional leading/trailing polite/filler words when checking standalone
+commands: "okay", "ok", "now", "please", "media", "projection", "screen",
+"tech", "yes", "so", "and", "uh", "um", "thank you", "let's go", "lets go",
+"give me", "show me", "read", "go".
+
+  (a) Literal Next Verse (+1 verse):
+      - Standalone: "next", "next one", "next please", "go next", "next verse",
+        "the next verse", "read next", "move on", "read on", "continue reading",
+        "keep reading", "go to the next", "go to next verse", "next verse please",
+        "verse after that", "the verse after", "go down", "scroll down".
+      - Embedded explicit phrase: "read the next verse", "go to the next verse",
+        "show me the next verse", "let's read the next verse", "next verse".
+      - Target: Book C:(V+1).
+      - Chapter rollover: if Book C:(V+1) does not exist, check Book (C+1):1.
+        If that exists, advance to Book (C+1):1. Otherwise clamp cleanly at the
+        final verse of the book without error.
+
+  (b) Go Back / Previous Verse (-1 verse or restore):
+      - Standalone: "go back", "back", "back one", "go back one", "go back a verse",
+        "back one verse", "back to verse", "back to the verse", "back to the
+        previous verse", "previous verse", "previous one", "last verse",
+        "verse before that", "the verse before", "take it back", "step back",
+        "go up", "one verse back", "return to the previous verse".
+      - Resolution rules:
+          1. If liveSlide.type === 'scripture' and V > 1 -> Book C:(V-1).
+          2. If liveSlide.type === 'scripture' and V === 1 and C > 1 -> jump to
+             the last verse of Book (C-1) (if helper available) or clamp at 1.
+          3. If liveSlide.type !== 'scripture' (e.g., a key point was briefly
+             shown) and speaker says "back to verse" / "back to the verse" /
+             "back to the scripture" / "go back to the verse" -> restore
+             lastDisplayedScripture.
+          4. If speaker says "go back to the previous passage" / "back to the
+             first scripture" / "back to the last passage" -> pop previous
+             distinct book:chapter entry from scriptureHistory (e.g., jumped
+             from John 3:16 to Romans 8:28 -> returns to John 3:16).
+
+  (c) Jump to Specific Verse in Current Chapter:
+      - "verse 5", "verse five", "go to verse 12", "go back to verse 3",
+        "back to verse 3", "back to verse three", "return to verse 8",
+        "jump to verse 10", "skip to verse 7", "down to verse 14",
+        "up to verse 2", "v 6", "vs 6".
+      - Convert spoken English number words ("one" through "one hundred seventy
+        six", covering Psalm 119:176, plus ASR variants like "to"/"too" only when
+        directly after "verse" e.g. "verse to" -> 2, "for" -> 4).
+      - Target: Book C:N (validate N exists via bibleStore.lookupVerseVerified).
+
+  (d) Chapter Navigation & Full-Reference Return:
+      - "next chapter" -> Book (C+1):1
+      - "previous chapter" / "go back a chapter" / "last chapter" -> Book (C-1):1
+      - "go back to Romans 8:28" / "back to John 3:16" -> normal full-reference
+        parser jumps straight to Romans 8:28 (and pushes history).
+
+  (e) Multi-Verse Step (optional nice-to-have):
+      - "next two verses" / "go back two verses" -> shift by +2 / -2.
+
+4.3 Automatic vs. Assisted Mode Behavior:
+- In AUTOMATIC (autonomous) mode:
+    * Immediately project the target verse LIVE (`forceLive = true`), bypassing
+      minimumQuoteDurationSec because it is a direct verbal navigation command.
+    * Update entry.detectedIntent (e.g., "Scripture Nav: John 3:17 (next verse)").
+- In ASSISTED mode:
+    * Queue the target verse into previewSlide + top of queuedSuggestions for
+      one-click Go Live.
+    * Add an optional Settings toggle (default OFF): "Auto-step Next/Back verse
+      in Assisted mode" so churches that want suggest-first for new references
+      can still let a pastor say "next verse" seamlessly once a passage is live.
+
+4.4 STRICT False-Positive Guards (CRITICAL):
+- If liveSlide.type === 'hymn' or liveSlide.type === 'lyric', do NOT trigger
+  scripture navigation; keep relative stanza/section navigation instead.
+- If no scripture is live AND the speaker is NOT saying "back to (the) verse /
+  scripture" with a valid lastDisplayedScripture, do nothing.
+- NEVER trigger verse navigation when the phrase is ordinary preaching English:
+    * Reject "next" followed by: week, sunday, monday..saturday, month, year,
+      time, season, level, generation, door, to, thing, point, step, slide,
+      song, hymn, stanza, chorus, question, lesson, example, story, testimony,
+      announcement, service, person, neighbor, morning, night, day, minute,
+      hour, part, phrase, line (e.g., "Next Sunday we are fasting", "What
+      happens next?").
+    * Reject "back" / "go back" followed by: home, to egypt, to sleep, to work,
+      to school, to your seat, to bed, to sin, to the world, to the beginning
+      (unless "of the chapter"), in the day, in time, then, again (in "come back
+      again"), there, here, on track, together, at, off, out, away, down, to
+      my point, to what I was saying.
+- Standalone "next" and "go back" (without the word "verse") MUST match ONLY if:
+    1. After stripping allowed filler words and punctuation, the ENTIRE
+       utterance is the command (e.g., "Next.", "Okay next please", "Go back!"),
+       OR
+    2. It appears as an isolated trailing cue after a sentence/pause (e.g.,
+       "..., next." or "...; go back.") while a scripture slide is live.
+- Double-Trigger Debounce:
+    * Because speech engines emit interim -> final -> refined events for the
+      same spoken "next verse", maintain `lastScriptureNav` ({ direction,
+      targetRef, atMs, utteranceId }).
+    * Reject duplicate identical-direction relative steps within 900ms (or same
+      utteranceId/refinementId), and never step again on a Whisper `refine`
+      event for an utterance that already executed a relative navigation.
+    * Do NOT run relative verse nav on unstable `/api/analyze/interim` for
+      bare 1-word "next" / "back" (wait for `final` so the speaker finishing
+      "next week" doesn't prematurely flip a verse!). Explicit 2+ word cues like
+      "next verse" or "back to verse 5" may execute on `interim` only if marked
+      and debounced by the 900ms guard.
+
+4.5 Customizable Voice Cue Rules & Pre-Seeded Church/Bible Samples:
+- 17 pre-seeded rules across 4 categories (scripture, sermon, worship,
+  projection) persisted in `gloryflow-store.json` (`voiceCueRules`):
+    * Scripture: Next Verse, Previous Verse / Go Back, Next Chapter,
+      Previous Chapter, Return to Active Scripture, Previous Passage,
+      Toggle Dual Bible.
+    * Worship: Next Stanza, Previous Stanza, Go to Chorus / Refrain,
+      Go to Bridge, From the Top / First Stanza, Final / Last Stanza.
+    * Projection: Clear Screen Text, Blackout Stage, Restore / Unblank Stage,
+      Toggle Lower Third.
+- Users can filter by category, search, enable/disable individual rules, add
+  new custom cue phrases mapped to any of the 17 VoiceCueAction functions,
+  inline-edit phrases/labels/descriptions/standalone pause guards, delete
+  rules, or reset back to the 17 sample rules via Settings -> Voice Cue Manager.
+
+================================================================================
+5. DUAL-STAGE OFFLINE ACCENT-SENSITIVE SPEECH ENGINE (~1.7 GB — DO NOT SHRINK!)
+================================================================================
+CRITICAL: Keep the ~1.7 GB standalone Windows installer payload containing BOTH
+Faster-Whisper models. Do NOT drop large-v3-turbo to reduce file size.
+
+Architecture (desktop/whisper-sidecar.py on ws://127.0.0.1:8765):
+- Stage 1 — Fast Draft Model (Systran/faster-whisper-base, ~145 MB, multilingual):
+    * Loads synchronously at startup (~0.5–1s) so the WebSocket is ready fast.
+    * Streams { type: "interim", text } every ~220ms during speech for live
+      sub-second captions and millisecond Bible/key-point suggestions.
+    * On brief speech pause, commits { type: "final", text, refinementId } using
+      the fast model immediately so the operator never waits seconds.
+- Stage 2 — Accent-Sensitive Accurate Model (mobiuslabsgmbh/faster-whisper-
+  large-v3-turbo, ~1.62 GB, 99 languages; automatic fallback to
+  Systran/faster-whisper-medium if download mirror is unreachable):
+    * Loads lazily in a background daemon thread so app launch is never blocked.
+    * Asynchronously refines each completed phrase and emits
+      { type: "refine", refinementId, text } if the refined text differs.
+    * Tuned for Nigerian/African, UK, US, Caribbean, Indian, and international
+      accents.
+    * Frontend receives `refine` and calls PATCH /api/transcripts/:id to update
+      the transcript line in place (and may re-check Bible matching if the draft
+      had no match or a low-confidence match, WITHOUT duplicating navigation).
+- Hardware & Prompting:
+    * Auto-detect CUDA via ctranslate2 (device="cuda", compute_type="float16");
+      fall back to CPU with compute_type="int8" and split thread pools
+      (FAST_THREADS: 2–4, ACCURATE_THREADS: 2–6).
+    * Input format: 16kHz 16-bit signed mono PCM sent as base64 JSON frames
+      { audio: "<base64>" }.
+    * Accepts { type: "config", vocabulary: string[], language?: string } and
+      injects the church's Pronunciation Dictionary into BASE_CHURCH_PROMPT as
+      Faster-Whisper's `initial_prompt`.
+    * Default language: GLORYFLOW_WHISPER_LANG="en" (best for accented English);
+      supports "auto" for multilingual/code-switching services.
+    * BASE_CHURCH_PROMPT already includes sermon navigation terms: "next verse,
+      go back, back to verse, previous verse, next chapter, key point, write
+      this down".
+
+Audio Capture Panel (src/components/AudioCapturePanel.tsx):
+- Input device selector (enumerateDevices) + 7 AudioChannelRole tags:
+  Pastor, Worship leader, Choir, Announcer, Instruments, Congregational
+  microphone, Master sound mixer.
+- 3 Live Streaming Engines (+ audio file upload POST /api/ai/transcribe-audio):
+    1. Offline Whisper (.exe Sidecar) -> ws://127.0.0.1:8765
+    2. Online Cloud Live STT -> /ws/live-audio?provider=<selected>
+       (Gemini / OpenAI / Deepgram / AssemblyAI / Azure)
+    3. Browser Web Speech API -> window.SpeechRecognition / webkitSpeechRecognition
+- Live visible transcription stream showing interim (live italic) text, final
+  lines, seamless in-place updates when Whisper `refine` arrives, timestamps,
+  channel tag, and detected-intent label.
+- Live audio level meter (RMS bar) from 16kHz AudioContext.
+
+================================================================================
+6. SERMON-FIRST LISTENING, BIBLE MATCHING, HYMNAL GUARD & KEY POINTS
+================================================================================
+6.1 Two-Speed Analysis Pipeline:
+  1. POST /api/analyze/interim — fast suggestion preview while speaker is mid-sentence
+  2. POST /api/analyze/instant — synchronous zero-latency engine on every final
+     utterance (appends transcript entry, runs navigation, ref parsing, quote
+     matching, explicit hymn parsing, and offline key point extraction)
+  3. POST /api/analyze/deep — non-blocking background reasoning (online LLM when
+     configured & not offline -> Ollama -> Hugging Face -> offline extractive
+     summarizer)
+
+6.2 Autonomy Modes:
+  - assisted (DEFAULT; preserve one-time migration autonomyDefaultVersion: 2 so
+    upgraded installs start in assisted mode)
+  - autonomous (auto-projects verified cues live)
+  - manual (transcription only)
+
+6.3 High-Probability Bible Reference & Quotation Matching (server/data/bibleStore.ts):
+  - Spoken reference parser: all 66 books + common abbreviations, ordinals
+    ("first", "second", "third", "1st", "2nd", "3rd"), accent variants, chapter/
+    verse separators, and verse ranges.
+  - Rolling-window reference continuation (e.g., chunk 1: "Open to Romans 8",
+    chunk 2: "verse 28") — ONLY run on the rolling window when the current chunk
+    actually looks like a continuation (contains verse/chapter/digits/number
+    words), is NOT a key-point marker, and does NOT re-match the exact verse
+    already logged on the immediately preceding transcript entry.
+  - Verbatim & near-verbatim quote matching (with OR without reference):
+      * Strip preacher lead-in fillers ("the bible tells us/reminds us/declares/
+        says", "paul/david/solomon/jesus said", "the psalmist said", "church",
+        "brethren", "beloved", "listen to this").
+      * Maintain canonicalPhraseRules (48+ stopword-heavy & universally famous
+        phrases such as:
+          - "if god be for us" -> Romans 8:31
+          - "do not be anxious about anything" / "be anxious for nothing" -> Philippians 4:6
+          - "not by might nor by power" -> Zechariah 4:6
+          - "fear thou not for i am with thee" / "be not dismayed for i am thy god" -> Isaiah 41:10
+          - "the lord is my shepherd" -> Psalms 23:1
+          - "for god so loved the world" -> John 3:16
+          - "i can do all things through christ" -> Philippians 4:13
+          - "no weapon formed against you" -> Isaiah 54:17
+          - "by his stripes we are healed" -> Isaiah 53:5
+          - "greater is he that is in you" -> 1 John 4:4
+          - "my grace is sufficient for thee" -> 2 Corinthians 12:9
+          - "be still and know that i am god" -> Psalms 46:10
+          - "the lord shall fight for you" -> Exodus 14:14
+          - "we walk by faith not by sight" -> 2 Corinthians 5:7
+          - "i will never leave thee nor forsake" -> Hebrews 13:5
+          - "with god all things are possible" -> Matthew 19:26
+          - "nothing shall be impossible with god" -> Luke 1:37
+          - "where two or three are gathered" -> Matthew 18:20
+          - "great is thy faithfulness" -> Lamentations 3:23
+          - "holy holy holy lord god almighty" -> Revelation 4:8
+          - "in him we live and move and have our being" -> Acts 17:28
+          - "be strong and of a good courage" -> Joshua 1:9
+          - "love is patient love is kind" -> 1 Corinthians 13:4
+          - "the thief cometh not but for to steal" -> John 10:10
+          - "he that dwelleth in the secret place" -> Psalms 91:1
+          - "i will lift up mine eyes unto the hills" -> Psalms 121:1
+          - "the name of the lord is a strong tower" -> Proverbs 18:10
+          - "casting all your care upon him" -> 1 Peter 5:7
+          - "call unto me and i will answer thee" -> Jeremiah 33:3
+          - plus all 48+ rules in bibleStore.ts)
+        IMPORTANT: Every canonical match MUST fetch actual verse text via
+        this.lookupVerse(...) — never hardcode verse text.
+      * Sliding 5-word embedded window check (length >= 22 chars) so Bible
+        quotes wrapped inside a longer sermon sentence boost to score >= 0.91
+        with matchType = 'verbatim_quote'.
+      * Split-chunk quote check across the last 2 transcript entries (e.g.,
+        "Though I walk through the valley of the" + "shadow of death I will
+        fear no evil" -> Psalms 23:4) when score >= 0.85 and not repeating the
+        previous intent.
+      * canonicalPrioritySet (+0.025 tie-breaker) so canonical passages win ties
+        (e.g., Matthew 17:20 over Luke 17:6; Matthew 6:33 over Luke 12:31).
+      * Auto-projection threshold (`shouldAutoProjectBibleQuote`):
+          - If matchType === 'verbatim_quote':
+              (score >= 0.85 && matchedKeywords >= 3) OR
+              (score >= 0.95 && matchedKeywords >= 2) -> TRUE
+          - Else if score >= 0.82 && matchedKeywords >= 4:
+              (!second || score - second.score >= 0.08 || score >= 0.92) -> TRUE
+          - Otherwise queue as ranked suggestions (sorted highest probability
+            first) without auto-projecting live.
+      * Unique slide IDs: include normalized book-chapter-verse slug + timestamp
+        (`slide-scripture-${bookSlug}-${chapter}-${verse}-${Date.now()}`) so
+        multiple suggestions queued in the same millisecond never share an ID.
+      * Casual chatter guard: ignore "Good morning", "Thank you", "Amen",
+        "Please be seated", "Hallelujah", "Praise the Lord", etc.
+
+6.4 Strict Hymnal Guard (During Listening Only):
+  - `hasExplicitHymnalKeyword(text)`:
+      Normalize:
+        "double s and s" -> "ss&s"
+        "s.s & s" / "s.s.&s." / "s s and s" -> "ss&s"
+        "sss" -> "ss&s"
+      Match regex (word boundaries, case-insensitive):
+        hymn(s), hymnal(s), hymn book(s), sacred song(s) (and/& solos),
+        s.s & s, ss&s, sankey, ancient and modern, redemption hymnal,
+        baptist hymnal, methodist hymnal, advent hymnal, anglican hymnal,
+        gospel hymns.
+  - Enforce in ALL 4 places:
+      1. /api/analyze/interim: gate findHymnBySpokenInstruction & drop hymn
+         lyric alignment unless hasExplicitHymnalKeyword(clean).
+      2. /api/analyze/instant: gate direct & rolling spoken hymn parsing; only
+         run alignLiveLyrics for Worship leader/Choir during worship stages (or
+         when liveSlide.type === 'lyric'), AND explicitly drop any result where
+         song.category === 'hymn' unless explicitHymnal is true.
+      3. /api/analyze/deep (and legacy /api/analyze/transcript-chunk): gate
+         songOrHymnCue behind hasExplicitHymnalKeyword(text); instruct the LLM
+         system prompt never to output hymnal lyrics/cues unless a hymnal
+         keyword was explicitly spoken.
+      4. Shared phrases ("The Lord is my shepherd", "Great is thy faithfulness",
+         "Holy holy holy Lord God Almighty") MUST match as Bible scripture, NOT
+         as hymns, when no hymnal keyword is spoken.
+  - Relative stanza navigation ("next stanza", "previous stanza", "stanza 2",
+    "last stanza") remains active ONLY when liveSlide.type === 'hymn'.
+  - Manual library browsing in WorshipHymnalView.tsx remains 100% unrestricted.
+
+6.5 Live Sermon Key Points & Verbatim Quotes:
+  - Runs 100% offline via detectLiveSermonKeyPoint(utterance, existingTexts,
+    allowHeuristic) in server/openSourceAi.ts, AND enhanced by deep LLM output:
+      1. Explicit verbatim quotes ("write this down:", "pen this down:",
+         "quote this:", "hear this:") -> contentType: 'verbatim', 0.94,
+         SlideType: 'quotation'.
+      2. Numbered/structured points ("point number one:", "first point:",
+         "number 2:", "final lesson:") -> label "Key Point N", 0.92,
+         isNumberedPoint: true (also pushed to sermon.outline).
+      3. Marked takeaways ("key point:", "take note:", "remember this:",
+         "never forget:", "the truth is:", "hear me well:") -> "Key Point", 0.89.
+      4. Cooldown-gated (12 seconds) declarative sermon aphorisms (6–24 words,
+         30–165 chars, no '?', spiritual/teaching patterns like "Faith is...",
+         "God never...", "When you pray...", "Your delay is not...") -> 0.82.
+  - Jaccard near-duplicate filter (>= 0.65 token overlap) against existing
+    quotes & keyTakeaways + greeting guard.
+  - `enqueueSuggestion` deduplicates `key_point` and `quotation` slides by
+    `(type, body.toLowerCase())` rather than `title`, so distinct key points
+    never overwrite each other.
+  - Autonomous-mode guardrails in `applySlideToPreviewOrLive`:
+      * Do not auto-project key_point during protected stages: 'Altar call',
+        'Intercessory prayer', 'Opening prayer'.
+      * Respect minimumQuoteDurationSec between consecutive quotation/key_point
+        slides.
+      * Do not overwrite a freshly shown scripture slide within
+        Math.min(8000, minDurationMs) ms — queue the key point instead.
+  - When /api/analyze/deep produces an offline extractive recap, MERGE unique
+    points into store.sermon.keyTakeaways (do NOT overwrite live-captured ones).
+  - In StageCanvas.tsx, display an uppercase gold heading label
+    (`slide.title || 'Sermon Key Point'`) above `key_point` slide bodies.
+
+================================================================================
+7. OFFLINE OPEN-SOURCE & CLOUD AI STACK (SUMMARIZATION & IMAGE GENERATION)
+================================================================================
+Operating Modes (AIEngineMode):
+  - cloud_priority (default)
+  - maximum_accuracy
+  - balanced
+  - economy
+  - offline (100% local, zero outbound API calls)
+
+Sermon Summarization / Recap Fallback Chain:
+  1. Configured online provider (Gemini / OpenAI / Hugging Face
+     Qwen/Qwen2.5-72B-Instruct via router.huggingface.co/v1/chat/completions)
+  2. Local 100% offline Ollama (OLLAMA_URL, default http://127.0.0.1:11434,
+     default model qwen2.5:7b, format: "json", selectable from /api/tags)
+  3. Built-in zero-dependency Offline Extractive Summarizer
+     (buildOfflineExtractiveSummary)
+
+Visual Backdrop / Image Generation Fallback Chain:
+  1. Configured online provider (Gemini Imagen / image model, OpenAI image, or
+     Hugging Face black-forest-labs/FLUX.1-schnell via
+     router.huggingface.co/hf-inference/models/black-forest-labs/FLUX.1-schnell)
+  2. Local 100% offline Stable Diffusion WebUI / Forge (LOCAL_SD_URL, default
+     http://127.0.0.1:7860/sdapi/v1/txt2img) or ComfyUI (http://127.0.0.1:8188)
+  3. Built-in zero-dependency Offline Sanctuary SVG Art Generator
+     (generateOfflineSanctuarySvg)
+
+Local Open-Source AI Probe (GET /api/ai/local-status):
+  Returns live reachability + loaded models for:
+    { ollama, stableDiffusion, comfyUi, whisper }
+  Displayed in Settings with quick setup tips (e.g., `ollama pull qwen2.5:7b`,
+  launch SD WebUI Forge with `--api`).
+
+================================================================================
+8. BUNDLED OFFLINE DATABASES
+================================================================================
+8.1 Bibles (data/offline-bibles/*.json.gz, ~24.5 MB total):
+  20 bundled offline translations:
+    ACV (31,102), AKJV (31,102), ASV (31,086), BBE (31,086), BSB (31,086),
+    CPDV (35,812), DBY (31,099), French Darby (31,167), Geneva1599 (31,064),
+    German Schlachter 1951 (31,170), Jubilee2000 (31,102), KJV (31,102),
+    LITV (31,102), MKJV (31,102), NHEB (31,097), OEB (10,348),
+    Spanish Reina Valera 1909 (31,084), UKJV (31,102), Webster (31,102),
+    YLT (31,102).
+  Additional catalog entries:
+    WEB, WEBBE (public-domain auto-fetch), licensed-import placeholders with
+    fallback (NIV, ESV, NKJV, NLT, AMP, NASB, RSV, MSG, CSB, NET), and African
+    languages (Yoruba, Hausa, Igbo, Nigerian Pidgin, Swahili).
+  Supports custom Bible import (POST /api/bible/import) and pack download
+  (POST /api/bible/download-pack).
+
+8.2 Hymns & Songs (data/offline-hymns.json.gz, ~2.9 MB):
+  9,572 offline hymns & songs across 18 editions, including:
+    Advent Hymnals (4,085), World Classic Hymnal (1,754),
+    Les Chants Joyeux FR (688), Hausa Hymnal (657), Himnos Clásicos ES (537),
+    Favorite Hymns of Praise (509), Baptist Hymnal (467),
+    Hymns to the Living God (265), Gospel Hymns & SS&S Classics (260),
+    Sacred Songs & Solos (SS&S) (224), Methodist Hymn Book, Redemption Hymnal,
+    Anglican Hymnal, Yoruba Baptist Hymnal, Contemporary & African Worship.
+  Supports adding custom songs (POST /api/songs) and prioritizing SS&S in
+  search results when a hymn number is given.
+
+================================================================================
+9. UI, VISUAL DESIGN & 5 WORKSPACES
+================================================================================
+Visual Identity:
+- Dark broadcast-grade obsidian sanctuary console:
+    * Background: #0B0D11, Primary text: #F4F5F7, warm gold accents, subtle
+      hairline borders, clean dark scrollbars, high-contrast projection output.
+- Typography:
+    * Display: Manrope
+    * UI Sans: Plus Jakarta Sans
+    * Stage Serif: Cormorant Garamond
+    * Monospace (tabular): JetBrains Mono
+- 6 Built-in Visual Themes:
+    1. theme-worship         — Sanctuary Light
+    2. theme-praise          — Celebration Gold
+    3. theme-scripture       — Sacred Parchment
+    4. theme-sermon          — Editorial Slate
+    5. theme-altar           — Candlelit Altar
+    6. theme-broadcast-clean — Broadcast Obsidian
+
+5 Navigation Tabs (src/App.tsx):
+  1. Director (DirectorWorkspace.tsx + AudioCapturePanel.tsx + StageCanvas.tsx):
+      - Dual Live / Preview monitors with Go Live, Blackout, Clear Text, Lower
+        Third, and Open Stage Output controls (showing live stage status when
+        active on a secondary screen).
+      - Quick live stage text toolbar above/below the Live monitor (`Auto-Fit` /
+        `px`, `A-`, `A+`, `B`/`B+`, `AA`, `Sans`/`Serif`) plus an inline
+        `Edit Text` drawer to edit the live slide title/body on the fly.
+      - Service Stage selector (20 stages), Worship Intensity, Assisted /
+        Automatic / Manual toggle, and natural-language AI command bar.
+      - Audio Capture Panel with live scrolling transcript (interim + final +
+        refined-in-place).
+      - "Suggested / AI Ready Cues" queue with one-click Go Live & Dismiss (and
+        clear empty-state copy explaining sermon/Bible/key-point focus and the
+        explicit hymnal keyword requirement).
+      - "Sermon Key Points, Quotes & Announcements" card showing captured count,
+        up to 5 recent items, timestamps, "Shown" tag, and "Display Key Point" /
+        "Project Quote" actions.
+      - One-click voice simulation cues for testing (e.g., Quote No Ref Rom 8:31,
+        Cue: "Next", Cue: "Next verse", Cue: "Go back", Cue: "Back to v.5",
+        Key Point 1, Sermon Quote, S.S & S 120, Hymnal+Title).
+      - Service Schedule panel with quick activate.
+  2. Worship (WorshipHymnalView.tsx):
+      - Manual search/filter across all 9,572 hymns & songs and 18 editions,
+        stanza/section view, project live, manual step, add custom song.
+  3. Scripture (ScriptureView.tsx):
+      - Book/chapter/verse browser, keyword/quote search, translation picker,
+        dual-translation toggle, download pack, import licensed/custom Bible.
+  4. Sermon (SermonStudioView.tsx):
+      - Sermon metadata, live summary, outline, key takeaways, quotes manager,
+        scripture index, action points, prayer points, Generate Sermon Recap
+        with editable social captions, visual backdrop generator, and exports
+        (Markdown, TXT, SRT subtitles, RTF/DOC).
+  5. Settings (SettingsView.tsx):
+      - Stage Display & Output Text card (StageDisplaySettingsCard.tsx): HDMI
+        auto-detect toggle, detected screen status, Scan Screens / Open /
+        Re-Send / Close buttons, Target Output Display dropdown, plus full
+        editable Stage Output Text controls (Auto-Fit vs Custom Fixed Size,
+        Font Style, Boldness, Scale/Px slider, Line Spacing, Reference Size,
+        Text Case, Alignment, Shadow/Contrast, Show Top Header toggle, Reset).
+      - Voice Cue Manager (VoiceCueManager.tsx): 17 customizable church/Bible/
+        worship/projection sample cue rules with category filter, search,
+        enable/disable toggles, Assisted auto-step toggle, add/edit/delete/reset.
+      - Operating mode, Autonomy mode, per-category AI provider dropdowns (6
+        categories), NEW In-App API Key Input/Test/Link Cards (Section 3), Local
+        Open-Source AI status card, Whisper language selector, quote hold
+        duration, auto-project verbatim quotes toggle, Church Name / Service
+        Title, Pronunciation Dictionary editor, and Visual Theme selector.
+
+Dedicated Stage Output (/?output=stage):
+- Renders ONLY an edge-to-edge fullscreen StageCanvas (`w-full h-full`, no
+  forced aspect-video letterboxing on 16:10 or 4:3 projectors) synced via
+  BroadcastChannel('gloryflow_stage_sync'), honoring blackout, clearTextOnly,
+  lowerThirdMode, customSvgBackdrop, imageUrl, dual-translation secondaryBody,
+  and all StageTypographySettings.
+- StageCanvas uses a ResizeObserver + 1080p-normalized scaling factor
+  (`Math.min(w/1920, h/1080)`) and a 10-iteration useLayoutEffect binary search
+  in Auto-Fit mode (up to ~148px bold at 1080p, ~104px in dual-translation mode)
+  or exact custom 1080p pixel size, so text stays bold, legible, and WYSIWYG
+  across operator previews and 1080p/4K sanctuary screens.
+- Automatically hides the mouse cursor after 2 seconds of inactivity and closes
+  / exits fullscreen on Escape.
+
+================================================================================
+10. CORE DATA TYPES & API CONTRACT
+================================================================================
+Key Enums (shared/types.ts):
+- ServiceStage (20): Pre-service preparation, Welcome, Opening prayer,
+  High-energy praise, Slow worship, Congregational hymns, Choir ministration,
+  Scripture reading, Testimonies, Sermon introduction, Main sermon, Teaching
+  session, Altar call, Intercessory prayer, Offering, Thanksgiving, Communion,
+  Announcements, Benediction, Closing.
+- AudioChannelRole (7): Pastor, Worship leader, Choir, Announcer, Instruments,
+  Congregational microphone, Master sound mixer.
+- IntelligenceCategory (6): live_audio, transcription, scripture_reasoning,
+  worship_alignment, sermon_intelligence, visual_composition.
+- SlideType (10): blank, welcome, lyric, hymn, scripture, quotation, key_point,
+  announcement, sermon_recap, lower_third.
+- VoiceCueCategory (4): scripture, sermon, worship, projection.
+- VoiceCueAction (17): scripture_next_verse, scripture_prev_verse,
+  scripture_next_chapter, scripture_prev_chapter, scripture_return_active,
+  scripture_prev_passage, scripture_toggle_dual, hymn_next_stanza,
+  hymn_prev_stanza, hymn_goto_chorus, hymn_goto_bridge, hymn_goto_first,
+  hymn_goto_last, stage_clear_text, stage_blackout, stage_restore,
+  stage_toggle_lower_third.
+- Key Interfaces: StageTypographySettings, VoiceCueRule, ScriptureRefSnapshot,
+  DesktopDisplayInfo, DesktopDisplaySnapshot (plus `stageTypography`,
+  `autoStepNavInAssisted`, `lastDisplayedScripture` on ServiceState).
+
+Existing REST Endpoints (/api/*):
+  GET    /api/state
+  PATCH  /api/settings
+  POST   /api/settings/reload-env
+  GET    /api/cue-rules
+  POST   /api/cue-rules
+  POST   /api/cue-rules/reset
+  PATCH  /api/cue-rules/:id
+  DELETE /api/cue-rules/:id
+  GET    /api/ai/local-status
+  PATCH  /api/transcripts/:id
+  POST   /api/projection/live
+  POST   /api/projection/dismiss-suggestion
+  POST   /api/ai/transcribe-audio
+  POST   /api/analyze/interim
+  POST   /api/analyze/instant
+  POST   /api/analyze/deep
+  POST   /api/analyze/transcript-chunk
+  POST   /api/ai/command
+  POST   /api/ai/translate-slide
+  POST   /api/ai/sermon-recap
+  POST   /api/ai/generate-visual
+  POST   /api/bible/search
+  POST   /api/bible/download-pack
+  POST   /api/bible/import
+  GET    /api/songs/search
+  GET    /api/songs/:id
+  POST   /api/songs
+  POST   /api/songs/align
+  POST   /api/announcements
+  PATCH  /api/announcements/:id
+  PATCH  /api/sermon/quotes/:id
+  POST   /api/schedule
+  POST   /api/schedule/:id/activate
+  POST   /api/dictionary
+  GET    /api/export/sermon/:format   (md | txt | srt | doc | rtf)
+  GET    /api/desktop/download-bundle
+
+New REST Endpoints to Add (Section 3):
+  GET    /api/settings/api-keys
+  POST   /api/settings/api-keys
+  DELETE /api/settings/api-keys/:envKey
+  POST   /api/settings/test-provider
+
+WebSocket Endpoints:
+  ws://127.0.0.1:3000/ws/live-audio?provider=<id>  (cloud live STT proxy)
+  ws://127.0.0.1:8765                              (local Whisper sidecar)
+
+Persistence:
+- JSON store `gloryflow-store.json` saved inside `process.env.GLORYFLOW_DATA_DIR`
+  (Electron `app.getPath('userData')`) or `./data/gloryflow-store.json` in dev
+  (includes `stageTypography` and `voiceCueRules`).
+- Electron display preferences saved in `app.getPath('userData')/display-config.json`.
+- Encrypted secrets in Electron `app.getPath('userData')/secrets.enc` (via
+  Electron `safeStorage`), with `.env` fallback.
+
+================================================================================
+11. STANDALONE WINDOWS .EXE BUILD & GITHUB ACTIONS (~1.7 GB)
+================================================================================
+Workflow: .github/workflows/build-windows-exe.yml (runs-on: windows-latest,
+timeout-minutes: 45, triggers on push to main/master + workflow_dispatch).
+
+Exact Pipeline Steps:
+  1. Checkout repo, setup Node.js 22 and Python 3.11.
+  2. `npm install --legacy-peer-deps && npm run build`.
+  3. Bundle server with esbuild:
+     `npx --yes esbuild server.ts --bundle --platform=node --format=esm --outfile=dist-server/server.mjs --packages=external`
+  4. Install Python deps: `faster-whisper>=1.1.0 websockets numpy huggingface_hub pyinstaller`.
+     Run `python desktop/download-whisper-models.py` to download BOTH:
+       - desktop/models/faster-whisper-base (~145 MB)
+       - desktop/models/faster-whisper-large-v3-turbo (~1.62 GB; fallback medium)
+     Delete `%USERPROFILE%\.cache\huggingface` afterward to keep disk free.
+  5. Compile standalone sidecar:
+     `python -m PyInstaller --noconfirm --onefile --collect-all faster_whisper --collect-all ctranslate2 --exclude-module tkinter --exclude-module matplotlib --exclude-module scipy --exclude-module PIL --exclude-module pytest --distpath desktop/sidecar-bin --name whisper-sidecar desktop/whisper-sidecar.py`
+  6. Run `node desktop/ci-prepare-package.cjs` to keep only runtime npm deps
+     (@google/genai, dotenv, express, ws, plus any new provider SDKs added).
+     Reinstall clean node_modules + devDeps electron & electron-builder.
+     Run `electron-builder --config desktop/electron-builder.yml --win --dir`
+     (`asar: false`, `extraResources` copies desktop/models & desktop/sidecar-bin).
+  7. Compile installer with Inno Setup 6 (`ISCC.exe desktop\gloryflow-installer.iss`):
+     - `Compression=lzma2/fast`, `SolidCompression=no`
+     - `DiskSpanning=yes`, `DiskSliceSize=1450000000` (avoids 2 GiB PE/NSIS limit;
+       tell the user to keep Setup.exe and Setup-1.bin/Setup-2.bin together in
+       the same folder when installing!)
+     - `PrivilegesRequired=lowest`, `ArchitecturesAllowed=x64`
+  8. Upload `release/installer/` via actions/upload-artifact@v4 with
+     `compression-level: 0` and retention 30 days.
+
+Electron Main Process (desktop/main.cjs):
+- Spawns `dist-server/server.mjs` using `process.execPath` with
+  `ELECTRON_RUN_AS_NODE=1` (no external Node.js needed on church PC).
+- Spawns `whisper-sidecar.exe` (or `python desktop/whisper-sidecar.py` in dev).
+- Keeps `nodeIntegration: false`, `contextIsolation: true`.
+- Opens external https:// links in the user's default browser via
+  `setWindowOpenHandler` -> `shell.openExternal`.
+- EasyWorship-style HDMI / external display hot-plug auto-detection: listens to
+  `display-added`, `display-removed`, and `display-metrics-changed` (debounced),
+  persists `autoOpenOnExternalDisplay` & `preferredDisplayId` in
+  `display-config.json`, keeps `mainWindow` locked off the output display
+  (`keepMainWindowOffDisplay`), and opens ONLY a frameless fullscreen
+  `/?output=stage` window (`skipTaskbar: true`, `focusable: false`,
+  `alwaysOnTop(true, 'screen-saver')`, `showInactive()`) on the external screen.
+  Tracks `userDismissedDisplayId` (reset on unplug/re-plug) and exposes a
+  `Display` menu plus IPC handlers (`getDisplays`, `openStageWindow`,
+  `closeStageWindow`, `setDisplayConfig`, `onDisplaysChanged`).
+- Cleanly kills both child processes on `will-quit`.
+
+================================================================================
+12. VERIFICATION & ACCEPTANCE CHECKLIST (MUST PASS BEFORE FINISHING)
+================================================================================
+Run automated checks after implementation:
+1. Build & Typecheck:
+   - `npm run lint` (`tsc --noEmit`) passes with 0 errors.
+   - `npm run build` succeeds.
+   - `esbuild server.ts` bundle succeeds.
+2. API Key Paste & Live Linking:
+   - GET /api/settings/api-keys never returns raw secret text (only masked tail).
+   - POST /api/settings/api-keys with a key saves it, removes "(Key not set)"
+     immediately in provider dropdowns without restarting, and updates live
+     backend SDK clients + /ws/live-audio.
+   - POST /api/settings/test-provider accurately reports connected/invalid/quota.
+   - DELETE /api/settings/api-keys/:envKey clears the key and reverts to Not Set.
+   - Desktop safeStorage encrypts secrets on disk; keys never enter localStorage.
+3. Bible Quote Accuracy (45+ quote benchmark, strictLiveMode: true):
+   - Verify high top-1 accuracy including stopword-heavy quotes (Romans 8:31,
+     Philippians 4:6, Zechariah 4:6, Isaiah 41:10), wrapped quotes ("And the
+     Bible reminds us today that the Lord is my shepherd I shall not want" ->
+     Psalms 23:1), tie-breakers (Matthew 17:20 over Luke 17:6), and split-chunk
+     quotes (Psalms 23:4).
+   - Verify Autonomous mode auto-projects high-confidence quotes (Psalms 23:1,
+     Romans 8:31, 2 Corinthians 12:9, Zechariah 4:6) while Assisted mode queues
+     them without overwriting liveSlide.
+4. Voice Verse Navigation:
+   - Display John 3:16 in Automatic mode (in BSB or KJV):
+       * "next" -> John 3:17 (keeps same translation!)
+       * "next verse" -> John 3:18
+       * "okay, next please" -> John 3:19
+       * "go back" -> John 3:18
+       * "back to verse" -> John 3:17
+       * "back to verse five" -> John 3:5
+       * "back to verse 16" -> John 3:16
+       * "next chapter" -> John 4:1
+       * At John 3:36, "next verse" -> John 4:1
+   - Debounce: sending interim "next verse" followed 200ms later by final
+     "next verse" advances ONLY 1 verse (not 2).
+   - False positives: "Next Sunday we are fasting", "What happens next?",
+     "Go back home", "Next week", "Next point" -> ZERO verse changes!
+   - Non-scripture restore: show a key point briefly, say "back to the verse" ->
+     restores John 3:16.
+   - Assisted mode: queues next verse in Preview/Suggestions without changing
+     liveSlide (unless the optional Assisted auto-step toggle is enabled).
+   - Hymn live: "next stanza" advances stanza; does NOT jump Bible verses.
+   - Customizable voice cues: POST/PATCH/DELETE/reset `/api/cue-rules` work;
+     custom cue phrase triggers its assigned action; disabling a rule (e.g.,
+     `cue-next-verse`) stops it from firing.
+5. Strict Hymnal Guard:
+   - Send "Amazing grace how sweet the sound", "It is well with my soul",
+     "Blessed assurance Jesus is mine", "How great thou art", "Rock of ages",
+     "What a friend we have in Jesus" on BOTH Pastor and Worship leader channels
+     (including during High-energy praise) via interim & instant -> ZERO hymn
+     slides in queue, preview, or live.
+   - Shared phrases ("The Lord is my shepherd", "Great is thy faithfulness",
+     "Holy holy holy Lord God Almighty") -> resolve as SCRIPTURE, not hymn.
+   - Explicit cues ("Sacred Songs and Solos number 120", "S.S & S 120", "Open
+     your hymnal to 120", "Let us sing hymn 120") -> hymn IS matched (queued in
+     Assisted mode, projected live in Automatic mode).
+6. Live Sermon Key Points:
+   - "Open to John 3:16" then "Point number one: Delay is not denial when you
+     walk in obedience." -> captures Key Point 1 (no John 3:16 re-match), adds
+     to sermon.outline and sermon.keyTakeaways.
+   - Second distinct key point does NOT overwrite the first in queuedSuggestions.
+   - Heuristic aphorism captured; second heuristic within 12s suppressed.
+   - "Write this down: ..." captured as quotation (verbatim).
+   - Fresh scripture protected from immediate key_point overwrite in Autonomous.
+   - Offline /api/analyze/deep preserves live-captured keyTakeaways.
+   - Casual chatter ("Good morning", "Amen", "Thank you") adds zero slides.
+7. Windows Installer Sanity:
+   - Verify desktop/download-whisper-models.py downloads both base and
+     large-v3-turbo, resulting installer folder stays ~1.7 GB (Setup.exe +
+     DiskSpanning .bin slices), and launches offline on Windows without Node.js
+     or Python installed.
+8. Bold Full-Screen Stage Output & HDMI Auto-Detect:
+   - PATCH `/api/settings` persists and clamps `stageTypography` values
+     (e.g., `customFontSizePx` clamped to valid bounds).
+   - `/?output=stage` fills the entire screen edge-to-edge with bold auto-fit
+     or custom-sized typography, hides cursor when idle, and supports live quick
+     toolbar + inline Edit Text.
+   - On Windows with a second display (set to Extend via Win+P), plugging in
+     HDMI automatically launches ONLY the fullscreen stage window on the
+     external screen while keeping the operator console on the primary screen.
+================================================================================
+END OF GLORYFLOW AI MASTER BLUEPRINT PROMPT
+================================================================================

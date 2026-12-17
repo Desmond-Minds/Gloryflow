@@ -2,8 +2,10 @@ import { useEffect, useState } from 'react';
 import {
   ArrowRight,
   BookOpen,
+  Check,
   ChevronLeft,
   ChevronRight,
+  Edit3,
   EyeOff,
   Home,
   Layers,
@@ -31,7 +33,7 @@ import type {
   VisualTheme,
 } from '../../shared/types.ts';
 import { AudioCapturePanel } from './AudioCapturePanel.tsx';
-import { StageCanvas } from './StageCanvas.tsx';
+import { DEFAULT_STAGE_TYPOGRAPHY, StageCanvas } from './StageCanvas.tsx';
 
 type BottomResourceTab = 'songs' | 'scriptures' | 'themes' | 'live_ai';
 
@@ -138,6 +140,11 @@ export function DirectorWorkspace({
   const [commandStatus, setCommandStatus] = useState<string | null>(null);
   const [micToggleSignal, setMicToggleSignal] = useState(0);
   const [isListening, setIsListening] = useState(false);
+
+  // Inline live slide text editor
+  const [editingLiveSlide, setEditingLiveSlide] = useState(false);
+  const [liveEditTitle, setLiveEditTitle] = useState('');
+  const [liveEditBody, setLiveEditBody] = useState('');
 
   const liveTheme = themes.find((t) => t.id === serviceState.liveSlide.themeId) || themes[0];
   const previewTheme = themes.find((t) => t.id === serviceState.previewSlide.themeId) || themes[0];
@@ -563,6 +570,7 @@ export function DirectorWorkspace({
             <StageCanvas
               slide={serviceState.previewSlide}
               theme={previewTheme}
+              typography={serviceState.stageTypography}
               isPreview
             />
           </div>
@@ -639,6 +647,7 @@ export function DirectorWorkspace({
             <StageCanvas
               slide={serviceState.liveSlide}
               theme={liveTheme}
+              typography={serviceState.stageTypography}
               blackout={serviceState.blackout}
               clearTextOnly={serviceState.clearTextOnly}
               lowerThirdMode={serviceState.lowerThirdMode}
@@ -670,6 +679,184 @@ export function DirectorWorkspace({
               </button>
             </div>
           </div>
+
+          {/* Quick Live Stage Text Sizing, Boldness & Inline Edit Bar */}
+          {(() => {
+            const typo = { ...DEFAULT_STAGE_TYPOGRAPHY, ...(serviceState.stageTypography || {}) };
+            const isAuto = typo.fontSizeMode === 'auto';
+            return (
+              <div className="flex flex-wrap items-center justify-between gap-1.5 pt-2 border-t border-white/8 text-[11px]">
+                <div className="flex flex-wrap items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void onUpdateSettings({
+                        stageTypography: {
+                          fontSizeMode: isAuto ? 'custom' : 'auto',
+                        },
+                      })
+                    }
+                    className={`px-2 py-0.5 rounded border font-medium ${
+                      isAuto
+                        ? 'bg-[#D4A853]/15 border-[#D4A853]/40 text-[#D4A853]'
+                        : 'bg-[#0B0D11] border-white/10 text-neutral-300'
+                    }`}
+                    title="Toggle Auto-Fit Full Screen vs Custom Fixed Size"
+                  >
+                    {isAuto ? 'Auto-Fit' : `${Math.round(typo.customFontSizePx)}px`}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void onUpdateSettings({
+                        stageTypography: isAuto
+                          ? { fontSizeScale: Math.max(0.6, Number((typo.fontSizeScale - 0.1).toFixed(2))) }
+                          : { customFontSizePx: Math.max(36, typo.customFontSizePx - 8) },
+                      })
+                    }
+                    className="px-2 py-0.5 rounded bg-[#0B0D11] hover:bg-white/10 border border-white/10 text-neutral-200 font-semibold"
+                    title="Decrease stage text size"
+                  >
+                    A−
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void onUpdateSettings({
+                        stageTypography: isAuto
+                          ? { fontSizeScale: Math.min(1.6, Number((typo.fontSizeScale + 0.1).toFixed(2))) }
+                          : { customFontSizePx: Math.min(160, typo.customFontSizePx + 8) },
+                      })
+                    }
+                    className="px-2 py-0.5 rounded bg-[#0B0D11] hover:bg-white/10 border border-white/10 text-neutral-200 font-semibold"
+                    title="Increase stage text size"
+                  >
+                    A+
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void onUpdateSettings({
+                        stageTypography: {
+                          fontWeight:
+                            typo.fontWeight === 'extrabold'
+                              ? 'bold'
+                              : typo.fontWeight === 'bold'
+                              ? 'semibold'
+                              : 'extrabold',
+                        },
+                      })
+                    }
+                    className={`px-2 py-0.5 rounded border font-extrabold ${
+                      typo.fontWeight === 'extrabold'
+                        ? 'bg-[#D4A853]/15 border-[#D4A853]/40 text-[#D4A853]'
+                        : 'bg-[#0B0D11] border-white/10 text-neutral-200'
+                    }`}
+                    title={`Weight: ${typo.fontWeight} (click to cycle)`}
+                  >
+                    {typo.fontWeight === 'extrabold' ? 'B+' : 'B'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void onUpdateSettings({
+                        stageTypography: {
+                          textTransform: typo.textTransform === 'uppercase' ? 'none' : 'uppercase',
+                        },
+                      })
+                    }
+                    className={`px-2 py-0.5 rounded border font-semibold ${
+                      typo.textTransform === 'uppercase'
+                        ? 'bg-[#D4A853]/15 border-[#D4A853]/40 text-[#D4A853]'
+                        : 'bg-[#0B0D11] border-white/10 text-neutral-300'
+                    }`}
+                    title="Toggle ALL CAPS on stage output"
+                  >
+                    AA
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void onUpdateSettings({
+                        stageTypography: {
+                          fontFamily: typo.fontFamily === 'serif' ? 'sans' : 'serif',
+                        },
+                      })
+                    }
+                    className="px-2 py-0.5 rounded bg-[#0B0D11] hover:bg-white/10 border border-white/10 text-neutral-300"
+                    title="Switch between Bold Sans and Classic Serif"
+                  >
+                    {typo.fontFamily === 'serif' ? 'Serif' : 'Sans'}
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (editingLiveSlide) {
+                      setEditingLiveSlide(false);
+                    } else {
+                      setLiveEditTitle(serviceState.liveSlide.title);
+                      setLiveEditBody(serviceState.liveSlide.body);
+                      setEditingLiveSlide(true);
+                    }
+                  }}
+                  className={`px-2 py-0.5 rounded border inline-flex items-center gap-1 ${
+                    editingLiveSlide
+                      ? 'bg-[#D4A853] text-[#0B0D11] border-[#D4A853] font-semibold'
+                      : 'bg-[#0B0D11] hover:bg-white/10 border-white/10 text-neutral-300'
+                  }`}
+                >
+                  <Edit3 className="w-3 h-3" />
+                  Edit Text
+                </button>
+              </div>
+            );
+          })()}
+
+          {editingLiveSlide && (
+            <div className="bg-[#0B0D11] border border-[#D4A853]/40 rounded-md p-2.5 space-y-2">
+              <input
+                type="text"
+                value={liveEditTitle}
+                onChange={(e) => setLiveEditTitle(e.target.value)}
+                placeholder="Slide title / reference"
+                className="w-full bg-[#12151D] border border-white/10 rounded px-2 py-1 text-xs text-white"
+              />
+              <textarea
+                rows={3}
+                value={liveEditBody}
+                onChange={(e) => setLiveEditBody(e.target.value)}
+                placeholder="Slide text shown on stage output…"
+                className="w-full bg-[#12151D] border border-white/10 rounded px-2 py-1 text-xs text-white resize-y"
+              />
+              <div className="flex items-center justify-end gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setEditingLiveSlide(false)}
+                  className="px-2 py-1 rounded text-[11px] text-neutral-400 hover:text-white"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await onProjectSlide(
+                      {
+                        ...serviceState.liveSlide,
+                        title: liveEditTitle.trim() || serviceState.liveSlide.title,
+                        body: liveEditBody,
+                      },
+                      'live'
+                    );
+                    setEditingLiveSlide(false);
+                  }}
+                  className="px-2.5 py-1 rounded bg-[#D4A853] text-[#0B0D11] text-[11px] font-semibold inline-flex items-center gap-1"
+                >
+                  <Check className="w-3 h-3" /> Apply Live
+                </button>
+              </div>
+            </div>
+          )}
         </section>
       </div>
 
@@ -733,13 +920,15 @@ export function DirectorWorkspace({
                   <div className="flex flex-wrap gap-1.5">
                     {[
                       { label: 'Verse: John 3:16', ch: 'Pastor' as const, txt: 'Open your Bibles to John chapter 3 verse 16' },
+                      { label: 'Cue: "Next"', ch: 'Pastor' as const, txt: 'Next' },
+                      { label: 'Cue: "Next verse"', ch: 'Pastor' as const, txt: 'Read the next verse please' },
+                      { label: 'Cue: "Go back"', ch: 'Pastor' as const, txt: 'Go back' },
+                      { label: 'Cue: "Back to v.5"', ch: 'Pastor' as const, txt: 'Go back to verse five' },
                       { label: 'Quote (No Ref): Shepherd', ch: 'Pastor' as const, txt: 'The Lord is my shepherd I shall not want' },
                       { label: 'Quote (No Ref): Rom 8:31', ch: 'Pastor' as const, txt: 'If God be for us who can be against us' },
-                      { label: 'Paraphrase: Jer 29:11', ch: 'Pastor' as const, txt: 'For I know the plans I have for you to give you a future and a hope' },
                       { label: 'Key Point: Point 1', ch: 'Pastor' as const, txt: 'Point number one: Delay is not denial when you walk in obedience.' },
                       { label: 'Sermon Quote', ch: 'Pastor' as const, txt: 'Write this down: Faith is obedience in the presence of uncertainty.' },
                       { label: 'S.S & S 120 (Hymnal)', ch: 'Worship leader' as const, txt: "Let's sing Sacred Songs and Solos number one hundred and twenty" },
-                      { label: 'Hymnal + Title', ch: 'Worship leader' as const, txt: 'From Baptist Hymnal let us sing How Great Thou Art stanza 2' },
                     ].map((cue) => (
                       <button
                         key={cue.label}

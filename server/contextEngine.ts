@@ -1,6 +1,7 @@
 import type {
   AudioChannelRole,
   ProjectionSlide,
+  ScriptureRefSnapshot,
   ServiceStage,
   ServiceState,
   SongRecord,
@@ -150,6 +151,7 @@ export class ServiceContextEngine {
   private store: PersistedStoreData;
   private pendingStageCandidate: { stage: ServiceStage; hits: number } | null = null;
   private lastSlideChangeMs = 0;
+  private scriptureHistory: ScriptureRefSnapshot[] = [];
 
   constructor(store: PersistedStoreData) {
     this.store = store;
@@ -172,6 +174,49 @@ export class ServiceContextEngine {
 
   getState(): ServiceState {
     return this.store.serviceState;
+  }
+
+  getScriptureHistory(): ScriptureRefSnapshot[] {
+    return this.scriptureHistory;
+  }
+
+  getPreviousDistinctPassage(current?: { book: string; chapter: number } | null): ScriptureRefSnapshot | null {
+    for (let i = this.scriptureHistory.length - 1; i >= 0; i--) {
+      const item = this.scriptureHistory[i];
+      if (!current) return item;
+      if (item.book.toLowerCase() !== current.book.toLowerCase() || item.chapter !== current.chapter) {
+        return item;
+      }
+    }
+    return null;
+  }
+
+  recordLiveScripture(slide: ProjectionSlide) {
+    if (slide.type !== 'scripture') return;
+    const parsed = bibleStore.parseSpokenReference(slide.title);
+    if (!parsed) return;
+    const subMatch = slide.subtitle?.match(/·\s*([A-Za-z0-9]+)/);
+    const translation = subMatch?.[1] || parsed.translation || 'KJV';
+    const snap: ScriptureRefSnapshot = {
+      book: parsed.book,
+      chapter: parsed.chapter,
+      verse: parsed.verse,
+      translation,
+      timestamp: new Date().toISOString(),
+    };
+    this.store.serviceState.lastDisplayedScripture = snap;
+    const last = this.scriptureHistory[this.scriptureHistory.length - 1];
+    if (
+      !last ||
+      last.book !== snap.book ||
+      last.chapter !== snap.chapter ||
+      last.verse !== snap.verse
+    ) {
+      this.scriptureHistory.push(snap);
+      if (this.scriptureHistory.length > 20) {
+        this.scriptureHistory = this.scriptureHistory.slice(-20);
+      }
+    }
   }
 
   /**
@@ -226,6 +271,7 @@ export class ServiceContextEngine {
 
     if (forceLive) {
       s.liveSlide = slide;
+      this.recordLiveScripture(slide);
       this.lastSlideChangeMs = now;
       this.persist();
       return { projectedLive: true };
@@ -258,6 +304,7 @@ export class ServiceContextEngine {
         return { projectedLive: false };
       }
       s.liveSlide = slide;
+      this.recordLiveScripture(slide);
       this.lastSlideChangeMs = now;
       this.persist();
       return { projectedLive: true };
@@ -293,6 +340,7 @@ export class ServiceContextEngine {
 
   promotePreviewToLive() {
     this.store.serviceState.liveSlide = { ...this.store.serviceState.previewSlide };
+    this.recordLiveScripture(this.store.serviceState.liveSlide);
     this.lastSlideChangeMs = Date.now();
     this.persist();
   }

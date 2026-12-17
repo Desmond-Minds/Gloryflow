@@ -3,12 +3,16 @@ import { Monitor, AlertCircle } from 'lucide-react';
 import type {
   AnnouncementItem,
   AudioChannelRole,
+  DesktopDisplaySnapshot,
   DictionaryEntry,
   DirectorBootstrapPayload,
   ProjectionSlide,
   SongRecord,
+  StageTypographySettings,
   VisualTheme,
+  VoiceCueRule,
 } from '../shared/types.ts';
+import './desktopBridge.ts';
 import { DirectorWorkspace } from './components/DirectorWorkspace.tsx';
 import { ScriptureView } from './components/ScriptureView.tsx';
 import { SermonStudioView } from './components/SermonStudioView.tsx';
@@ -30,6 +34,8 @@ export default function App() {
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [liveInterim, setLiveInterim] = useState<{ text: string; channel: AudioChannelRole } | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [displaySnapshot, setDisplaySnapshot] = useState<DesktopDisplaySnapshot | null>(null);
+  const [stageCursorHidden, setStageCursorHidden] = useState(false);
 
   const channelRef = useRef<BroadcastChannel | null>(null);
   const interimInFlightRef = useRef<boolean>(false);
@@ -81,10 +87,55 @@ export default function App() {
     return () => bc.close();
   }, [fetchBootstrap, isStageOutputWindow]);
 
+  const refreshDisplays = useCallback(() => {
+    const bridge = typeof window !== 'undefined' ? window.gloryflowDesktop : undefined;
+    if (!bridge?.getDisplays) return;
+    void bridge.getDisplays().then((snap) => setDisplaySnapshot(snap)).catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    if (isStageOutputWindow) return;
+    const bridge = typeof window !== 'undefined' ? window.gloryflowDesktop : undefined;
+    if (!bridge) return;
+    refreshDisplays();
+    const unsub = bridge.onDisplaysChanged?.((snap) => setDisplaySnapshot(snap));
+    return () => {
+      unsub?.();
+    };
+  }, [isStageOutputWindow, refreshDisplays]);
+
+  // Hide mouse pointer after brief inactivity & allow Escape to close/exit fullscreen on Stage Output
+  useEffect(() => {
+    if (!isStageOutputWindow) return;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const wakeCursor = () => {
+      setStageCursorHidden(false);
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => setStageCursorHidden(true), 2000);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (window.gloryflowDesktop?.closeStageWindow) {
+          void window.gloryflowDesktop.closeStageWindow();
+        } else if (document.fullscreenElement) {
+          void document.exitFullscreen?.().catch(() => {});
+        }
+      }
+    };
+    wakeCursor();
+    window.addEventListener('mousemove', wakeCursor);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      if (timer) clearTimeout(timer);
+      window.removeEventListener('mousemove', wakeCursor);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [isStageOutputWindow]);
+
   // Dedicated Fullscreen Stage Display Window (/?output=stage)
   if (isStageOutputWindow) {
     if (!data) {
-      return <div className="min-h-screen bg-black" />;
+      return <div className="w-screen h-screen bg-black" />;
     }
     const liveTheme =
       data.visualThemes.find((t) => t.id === data.serviceState.liveSlide.themeId) ||
@@ -92,17 +143,26 @@ export default function App() {
 
     return (
       <div
-        className="w-screen h-screen bg-black flex items-center justify-center overflow-hidden cursor-pointer"
-        onDoubleClick={() => document.documentElement.requestFullscreen?.().catch(() => {})}
-        title="Double-click to toggle fullscreen projection"
+        className={`w-screen h-screen bg-black overflow-hidden ${
+          stageCursorHidden ? 'cursor-none' : 'cursor-default'
+        }`}
+        onDoubleClick={() => {
+          if (document.fullscreenElement) {
+            void document.exitFullscreen?.().catch(() => {});
+          } else {
+            void document.documentElement.requestFullscreen?.().catch(() => {});
+          }
+        }}
       >
         <StageCanvas
           slide={data.serviceState.liveSlide}
           theme={liveTheme}
+          typography={data.serviceState.stageTypography}
           blackout={data.serviceState.blackout}
           clearTextOnly={data.serviceState.clearTextOnly}
           lowerThirdMode={data.serviceState.lowerThirdMode}
-          className="max-h-screen max-w-screen"
+          isStageOutput
+          className="w-full h-full"
         />
       </div>
     );
@@ -141,6 +201,18 @@ export default function App() {
       broadcastStage({ serviceState: next.serviceState, themes: next.visualThemes });
       return next;
     });
+    const typoPatch = patch.stageTypography as Partial<StageTypographySettings> | undefined;
+    if (
+      typoPatch &&
+      window.gloryflowDesktop?.setDisplayConfig &&
+      ('autoOpenOnExternalDisplay' in typoPatch || 'preferredDisplayId' in typoPatch)
+    ) {
+      const res = await window.gloryflowDesktop.setDisplayConfig({
+        autoOpenStage: typoPatch.autoOpenOnExternalDisplay,
+        preferredDisplayId: typoPatch.preferredDisplayId,
+      });
+      if (res.snapshot) setDisplaySnapshot(res.snapshot);
+    }
   }
 
   async function handleInterimTranscript(
@@ -548,12 +620,36 @@ export default function App() {
     setData((prev) => (prev ? { ...prev, dictionary: json.dictionary } : prev));
   }
 
-  function openStageWindow() {
+  function openStageWindow(displayId?: string | null) {
+    if (window.gloryflowDesktop?.openStageWindow) {
+      void window.gloryflowDesktop
+        .openStageWindow(displayId ?? serviceState.stageTypography?.preferredDisplayId ?? null, true)
+        .then((res) => {
+          if (res.snapshot) setDisplaySnapshot(res.snapshot);
+        })
+        .catch(() => {});
+      return;
+    }
     window.open(
       `${window.location.origin}/?output=stage`,
       'gloryflow_stage_output',
       'popup,width=1280,height=720'
     );
+  }
+
+  function closeStageWindow() {
+    if (window.gloryflowDesktop?.closeStageWindow) {
+      void window.gloryflowDesktop
+        .closeStageWindow()
+        .then((res) => {
+          if (res.snapshot) setDisplaySnapshot(res.snapshot);
+        })
+        .catch(() => {});
+    }
+  }
+
+  function handleVoiceCueRulesChanged(rules: VoiceCueRule[]) {
+    setData((prev) => (prev ? { ...prev, voiceCueRules: rules } : prev));
   }
 
   return (
@@ -602,11 +698,11 @@ export default function App() {
         <div className="shrink-0">
           <button
             type="button"
-            onClick={openStageWindow}
+            onClick={() => openStageWindow()}
             className="px-4 py-2 rounded-md bg-[#D4A853] hover:bg-[#e1b96b] text-[#0B0D11] text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
           >
             <Monitor className="w-3.5 h-3.5" />
-            Open Stage Output
+            {displaySnapshot?.stageOpen ? 'Stage Output Live' : 'Open Stage Output'}
           </button>
         </div>
       </header>
@@ -773,10 +869,15 @@ export default function App() {
             selectedProviders={data.selectedProviders}
             themes={data.visualThemes}
             dictionary={data.dictionary}
+            voiceCueRules={data.voiceCueRules || []}
+            displaySnapshot={displaySnapshot}
             onUpdateSettings={updateSettings}
             onProjectSlide={handleProjectSlide}
             onAddDictionaryEntry={handleAddDictionaryEntry}
+            onVoiceCueRulesChanged={handleVoiceCueRulesChanged}
             onOpenStageWindow={openStageWindow}
+            onCloseStageWindow={closeStageWindow}
+            onRefreshDisplays={refreshDisplays}
             onReloadEnv={handleReloadEnv}
           />
         )}

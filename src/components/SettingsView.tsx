@@ -15,23 +15,19 @@ import {
 import type {
   AIEngineMode,
   AutonomyMode,
+  DesktopDisplaySnapshot,
   DictionaryEntry,
   IntelligenceCategory,
   ProjectionSlide,
   ProviderModelOption,
   ServiceState,
+  StageTypographySettings,
   VisualTheme,
+  VoiceCueRule,
 } from '../../shared/types.ts';
-
-declare global {
-  interface Window {
-    gloryflowDesktop?: {
-      isDesktop?: boolean;
-      openEnvFile: () => Promise<{ ok: boolean; path?: string; error?: string }>;
-      openEnvFolder: () => Promise<{ ok: boolean; path?: string }>;
-    };
-  }
-}
+import '../desktopBridge.ts';
+import { StageDisplaySettingsCard } from './StageDisplaySettingsCard.tsx';
+import { VoiceCueManager } from './VoiceCueManager.tsx';
 
 interface LocalOpenSourceStatus {
   ollama: {
@@ -63,10 +59,15 @@ interface SettingsViewProps {
   selectedProviders: Record<IntelligenceCategory, string>;
   themes: VisualTheme[];
   dictionary: DictionaryEntry[];
+  voiceCueRules: VoiceCueRule[];
+  displaySnapshot: DesktopDisplaySnapshot | null;
   onUpdateSettings: (patch: Record<string, unknown>) => Promise<void>;
   onProjectSlide: (slide: ProjectionSlide, target?: 'live' | 'preview') => Promise<void>;
   onAddDictionaryEntry: (entry: { term: string; pronunciationHint: string; category: DictionaryEntry['category'] }) => Promise<void>;
-  onOpenStageWindow: () => void;
+  onVoiceCueRulesChanged: (rules: VoiceCueRule[]) => void;
+  onOpenStageWindow: (displayId?: string | null) => void;
+  onCloseStageWindow: () => void;
+  onRefreshDisplays: () => void;
   onReloadEnv: () => Promise<{ ok: boolean; loadedFrom?: string | null }>;
 }
 
@@ -85,10 +86,15 @@ export function SettingsView({
   selectedProviders,
   themes,
   dictionary,
+  voiceCueRules,
+  displaySnapshot,
   onUpdateSettings,
   onProjectSlide,
   onAddDictionaryEntry,
+  onVoiceCueRulesChanged,
   onOpenStageWindow,
+  onCloseStageWindow,
+  onRefreshDisplays,
   onReloadEnv,
 }: SettingsViewProps) {
   const [term, setTerm] = useState('');
@@ -594,6 +600,29 @@ export function SettingsView({
           </p>
         </section>
 
+        {/* Stage Output Display (HDMI Auto-Detect) & Editable Bold Full-Screen Typography */}
+        <StageDisplaySettingsCard
+          typography={serviceState.stageTypography}
+          isDesktopApp={isDesktopApp}
+          displaySnapshot={displaySnapshot}
+          onUpdateTypography={(patch: Partial<StageTypographySettings>) =>
+            onUpdateSettings({ stageTypography: patch })
+          }
+          onOpenStageWindow={onOpenStageWindow}
+          onCloseStageWindow={onCloseStageWindow}
+          onRefreshDisplays={onRefreshDisplays}
+        />
+
+        {/* Customizable Voice Cue Words & Automatic Functions */}
+        <VoiceCueManager
+          rules={voiceCueRules}
+          autoStepNavInAssisted={Boolean(serviceState.autoStepNavInAssisted)}
+          onToggleAutoStepAssisted={(enabled) =>
+            onUpdateSettings({ autoStepNavInAssisted: enabled })
+          }
+          onRulesChanged={onVoiceCueRulesChanged}
+        />
+
         {/* Intelligent Visual Theme Studio */}
         <section className="bg-[#12151D] border border-white/10 rounded-lg p-5 space-y-4">
           <div className="flex items-center justify-between">
@@ -603,7 +632,7 @@ export function SettingsView({
             </h3>
             <button
               type="button"
-              onClick={onOpenStageWindow}
+              onClick={() => onOpenStageWindow()}
               className="px-3 py-1.5 rounded bg-white/10 hover:bg-white/15 text-xs font-medium text-white inline-flex items-center gap-1.5"
             >
               <Monitor className="w-3.5 h-3.5" />

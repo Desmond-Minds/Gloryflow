@@ -10,9 +10,29 @@ import type {
   SermonState,
   ServiceState,
   SongRecord,
+  StageTypographySettings,
   TranscriptEntry,
   VisualTheme,
+  VoiceCueRule,
 } from '../../shared/types.ts';
+import { cloneDefaultVoiceCueRules } from '../voiceCueEngine.ts';
+
+export const DEFAULT_STAGE_TYPOGRAPHY: StageTypographySettings = {
+  fontSizeMode: 'auto',
+  fontSizeScale: 1.0,
+  customFontSizePx: 84,
+  fontWeight: 'bold',
+  fontFamily: 'sans',
+  textAlign: 'center',
+  textTransform: 'none',
+  textShadow: 'strong',
+  lineHeight: 1.18,
+  referenceScale: 1.0,
+  paddingPercent: 4.5,
+  showTopHeader: true,
+  autoOpenOnExternalDisplay: true,
+  preferredDisplayId: null,
+};
 
 export const VISUAL_THEMES: VisualTheme[] = [
   {
@@ -89,6 +109,7 @@ export interface PersistedStoreData {
   announcements: AnnouncementItem[];
   schedule: ScheduleItem[];
   dictionary: DictionaryEntry[];
+  voiceCueRules: VoiceCueRule[];
   transcripts: TranscriptEntry[];
   customSongs: SongRecord[];
   customVerses: BibleVerseRecord[];
@@ -139,6 +160,9 @@ export function createInitialStoreData(): PersistedStoreData {
       lowerThirdMode: false,
       minimumQuoteDurationSec: 12,
       autoProjectVerbatimQuotes: false,
+      autoStepNavInAssisted: false,
+      stageTypography: { ...DEFAULT_STAGE_TYPOGRAPHY },
+      lastDisplayedScripture: null,
       lyricSync: {
         songId: null,
         songTitle: null,
@@ -285,6 +309,7 @@ export function createInitialStoreData(): PersistedStoreData {
       { id: 'dict-4', term: 'Melchizedek', pronunciationHint: 'mel-KIZ-eh-dek', category: 'biblical' },
       { id: 'dict-5', term: 'Sacred Songs and Solos (SS&S)', pronunciationHint: 'S-S-and-S hymnal', category: 'church' },
     ],
+    voiceCueRules: cloneDefaultVoiceCueRules(),
     transcripts: [],
     customSongs: [],
     customVerses: [],
@@ -297,9 +322,22 @@ export function loadPersistedStore(): PersistedStoreData {
     if (fs.existsSync(STORE_PATH)) {
       const raw = fs.readFileSync(STORE_PATH, 'utf-8');
       const parsed = JSON.parse(raw) as PersistedStoreData;
+      const initial = createInitialStoreData();
       const merged: PersistedStoreData = {
-        ...createInitialStoreData(),
+        ...initial,
         ...parsed,
+        serviceState: {
+          ...initial.serviceState,
+          ...(parsed.serviceState || {}),
+          stageTypography: {
+            ...DEFAULT_STAGE_TYPOGRAPHY,
+            ...(parsed.serviceState?.stageTypography || {}),
+          },
+        },
+        voiceCueRules:
+          Array.isArray(parsed.voiceCueRules) && parsed.voiceCueRules.length > 0
+            ? parsed.voiceCueRules
+            : cloneDefaultVoiceCueRules(),
       };
       if ((parsed.autonomyDefaultVersion ?? 0) < 2) {
         merged.serviceState = {

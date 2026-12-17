@@ -236,6 +236,83 @@ export interface LyricSyncState {
   songHistoryIds: string[];
 }
 
+export interface StageTypographySettings {
+  fontSizeMode: 'auto' | 'custom';
+  fontSizeScale: number;
+  customFontSizePx: number;
+  fontWeight: 'semibold' | 'bold' | 'extrabold';
+  fontFamily: 'auto' | 'sans' | 'serif';
+  textAlign: 'center' | 'left';
+  textTransform: 'none' | 'uppercase';
+  textShadow: 'none' | 'soft' | 'strong';
+  lineHeight: number;
+  referenceScale: number;
+  paddingPercent: number;
+  showTopHeader: boolean;
+  autoOpenOnExternalDisplay: boolean;
+  preferredDisplayId: string | null;
+}
+
+export type VoiceCueAction =
+  | 'scripture_next_verse'
+  | 'scripture_prev_verse'
+  | 'scripture_next_chapter'
+  | 'scripture_prev_chapter'
+  | 'scripture_restore_last'
+  | 'scripture_prev_passage'
+  | 'hymn_next_section'
+  | 'hymn_prev_section'
+  | 'hymn_chorus'
+  | 'hymn_bridge'
+  | 'hymn_first_section'
+  | 'hymn_last_section'
+  | 'stage_clear_text'
+  | 'stage_blackout'
+  | 'stage_restore'
+  | 'stage_toggle_lower_third'
+  | 'stage_toggle_dual_bible';
+
+export type VoiceCueCategory = 'scripture' | 'sermon' | 'worship' | 'projection';
+
+export interface VoiceCueRule {
+  id: string;
+  label: string;
+  phrases: string[];
+  action: VoiceCueAction;
+  category: VoiceCueCategory;
+  description: string;
+  enabled: boolean;
+  standaloneOnly?: boolean;
+  builtIn?: boolean;
+}
+
+export interface ScriptureRefSnapshot {
+  book: string;
+  chapter: number;
+  verse: number;
+  translation: string;
+  timestamp: string;
+}
+
+export interface DesktopDisplayInfo {
+  id: string;
+  label: string;
+  width: number;
+  height: number;
+  x: number;
+  y: number;
+  isPrimary: boolean;
+  internal?: boolean;
+}
+
+export interface DesktopDisplaySnapshot {
+  displays: DesktopDisplayInfo[];
+  stageOpen: boolean;
+  stageDisplayId: string | null;
+  autoOpenStage: boolean;
+  preferredDisplayId: string | null;
+}
+
 export interface ServiceState {
   churchName: string;
   serviceTitle: string;
@@ -255,6 +332,9 @@ export interface ServiceState {
   lowerThirdMode: boolean;
   minimumQuoteDurationSec: number;
   autoProjectVerbatimQuotes: boolean;
+  autoStepNavInAssisted?: boolean;
+  stageTypography?: StageTypographySettings;
+  lastDisplayedScripture?: ScriptureRefSnapshot | null;
   lyricSync: LyricSyncState;
   liveSlide: ProjectionSlide;
   previewSlide: ProjectionSlide;
@@ -284,5 +364,6 @@ export interface DirectorBootstrapPayload {
   announcements: AnnouncementItem[];
   schedule: ScheduleItem[];
   dictionary: DictionaryEntry[];
+  voiceCueRules: VoiceCueRule[];
   transcripts: TranscriptEntry[];
 }
