@@ -73,7 +73,7 @@ export async function buildScriptureSlideAsync(
   }
 
   return {
-    id: `slide-scripture-${Date.now()}`,
+    id: `slide-scripture-${primary.book.toLowerCase().replace(/\s+/g, '')}-${primary.chapter}-${primary.verse}-${Date.now()}`,
     type: 'scripture',
     title: `${primary.book} ${primary.chapter}:${primary.verse}`,
     body: primary.text,
@@ -107,7 +107,7 @@ export function buildScriptureSlide(
   }
 
   return {
-    id: `slide-scripture-${Date.now()}`,
+    id: `slide-scripture-${primary.book.toLowerCase().replace(/\s+/g, '')}-${primary.chapter}-${primary.verse}-${Date.now()}`,
     type: 'scripture',
     title: `${primary.book} ${primary.chapter}:${primary.verse}`,
     body: primary.text,
@@ -237,14 +237,22 @@ export class ServiceContextEngine {
         this.enqueueSuggestion(slide);
         return { projectedLive: false };
       }
-      if (slide.type === 'quotation' && isProtectedStage) {
+      if ((slide.type === 'quotation' || slide.type === 'key_point') && isProtectedStage) {
         this.enqueueSuggestion(slide);
         return { projectedLive: false };
       }
       if (
-        slide.type === 'quotation' &&
-        s.liveSlide.type === 'quotation' &&
+        (slide.type === 'quotation' || slide.type === 'key_point') &&
+        (s.liveSlide.type === 'quotation' || s.liveSlide.type === 'key_point') &&
         now - this.lastSlideChangeMs < minDurationMs
+      ) {
+        this.enqueueSuggestion(slide);
+        return { projectedLive: false };
+      }
+      if (
+        slide.type === 'key_point' &&
+        s.liveSlide.type === 'scripture' &&
+        now - this.lastSlideChangeMs < Math.min(8000, minDurationMs)
       ) {
         this.enqueueSuggestion(slide);
         return { projectedLive: false };
@@ -256,16 +264,8 @@ export class ServiceContextEngine {
     }
 
     if (s.autonomyMode === 'assisted') {
-      // In assisted mode, verified lyrics, hymns, and high-confidence explicit scriptures project live automatically
-      if (
-        (slide.type === 'lyric' || slide.type === 'hymn' || slide.type === 'scripture') &&
-        (slide.confidence ?? 0) >= 0.82
-      ) {
-        s.liveSlide = slide;
-        this.lastSlideChangeMs = now;
-        this.persist();
-        return { projectedLive: true };
-      }
+      // In Assisted mode, NOTHING goes straight to Live from speech/AI.
+      // Every match appears in Preview + Suggestions for 1-click Go Live approval.
       this.enqueueSuggestion(slide);
       this.persist();
       return { projectedLive: false };
@@ -278,9 +278,17 @@ export class ServiceContextEngine {
 
   enqueueSuggestion(slide: ProjectionSlide) {
     const q = this.store.serviceState.queuedSuggestions;
-    if (!q.some((item) => item.title === slide.title && item.body === slide.body)) {
-      this.store.serviceState.queuedSuggestions = [slide, ...q].slice(0, 8);
-    }
+    const isTextNote = slide.type === 'key_point' || slide.type === 'quotation';
+    const filtered = isTextNote
+      ? q.filter(
+          (item) =>
+            !(
+              item.type === slide.type &&
+              item.body.trim().toLowerCase() === slide.body.trim().toLowerCase()
+            )
+        )
+      : q.filter((item) => item.title !== slide.title);
+    this.store.serviceState.queuedSuggestions = [slide, ...filtered].slice(0, 10);
   }
 
   promotePreviewToLive() {

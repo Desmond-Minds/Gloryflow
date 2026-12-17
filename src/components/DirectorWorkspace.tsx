@@ -49,8 +49,14 @@ interface DirectorWorkspaceProps {
   transcripts: TranscriptEntry[];
   liveInterim: { text: string; channel: AudioChannelRole } | null;
   isAnalyzing: boolean;
-  onAnalyzeTranscript: (text: string, channel: AudioChannelRole) => Promise<void>;
+  dictionaryTerms: string[];
+  onAnalyzeTranscript: (
+    text: string,
+    channel: AudioChannelRole,
+    refinementId?: string
+  ) => Promise<void>;
   onInterimTranscript: (text: string, channel: AudioChannelRole, runCueCheck?: boolean) => void;
+  onRefineTranscript?: (text: string, channel: AudioChannelRole, refinementId: string) => void;
   onSendCommand: (command: string) => Promise<void>;
   onUpdateSettings: (patch: Record<string, unknown>) => Promise<void>;
   onProjectSlide: (slide?: ProjectionSlide, target?: 'live' | 'preview') => Promise<void>;
@@ -99,8 +105,10 @@ export function DirectorWorkspace({
   transcripts,
   liveInterim,
   isAnalyzing,
+  dictionaryTerms,
   onAnalyzeTranscript,
   onInterimTranscript,
+  onRefineTranscript,
   onSendCommand,
   onUpdateSettings,
   onProjectSlide,
@@ -315,6 +323,37 @@ export function DirectorWorkspace({
             <Mic className="w-3.5 h-3.5" />
             {isListening ? 'Auto-Listen ON' : 'Start Auto-Listen'}
           </button>
+
+          <div
+            className="inline-flex items-center p-0.5 rounded-md bg-[#0B0D11] border border-white/15"
+            role="group"
+            aria-label="Projection trigger mode"
+          >
+            <button
+              type="button"
+              onClick={() => onUpdateSettings({ autonomyMode: 'assisted' })}
+              title="Queue detected verses, phrases, and hymns under Suggestions first before going live"
+              className={`px-2.5 py-1.5 rounded text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                serviceState.autonomyMode === 'assisted'
+                  ? 'bg-[#D4A853] text-[#0B0D11]'
+                  : 'text-neutral-300 hover:text-white'
+              }`}
+            >
+              Assisted
+            </button>
+            <button
+              type="button"
+              onClick={() => onUpdateSettings({ autonomyMode: 'autonomous' })}
+              title="Automatically send verified verses and hymns straight to Live"
+              className={`px-2.5 py-1.5 rounded text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                serviceState.autonomyMode === 'autonomous'
+                  ? 'bg-emerald-500 text-[#0B0D11]'
+                  : 'text-neutral-300 hover:text-white'
+              }`}
+            >
+              Automatic
+            </button>
+          </div>
 
           <button
             type="button"
@@ -675,9 +714,13 @@ export function DirectorWorkspace({
                 <AudioCapturePanel
                   activeChannel={serviceState.activeChannel}
                   onChannelChange={(channel) => onUpdateSettings({ activeChannel: channel })}
-                  onTranscriptReceived={(text, channel) => onAnalyzeTranscript(text, channel)}
+                  onTranscriptReceived={(text, channel, _isFinal, refinementId) =>
+                    onAnalyzeTranscript(text, channel, refinementId)
+                  }
                   onInterimTranscript={onInterimTranscript}
+                  onRefineTranscript={onRefineTranscript}
                   onListeningStateChange={setIsListening}
+                  dictionaryTerms={dictionaryTerms}
                   externalToggleSignal={micToggleSignal}
                 />
 
@@ -690,14 +733,13 @@ export function DirectorWorkspace({
                   <div className="flex flex-wrap gap-1.5">
                     {[
                       { label: 'Verse: John 3:16', ch: 'Pastor' as const, txt: 'Open your Bibles to John chapter 3 verse 16' },
-                      { label: 'Verse: 2 Chron 7:14', ch: 'Pastor' as const, txt: 'Read Second Chronicles chapter 7 verse 14' },
                       { label: 'Quote (No Ref): Shepherd', ch: 'Pastor' as const, txt: 'The Lord is my shepherd I shall not want' },
+                      { label: 'Quote (No Ref): Rom 8:31', ch: 'Pastor' as const, txt: 'If God be for us who can be against us' },
                       { label: 'Paraphrase: Jer 29:11', ch: 'Pastor' as const, txt: 'For I know the plans I have for you to give you a future and a hope' },
-                      { label: 'Hymn: SS&S 120', ch: 'Worship leader' as const, txt: "Let's sing Sacred Songs and Solos number one hundred and twenty" },
-                      { label: 'Hymnal + Title', ch: 'Worship leader' as const, txt: 'From Baptist Hymnal let us sing How Great Thou Art stanza 2' },
-                      { label: 'Next Stanza / Verse', ch: 'Worship leader' as const, txt: 'Next stanza' },
-                      { label: 'Song: Way Maker', ch: 'Worship leader' as const, txt: 'Way maker miracle worker promise keeper' },
+                      { label: 'Key Point: Point 1', ch: 'Pastor' as const, txt: 'Point number one: Delay is not denial when you walk in obedience.' },
                       { label: 'Sermon Quote', ch: 'Pastor' as const, txt: 'Write this down: Faith is obedience in the presence of uncertainty.' },
+                      { label: 'S.S & S 120 (Hymnal)', ch: 'Worship leader' as const, txt: "Let's sing Sacred Songs and Solos number one hundred and twenty" },
+                      { label: 'Hymnal + Title', ch: 'Worship leader' as const, txt: 'From Baptist Hymnal let us sing How Great Thou Art stanza 2' },
                     ].map((cue) => (
                       <button
                         key={cue.label}
@@ -716,35 +758,55 @@ export function DirectorWorkspace({
               {/* Suggested Verses + Scrolling Live Transcript & Detected Quotes/Announcements */}
               <div className="lg:col-span-6 space-y-3">
                 <div className="bg-[#0B0D11] border border-[#D4A853]/30 rounded-lg p-3 space-y-2">
-                  <div className="flex items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <h4 className="text-xs font-semibold text-[#D4A853] inline-flex items-center gap-1.5">
                       <BookOpen className="w-3.5 h-3.5" />
-                      Suggested / Possible Bible Verses
+                      Suggested / AI Ready Cues
+                      {serviceState.queuedSuggestions.length > 0 && (
+                        <span className="text-[10px] font-mono-tabular text-neutral-300">
+                          ({serviceState.queuedSuggestions.length})
+                        </span>
+                      )}
                     </h4>
                     <span className="text-[10px] text-neutral-400">
-                      Detected from quotes &amp; paraphrases (no reference needed)
+                      {serviceState.autonomyMode === 'autonomous'
+                        ? 'Automatic mode: verified cues also go live'
+                        : 'Assisted mode: review & click Go Live'}
                     </span>
                   </div>
                   {(() => {
-                    const scriptureCues = serviceState.queuedSuggestions.filter(
-                      (s) => s.type === 'scripture'
-                    );
-                    if (scriptureCues.length === 0) {
+                    const allCues = serviceState.queuedSuggestions;
+                    const typeLabels: Record<ProjectionSlide['type'], string> = {
+                      scripture: 'Scripture',
+                      hymn: 'Hymn',
+                      lyric: 'Lyric',
+                      quotation: 'Quote',
+                      key_point: 'Key Point',
+                      announcement: 'Announcement',
+                      sermon_recap: 'Recap',
+                      lower_third: 'Lower 3rd',
+                      welcome: 'Welcome',
+                      blank: 'Slide',
+                    };
+                    if (allCues.length === 0) {
                       return (
                         <p className="text-[11px] text-neutral-500 py-2">
-                          Speak or type any Bible quotation or paraphrase — even without the book, chapter, or verse — and matching scripture candidates will appear here for 1-click projection.
+                          Listening focuses on sermons, Bible references, verbatim/near-verbatim Bible quotations (no reference needed), and live sermon key points. Hymnal passages are only suggested when you explicitly say “hymn”, “hymnal”, “Sacred Songs and Solos”, or “S.S &amp; S”.
                         </p>
                       );
                     }
                     return (
-                      <div className="grid grid-cols-1 gap-2 max-h-[175px] overflow-y-auto pr-1">
-                        {scriptureCues.slice(0, 3).map((sug) => (
+                      <div className="grid grid-cols-1 gap-2 max-h-[220px] overflow-y-auto pr-1">
+                        {allCues.slice(0, 6).map((sug) => (
                           <div
                             key={sug.id}
                             className="bg-[#12151D] border border-white/10 rounded-md p-2.5 flex items-start justify-between gap-3"
                           >
                             <div className="min-w-0 space-y-0.5">
                               <div className="flex flex-wrap items-center gap-2">
+                                <span className="text-[10px] uppercase tracking-wider font-semibold text-neutral-300 bg-white/8 px-1.5 py-0.5 rounded">
+                                  {typeLabels[sug.type] || 'Cue'}
+                                </span>
                                 <span className="text-xs font-bold text-white">{sug.title}</span>
                                 <span className="text-[10px] text-[#D4A853]">
                                   {sug.subtitle || `${Math.round((sug.confidence || 0.75) * 100)}% Match`}
@@ -835,22 +897,40 @@ export function DirectorWorkspace({
                 </div>
 
                 <div className="bg-[#0B0D11] border border-white/10 rounded-lg p-3 space-y-2">
-                  <h4 className="text-xs font-semibold text-white">
-                    Sermon Quotes & Announcements
-                  </h4>
+                  <div className="flex items-center justify-between gap-2">
+                    <h4 className="text-xs font-semibold text-white">
+                      Sermon Key Points, Quotes &amp; Announcements
+                    </h4>
+                    {sermon.quotes.length > 0 && (
+                      <span className="text-[10px] font-mono-tabular text-[#D4A853]">
+                        {sermon.quotes.length} captured
+                      </span>
+                    )}
+                  </div>
                   <div className="max-h-[210px] overflow-y-auto divide-y divide-white/8 pr-1">
-                    {sermon.quotes.slice(0, 2).map((q) => (
+                    {sermon.quotes.slice(0, 5).map((q) => (
                       <div key={q.id} className="py-2 space-y-1">
-                        <p className="text-[10px] text-[#D4A853]">
-                          {q.contentType === 'verbatim' ? 'Verbatim Quote' : 'Key Point'}
+                        <div className="flex items-center justify-between gap-2">
+                          <p className="text-[10px] font-semibold text-[#D4A853]">
+                            {q.contentType === 'verbatim' ? 'Verbatim Quote' : 'Key Point'}
+                            {q.status === 'projected' ? ' · Shown' : ''}
+                          </p>
+                          <span className="text-[10px] text-neutral-500 font-mono-tabular">
+                            {new Date(q.timestamp).toLocaleTimeString([], {
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            })}
+                          </span>
+                        </div>
+                        <p className="text-xs text-neutral-200 line-clamp-2">
+                          {q.contentType === 'verbatim' ? `“${q.text}”` : q.text}
                         </p>
-                        <p className="text-xs text-neutral-200 line-clamp-2">“{q.text}”</p>
                         <button
                           type="button"
                           onClick={() => onQuoteStatus(q.id, 'projected')}
-                          className="px-2 py-0.5 rounded bg-[#D4A853] text-[#0B0D11] text-[10px] font-semibold"
+                          className="px-2 py-0.5 rounded bg-[#D4A853] hover:bg-[#e1b96b] text-[#0B0D11] text-[10px] font-semibold"
                         >
-                          Project Quote
+                          {q.contentType === 'verbatim' ? 'Project Quote' : 'Display Key Point'}
                         </button>
                       </div>
                     ))}

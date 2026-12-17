@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   build-windows-exe:
-    name: Build Standalone Windows .exe (Fast Offline Whisper)
+    name: Build Standalone Windows .exe (~1.7 GB Dual-Stage Offline Whisper)
     runs-on: windows-latest
     timeout-minutes: 45
 
@@ -41,18 +41,18 @@ jobs:
           npx --yes esbuild server.ts --bundle --platform=node --format=esm --outfile=dist-server/server.mjs --packages=external
           if ($LASTEXITCODE -ne 0) { throw "esbuild server bundle failed" }
 
-      - name: Install Python Whisper engine & download fast faster-whisper-base (~145 MB)
+      - name: Install Python Whisper engine & download dual-stage offline models (~1.7 GB)
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path "desktop/models/faster-whisper-base" | Out-Null
+          New-Item -ItemType Directory -Force -Path "desktop/models/faster-whisper-large-v3-turbo" | Out-Null
           New-Item -ItemType Directory -Force -Path "desktop/sidecar-bin" | Out-Null
           python -m pip install --no-cache-dir --upgrade pip
           if ($LASTEXITCODE -ne 0) { throw "pip upgrade failed" }
-          python -m pip install --no-cache-dir faster-whisper websockets numpy huggingface_hub pyinstaller
+          python -m pip install --no-cache-dir "faster-whisper>=1.1.0" websockets numpy huggingface_hub pyinstaller
           if ($LASTEXITCODE -ne 0) { throw "pip install failed" }
-          python -c "from huggingface_hub import snapshot_download; snapshot_download('Systran/faster-whisper-base.en', local_dir='desktop/models/faster-whisper-base')"
+          python desktop/download-whisper-models.py
           if ($LASTEXITCODE -ne 0) { throw "whisper model download failed" }
-          Remove-Item -Recurse -Force "desktop/models/faster-whisper-base/.cache" -ErrorAction SilentlyContinue
           Remove-Item -Recurse -Force "$env:USERPROFILE\.cache\huggingface" -ErrorAction SilentlyContinue
 
       - name: Compile standalone offline Whisper sidecar (.exe)

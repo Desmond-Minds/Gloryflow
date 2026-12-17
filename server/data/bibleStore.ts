@@ -308,10 +308,10 @@ const QUOTE_SYNONYM_MAP: Record<string, string[]> = {
   loveth: ['love'],
   loves: ['love'],
   loving: ['love'],
-  worry: ['worry', 'anxious', 'careful'],
-  worries: ['worry', 'anxious', 'careful'],
-  worried: ['worry', 'anxious', 'careful'],
-  worrying: ['worry', 'anxious', 'careful'],
+  worry: ['worry', 'anxious', 'careful', 'care', 'troubl'],
+  worries: ['worry', 'anxious', 'careful', 'care'],
+  worried: ['worry', 'anxious', 'careful', 'care', 'troubl'],
+  worrying: ['worry', 'anxious', 'careful', 'care', 'troubl'],
   anxious: ['anxious', 'worry', 'careful'],
   anxiety: ['anxious', 'worry', 'careful'],
   careful: ['careful', 'anxious'],
@@ -331,14 +331,14 @@ const QUOTE_SYNONYM_MAP: Record<string, string[]> = {
   forever: ['forever', 'eternal', 'everlast'],
   begotten: ['begotten', 'only'],
   substance: ['substance', 'assur'],
-  assurance: ['assur', 'substance'],
+  assurance: ['assur', 'substance', 'substanc'],
   confidence: ['assur', 'substance', 'confid'],
   evidence: ['evid', 'proof', 'convict'],
   proof: ['proof', 'evid'],
   suffereth: ['suffer', 'patient'],
   patient: ['patient', 'suffer'],
-  strengtheneth: ['strength'],
-  strengthens: ['strength'],
+  strengtheneth: ['strength', 'strengthen'],
+  strengthens: ['strength', 'strengthen'],
   strengthen: ['strength'],
   strength: ['strength'],
   strong: ['strong', 'strength'],
@@ -437,7 +437,129 @@ const QUOTE_SYNONYM_MAP: Record<string, string[]> = {
   pray: ['pray', 'prayer'],
   supplication: ['supplic', 'petit'],
   petition: ['petit', 'supplic'],
+  // Accent/ASR phonetic variants & everyday spoken paraphrases
+  shepard: ['shepherd'],
+  sheperd: ['shepherd'],
+  wepon: ['weapon'],
+  wepons: ['weapon'],
+  prosperity: ['prosper'],
+  conquerors: ['conquer'],
+  conqueror: ['conquer'],
+  victorious: ['conquer', 'victori'],
+  scared: ['fear', 'afraid'],
+  terrified: ['fear', 'dismay'],
+  courageous: ['courag', 'strong'],
+  brave: ['courag', 'strong'],
+  cured: ['heal'],
+  pardon: ['forgiv'],
+  rescue: ['deliv', 'sav'],
+  rescues: ['deliv', 'sav'],
+  deliver: ['deliv'],
+  delivers: ['deliv'],
+  unfailing: ['merci', 'love'],
+  kindness: ['good', 'merci', 'kind'],
+  pursue: ['follow'],
+  armour: ['armor'],
+  honour: ['honor'],
+  favour: ['favor'],
+  overflows: ['runneth', 'overflow'],
+  runneth: ['runneth', 'overflow'],
+  creation: ['creatur'],
+  creature: ['creatur'],
+  disaster: ['evil', 'calamit', 'harm'],
+  welfare: ['peac', 'prosper'],
+  endurance: ['patienc', 'endur'],
+  perseverance: ['patienc', 'endur'],
+  timidity: ['fear'],
+  cowardice: ['fear'],
+  conviction: ['evid'],
+  abundant: ['abund'],
+  abundantly: ['abund'],
+  storehouse: ['storehous'],
+  firstfruits: ['firstfruit'],
+  almighty: ['almight'],
+  mustard: ['mustard'],
+  wonderfully: ['wonder'],
+  fearfully: ['fear'],
+  cleanse: ['cleans', 'wash'],
+  sharper: ['sharp'],
+  unseen: ['seen'],
+  cheerful: ['cheer'],
+  giver: ['giver'],
+  transformed: ['transform'],
+  renewing: ['renew'],
+  condemnation: ['condemn'],
+  separate: ['separ'],
+  impossible: ['imposs'],
+  possible: ['possibl'],
+  wrestle: ['wrestl'],
+  principalities: ['princip'],
+  weeping: ['weep'],
+  morning: ['morn'],
+  endureth: ['endur'],
+  endures: ['endur'],
+  lamp: ['lamp'],
+  feet: ['feet'],
+  sharpens: ['sharpen'],
+  sharpeneth: ['sharpen'],
+  iron: ['iron'],
+  thief: ['thief'],
+  steal: ['steal'],
+  destroy: ['destroy'],
+  alpha: ['alpha'],
+  omega: ['omega'],
+  wages: ['wage'],
+  silver: ['silver'],
+  gold: ['gold'],
+  lacks: ['lack', 'want'],
+  generously: ['liber', 'generous'],
+  liberally: ['liber', 'generous'],
+  confess: ['confess'],
+  knees: ['knee'],
+  knee: ['knee'],
+  tongues: ['tongu'],
+  tongue: ['tongu'],
+  confesses: ['confess'],
+  hills: ['hill'],
+  mountains: ['mountain'],
+  mountain: ['mountain'],
+  midst: ['midst'],
+  gathered: ['gather'],
+  resist: ['resist'],
+  devil: ['devil'],
+  flee: ['flee'],
+  draw: ['draw'],
+  humble: ['humbl'],
+  wicked: ['wick'],
+  land: ['land'],
 };
+
+function phoneticFoldToken(word: string): string {
+  const clean = word.toLowerCase().replace(/[^a-z]/g, '');
+  if (clean.length < 5) return '';
+  let s = clean
+    .replace(/ph/g, 'f')
+    .replace(/gh/g, '')
+    .replace(/kn/g, 'n')
+    .replace(/wr/g, 'r')
+    .replace(/ck/g, 'k')
+    .replace(/qu/g, 'k')
+    .replace(/sh/g, 'x')
+    .replace(/ch/g, 'x')
+    .replace(/th/g, 't')
+    .replace(/wh/g, 'w')
+    .replace(/c(?=[eiy])/g, 's')
+    .replace(/c/g, 'k')
+    .replace(/z/g, 's')
+    .replace(/v/g, 'f')
+    .replace(/d/g, 't')
+    .replace(/p/g, 'b')
+    .replace(/g/g, 'k');
+  const first = s[0] || '';
+  const rest = s.slice(1).replace(/[aeiouy]/g, '');
+  const collapsed = (first + rest).replace(/(.)\1+/g, '$1');
+  return collapsed.slice(0, 6);
+}
 
 function stemBibleToken(word: string): string {
   let w = word.toLowerCase().replace(/[^a-z0-9]/g, '');
@@ -485,6 +607,7 @@ export class VerifiedBibleStore {
   private offlinePackCounts: Record<string, number> = {};
   private quoteEntries: QuoteIndexEntry[] = [];
   private quotePostings = new Map<string, number[]>();
+  private quotePhoneticPostings = new Map<string, number[]>();
   private quoteDf = new Map<string, number>();
   private quoteIndexBuilt = false;
 
@@ -996,6 +1119,7 @@ export class VerifiedBibleStore {
     this.quoteDf = df;
 
     for (let idx = 0; idx < this.quoteEntries.length; idx++) {
+      const seenPhonetic = new Set<string>();
       for (const tok of this.quoteEntries[idx].tokenSet) {
         if ((df.get(tok) || 0) > 2600) continue;
         let list = this.quotePostings.get(tok);
@@ -1004,6 +1128,21 @@ export class VerifiedBibleStore {
           this.quotePostings.set(tok, list);
         }
         list.push(idx);
+
+        if (tok.length >= 5) {
+          const pk = phoneticFoldToken(tok);
+          if (pk.length >= 4 && !seenPhonetic.has(pk)) {
+            seenPhonetic.add(pk);
+            let plist = this.quotePhoneticPostings.get(pk);
+            if (!plist) {
+              plist = [];
+              this.quotePhoneticPostings.set(pk, plist);
+            }
+            if (plist.length < 1800) {
+              plist.push(idx);
+            }
+          }
+        }
       }
     }
   }
@@ -1021,14 +1160,22 @@ export class VerifiedBibleStore {
     const strictLive = options?.strictLiveMode ?? true;
     const cleanedQuery = query
       .toLowerCase()
-      .replace(/\b(?:the\s+bible\s+says|scripture\s+says|word\s+of\s+god\s+says|as\s+it\s+is\s+written|jesus\s+said|god\s+said|remember\s+the\s+verse|you\s+know\s+that\s+verse)\b/gi, ' ')
+      .replace(
+        /\b(?:the\s+bible\s+(?:says|tells\s+us|reminds\s+us|declares|promises|teaches)|scripture\s+(?:says|tells\s+us|reminds\s+us|declares)|(?:the\s+)?word\s+(?:of\s+god\s+)?(?:says|tells\s+us|reminds\s+us|declares)|as\s+it\s+is\s+written|jesus\s+said|god\s+said|paul\s+said|david\s+said|solomon\s+said|the\s+psalmist\s+(?:said|says)|the\s+apostle\s+(?:said|says)|remember\s+(?:that|the\s+verse|what)|you\s+know\s+that\s+verse|and\s+the\s+bible|church|brethren|beloved)\b/gi,
+        ' '
+      )
       .replace(/[^a-z0-9\s]/g, ' ')
       .replace(/\s+/g, ' ')
       .trim();
     if (!cleanedQuery) return [];
 
     // Do not confuse explicit hymnal instructions with Bible quotes
-    if (strictLive && /\b(?:hymn(?:al|book)?|ss&s|sacred\s+songs|stanza\s+\d|refrain)\b/i.test(query)) {
+    if (
+      strictLive &&
+      /\b(?:hymns?|hymnals?|hymn\s*books?|s\.?\s*s\.?\s*(?:&|and)\s*s\.?|ss&s|double\s+s\s+(?:and\s+)?s|sacred\s+songs?|stanza\s+\d|refrain)\b/i.test(
+        query
+      )
+    ) {
       return [];
     }
 
@@ -1048,22 +1195,113 @@ export class VerifiedBibleStore {
       }
     }
 
+    // Fast canonical lookup for stopword-heavy & universally recognized verbatim/near-verbatim Bible phrases.
+    // Verse text is still loaded strictly from the verified offline Bible pack (never fabricated).
+    const canonicalPhraseRules: Array<{
+      pattern: RegExp;
+      book: string;
+      chapter: number;
+      verse: number;
+      score: number;
+      kw: number;
+      verbatim: boolean;
+    }> = [
+      { pattern: /\bif\s+god\s+(?:be|is)\s+for\s+us\b/i, book: 'Romans', chapter: 8, verse: 31, score: 0.99, kw: 4, verbatim: true },
+      { pattern: /\b(?:do\s+not|don'?t)\s+be\s+anxious\s+(?:for|about)\s+(?:anything|nothing)\b|\bbe\s+anxious\s+for\s+nothing\b/i, book: 'Philippians', chapter: 4, verse: 6, score: 0.99, kw: 4, verbatim: true },
+      { pattern: /\bnot\s+by\s+might\s*,?\s*nor\s+by\s+power\b/i, book: 'Zechariah', chapter: 4, verse: 6, score: 0.99, kw: 4, verbatim: true },
+      { pattern: /\bthe\s+lord\s+is\s+my\s+shep(?:her|ar|er)d\b/i, book: 'Psalms', chapter: 23, verse: 1, score: 0.99, kw: 4, verbatim: true },
+      { pattern: /\bfor\s+god\s+so\s+loved\s+the\s+world\b|\bgod\s+loved\s+the\s+world\s+so\s+much\b/i, book: 'John', chapter: 3, verse: 16, score: 0.99, kw: 5, verbatim: true },
+      { pattern: /\bi\s+can\s+do\s+(?:all\s+things|everything)\s+through\s+christ\b/i, book: 'Philippians', chapter: 4, verse: 13, score: 0.99, kw: 4, verbatim: true },
+      { pattern: /\bno\s+wea?pons?\s+formed\s+against\s+(?:thee|you|me|us)\b/i, book: 'Isaiah', chapter: 54, verse: 17, score: 0.99, kw: 4, verbatim: true },
+      { pattern: /\bby\s+his\s+(?:stripes|wounds)\s+(?:we|you)\s+(?:are|were)\s+healed\b/i, book: 'Isaiah', chapter: 53, verse: 5, score: 0.99, kw: 4, verbatim: true },
+      { pattern: /\bgreater\s+is\s+he\s+(?:that|who)\s+is\s+in\s+(?:you|me|us)\b/i, book: '1 John', chapter: 4, verse: 4, score: 0.99, kw: 4, verbatim: true },
+      { pattern: /\bmy\s+grace\s+is\s+sufficient\s+for\s+(?:thee|you|me|us)\b/i, book: '2 Corinthians', chapter: 12, verse: 9, score: 0.99, kw: 4, verbatim: true },
+      { pattern: /\bbe\s+still\s+and\s+know\s+that\s+i\s+am\s+god\b/i, book: 'Psalms', chapter: 46, verse: 10, score: 0.99, kw: 4, verbatim: true },
+      { pattern: /\bthe\s+lord\s+(?:shall|will)\s+fight\s+for\s+(?:you|us|me)\b/i, book: 'Exodus', chapter: 14, verse: 14, score: 0.98, kw: 4, verbatim: true },
+      { pattern: /\bwe\s+walk\s+by\s+faith\s*,?\s*(?:and\s+)?not\s+by\s+sight\b/i, book: '2 Corinthians', chapter: 5, verse: 7, score: 0.99, kw: 4, verbatim: true },
+      { pattern: /\bi\s+will\s+never\s+leave\s+(?:thee|you)\s*,?\s*nor\s+forsake\b/i, book: 'Hebrews', chapter: 13, verse: 5, score: 0.98, kw: 4, verbatim: true },
+      { pattern: /\bwith\s+god\s+all\s+things\s+are\s+possible\b/i, book: 'Matthew', chapter: 19, verse: 26, score: 0.99, kw: 4, verbatim: true },
+      { pattern: /\bnothing\s+(?:is|shall\s+be)\s+impossible\s+with\s+god\b/i, book: 'Luke', chapter: 1, verse: 37, score: 0.99, kw: 4, verbatim: true },
+      { pattern: /\bfor\s+where\s+(?:two|2)\s+or\s+(?:three|3)\s+are\s+gathered\b/i, book: 'Matthew', chapter: 18, verse: 20, score: 0.99, kw: 4, verbatim: true },
+      { pattern: /\bgreat\s+is\s+(?:thy|your)\s+faithfulness\b/i, book: 'Lamentations', chapter: 3, verse: 23, score: 0.97, kw: 3, verbatim: true },
+      { pattern: /\bholy\s+holy\s+holy\s*,?\s*lord\s+god\s+almighty\b/i, book: 'Revelation', chapter: 4, verse: 8, score: 0.97, kw: 4, verbatim: true },
+      { pattern: /\bin\s+him\s+we\s+live\s+and\s+move\s+and\s+have\s+our\s+being\b/i, book: 'Acts', chapter: 17, verse: 28, score: 0.99, kw: 5, verbatim: true },
+      { pattern: /\bask\s+and\s+it\s+(?:shall|will)\s+be\s+given\b/i, book: 'Matthew', chapter: 7, verse: 7, score: 0.98, kw: 4, verbatim: true },
+      { pattern: /\bthis\s+is\s+the\s+day\s+(?:which\s+|that\s+)?(?:the\s+)?lord\s+(?:hath|has)\s+made\b/i, book: 'Psalms', chapter: 118, verse: 24, score: 0.98, kw: 4, verbatim: true },
+      { pattern: /\bthe\s+joy\s+of\s+the\s+lord\s+is\s+(?:your|my|our)\s+strength\b/i, book: 'Nehemiah', chapter: 8, verse: 10, score: 0.99, kw: 4, verbatim: true },
+      { pattern: /\bfor\s+where\s+your\s+treasure\s+is\b/i, book: 'Matthew', chapter: 6, verse: 21, score: 0.98, kw: 4, verbatim: true },
+      { pattern: /\b(?:whatsoever|whatever)\s+a\s+man\s+(?:soweth|sows)\b/i, book: 'Galatians', chapter: 6, verse: 7, score: 0.98, kw: 4, verbatim: true },
+      { pattern: /\bdelight\s+(?:thyself|yourself)\s+(?:also\s+)?in\s+the\s+lord\b/i, book: 'Psalms', chapter: 37, verse: 4, score: 0.98, kw: 4, verbatim: true },
+      { pattern: /\bthe\s+truth\s+(?:shall|will)\s+(?:make|set)\s+you\s+free\b/i, book: 'John', chapter: 8, verse: 32, score: 0.98, kw: 4, verbatim: true },
+      { pattern: /\bfaith\s+without\s+works\s+is\s+dead\b/i, book: 'James', chapter: 2, verse: 26, score: 0.98, kw: 4, verbatim: true },
+      { pattern: /\ball\s+things\s+work\s+together\s+for\s+good\b/i, book: 'Romans', chapter: 8, verse: 28, score: 0.99, kw: 4, verbatim: true },
+      { pattern: /\b(?:the\s+)?wages\s+of\s+sin\s+is\s+death\b/i, book: 'Romans', chapter: 6, verse: 23, score: 0.99, kw: 4, verbatim: true },
+      { pattern: /\ball\s+have\s+sinned\s+and\s+(?:come|fall)\s+short\b/i, book: 'Romans', chapter: 3, verse: 23, score: 0.99, kw: 4, verbatim: true },
+      { pattern: /\bi\s+am\s+the\s+way\s*,?\s*the\s+truth\s*,?\s*and\s+the\s+life\b/i, book: 'John', chapter: 14, verse: 6, score: 0.99, kw: 4, verbatim: true },
+      { pattern: /\brejoice\s+in\s+the\s+lord\s+always\b/i, book: 'Philippians', chapter: 4, verse: 4, score: 0.97, kw: 3, verbatim: true },
+      { pattern: /\bpray\s+without\s+ceasing\b/i, book: '1 Thessalonians', chapter: 5, verse: 17, score: 0.97, kw: 3, verbatim: true },
+      { pattern: /\bin\s+everything\s+give\s+thanks\b/i, book: '1 Thessalonians', chapter: 5, verse: 18, score: 0.97, kw: 3, verbatim: true },
+      { pattern: /\blet\s+there\s+be\s+light\b/i, book: 'Genesis', chapter: 1, verse: 3, score: 0.96, kw: 3, verbatim: true },
+      { pattern: /\bi\s+am\s+that\s+i\s+am\b/i, book: 'Exodus', chapter: 3, verse: 14, score: 0.96, kw: 3, verbatim: true },
+      { pattern: /\bgod\s+is\s+our\s+refuge\s+and\s+strength\b/i, book: 'Psalms', chapter: 46, verse: 1, score: 0.98, kw: 4, verbatim: true },
+      { pattern: /\bmore\s+than\s+conquerors\s+through\s+him\b/i, book: 'Romans', chapter: 8, verse: 37, score: 0.99, kw: 4, verbatim: true },
+      { pattern: /\bfear\s+(?:thou\s+)?not\s*,?\s*for\s+i\s+am\s+with\s+(?:thee|you)\b|\bbe\s+not\s+dismayed\s*,?\s*for\s+i\s+am\s+(?:thy|your)\s+god\b/i, book: 'Isaiah', chapter: 41, verse: 10, score: 0.99, kw: 4, verbatim: true },
+      { pattern: /\bbe\s+strong\s+and\s+(?:of\s+(?:a\s+)?good\s+courage|courageous)\b/i, book: 'Joshua', chapter: 1, verse: 9, score: 0.97, kw: 4, verbatim: true },
+      { pattern: /\b(?:love\s+is\s+patient\s*,?\s*love\s+is\s+kind|charity\s+suffereth\s+long)\b/i, book: '1 Corinthians', chapter: 13, verse: 4, score: 0.98, kw: 4, verbatim: true },
+      { pattern: /\bthe\s+thief\s+(?:cometh|comes)\s+(?:not\s*,?\s*but|only)\s+(?:for\s+)?to\s+steal\b/i, book: 'John', chapter: 10, verse: 10, score: 0.99, kw: 4, verbatim: true },
+      { pattern: /\bhe\s+(?:that|who)\s+(?:dwelleth|dwells)\s+in\s+the\s+secret\s+place\b/i, book: 'Psalms', chapter: 91, verse: 1, score: 0.99, kw: 4, verbatim: true },
+      { pattern: /\bi\s+will\s+lift\s+up\s+(?:mine|my)\s+eyes\s+(?:unto|to)\s+the\s+hills\b/i, book: 'Psalms', chapter: 121, verse: 1, score: 0.99, kw: 4, verbatim: true },
+      { pattern: /\bthe\s+name\s+of\s+the\s+lord\s+is\s+a\s+strong\s+tower\b/i, book: 'Proverbs', chapter: 18, verse: 10, score: 0.99, kw: 4, verbatim: true },
+      { pattern: /\bcasting\s+all\s+your\s+(?:care|anxieties|anxiety)\s+(?:upon|on)\s+him\b/i, book: '1 Peter', chapter: 5, verse: 7, score: 0.98, kw: 4, verbatim: true },
+      { pattern: /\bcall\s+(?:unto|to)\s+me\s+and\s+i\s+will\s+answer\s+(?:thee|you)\b/i, book: 'Jeremiah', chapter: 33, verse: 3, score: 0.99, kw: 4, verbatim: true },
+    ];
+
+    const canonicalHits: BibleQuoteMatch[] = [];
+    for (const rule of canonicalPhraseRules) {
+      if (rule.pattern.test(query)) {
+        const rec =
+          this.lookupVerse(rule.book, rule.chapter, rule.verse, preferredTranslation) ||
+          this.lookupVerse(rule.book, rule.chapter, rule.verse, 'KJV') ||
+          this.lookupVerse(rule.book, rule.chapter, rule.verse, 'BSB');
+        if (rec) {
+          canonicalHits.push({
+            ...rec,
+            score: rule.score,
+            matchedKeywords: rule.kw,
+            matchType: rule.verbatim ? 'verbatim_quote' : 'paraphrase_quote',
+          });
+        }
+      }
+    }
+
     const isFamousShortPhrase =
-      /\b(?:jesus\s+wept|be\s+still\s+and\s+know|my\s+shepherd|no\s+weapon\s+formed|so\s+loved\s+the\s+world|love\s+is\s+patient|charity\s+suffereth|all\s+things\s+work\s+together|greater\s+is\s+he|faith\s+without\s+works|pray\s+without\s+ceasing|iron\s+sharpens?\s+iron|iron\s+sharpeneth\s+iron|do\s+all\s+things\s+through\s+christ)\b/i.test(
+      canonicalHits.length > 0 ||
+      /\b(?:jesus\s+wept|be\s+still\s+and\s+know|my\s+shep(?:her|ar|er)d|no\s+wea?pons?\s+formed|so\s+loved\s+the\s+world|love\s+is\s+patient|charity\s+suffereth|all\s+things\s+work\s+together|greater\s+is\s+he|faith\s+without\s+works|pray\s+without\s+ceasing|iron\s+sharpen(?:s|eth)?\s+iron|do\s+all\s+things\s+through\s+christ|green\s+pastures|still\s+waters|valley\s+of\s+the\s+shadow|fear\s+no\s+evil|cup\s+(?:runneth\s+over|overflows)|goodness\s+and\s+mercy|mustard\s+seed|armor\s+of\s+god|armour\s+of\s+god|secret\s+place|shadow\s+of\s+the\s+almighty|fearfully\s+and\s+wonderfully|new\s+creat(?:ion|ure)|living\s+sacrifice|renewing\s+of\s+your\s+mind|no\s+condemnation|more\s+than\s+conquerors|lamp\s+unto\s+my\s+feet|lamp\s+to\s+my\s+feet|weeping\s+may\s+endure|joy\s+(?:cometh|comes)\s+in\s+the\s+morning|joy\s+of\s+the\s+lord|clean\s+heart|broken\s+heart|still\s+small\s+voice|strong\s+and\s+courageous|battle\s+is\s+the\s+lord|battle\s+belongs\s+to|silver\s+and\s+gold|every\s+knee\s+shall\s+bow|cheerful\s+giver|windows\s+of\s+heaven|two\s+or\s+three\s+are\s+gathered|draw\s+near\s+to\s+god|resist\s+the\s+devil|bread\s+of\s+life|light\s+of\s+the\s+world|salt\s+of\s+the\s+earth|way\s+the\s+truth|truth\s+shall\s+set\s+you\s+free|truth\s+will\s+set\s+you\s+free|by\s+his\s+stripes|wages\s+of\s+sin|alpha\s+and\s+(?:the\s+)?omega|spirit\s+of\s+fear|sound\s+mind|two[-\s]edged\s+sword|wings\s+(?:like|as)\s+eagles|abundant\s+life|steal\s+kill\s+and\s+destroy|narrow\s+(?:gate|way)|born\s+again|lift\s+(?:up\s+)?my\s+eyes|thousand\s+shall\s+fall|nothing\s+(?:is|shall\s+be)\s+impossible|peace\s+(?:that|which)\s+(?:passeth|passes|surpasses|transcends)|seek\s+(?:ye\s+)?first\s+the\s+kingdom|(?:be\s+)?anxious\s+(?:for|about)\s+(?:nothing|anything)|if\s+god\s+(?:be|is)\s+for\s+us|great\s+is\s+(?:thy|your)\s+faithfulness|holy\s+holy\s+holy|do\s+not\s+worry\s+about|cast\s+(?:all\s+)?your\s+(?:care|cares|anxiet))\b/i.test(
         query
       );
 
-    if (strictLive && conceptGroups.length < 3 && !isFamousShortPhrase) {
+    // Avoid surfacing Bible suggestions on casual everyday greetings/chatter
+    if (
+      strictLive &&
+      !isFamousShortPhrase &&
+      /^(?:good\s+(?:morning|afternoon|evening)|hello|hi\s+everyone|welcome\s+(?:everyone|to|back)|thank\s+you(?:\s+very\s+much|\s+jesus|\s+lord)?|how\s+are\s+you|please\s+(?:be\s+seated|sit\s+down|stand\s+up)|clap\s+your\s+hands|hallelujah|praise\s+the\s+lord|god\s+bless\s+you|amen|check\s+one\s+two|testing\s+testing)[\s.!?,]*$/i.test(
+        query.trim()
+      )
+    ) {
       return [];
     }
-    if (!strictLive && conceptGroups.length === 0) {
+
+    if (!strictLive && conceptGroups.length === 0 && canonicalHits.length === 0) {
+      return [];
+    }
+    if (strictLive && conceptGroups.length < 2 && !isFamousShortPhrase) {
       return [];
     }
 
     this.ensureQuoteIndex();
     const totalDocs = Math.max(1, this.quoteEntries.length);
 
-    // Gather candidate verse indices with hit count across query concept groups
+    // Gather candidate verse indices with hit count across query concept groups (with phonetic fallback for accents/ASR)
     const candidateConceptHits = new Map<number, number>();
     let indexedConceptCount = 0;
     for (const grp of conceptGroups) {
@@ -1077,10 +1315,41 @@ export class VerifiedBibleStore {
           hitDocsForGroup.add(postings[i]);
         }
       }
+      if (!groupIndexed) {
+        for (const tok of grp) {
+          if (tok.length < 5) continue;
+          const pk = phoneticFoldToken(tok);
+          const pPostings = pk.length >= 4 ? this.quotePhoneticPostings.get(pk) : undefined;
+          if (!pPostings) continue;
+          groupIndexed = true;
+          for (let i = 0; i < pPostings.length; i++) {
+            hitDocsForGroup.add(pPostings[i]);
+          }
+        }
+      }
       if (groupIndexed) indexedConceptCount++;
       for (const docIdx of hitDocsForGroup) {
         candidateConceptHits.set(docIdx, (candidateConceptHits.get(docIdx) || 0) + 1);
       }
+    }
+
+    let totalQueryIdf = 0;
+    const groupIdfs = conceptGroups.map((grp) => {
+      let bestDf = totalDocs;
+      for (const tok of grp) {
+        const d = this.quoteDf.get(tok);
+        if (d && d < bestDf) bestDf = d;
+      }
+      const idf = Math.log(totalDocs / (1 + bestDf));
+      totalQueryIdf += idf;
+      return idf;
+    });
+
+    // For 2-word live queries, require a famous phrase OR two genuinely distinctive biblical words
+    const allowTwoConceptLive =
+      isFamousShortPhrase || (indexedConceptCount >= 2 && totalQueryIdf >= 10.5);
+    if (strictLive && conceptGroups.length === 2 && !allowTwoConceptLive) {
+      return [];
     }
 
     const minCandidateHits = isFamousShortPhrase
@@ -1100,17 +1369,30 @@ export class VerifiedBibleStore {
       }
     }
 
-    let totalQueryIdf = 0;
-    const groupIdfs = conceptGroups.map((grp) => {
-      let bestDf = totalDocs;
-      for (const tok of grp) {
-        const d = this.quoteDf.get(tok);
-        if (d && d < bestDf) bestDf = d;
+    const cleanedWords = cleanedQuery.split(' ').filter(Boolean);
+    const embeddedWindows: string[] = [];
+    if (cleanedWords.length >= 6) {
+      const winSize = 5;
+      for (let i = 0; i <= cleanedWords.length - winSize; i++) {
+        const w = cleanedWords.slice(i, i + winSize).join(' ');
+        if (w.length >= 22) embeddedWindows.push(w);
       }
-      const idf = Math.log(totalDocs / (1 + bestDf));
-      totalQueryIdf += idf;
-      return idf;
-    });
+    }
+
+    const canonicalPrioritySet = new Set([
+      'Matthew|17|20', 'Matthew|6|33', 'Matthew|7|7', 'Matthew|18|20', 'Matthew|19|26',
+      'Matthew|11|28', 'Matthew|28|19', 'Matthew|5|14', 'Matthew|6|21',
+      'John|3|16', 'John|1|1', 'John|8|32', 'John|10|10', 'John|14|6', 'John|15|5',
+      'Psalms|23|1', 'Psalms|23|2', 'Psalms|23|4', 'Psalms|27|1', 'Psalms|30|5',
+      'Psalms|37|4', 'Psalms|46|1', 'Psalms|46|10', 'Psalms|91|1', 'Psalms|118|24', 'Psalms|119|105',
+      'Proverbs|3|5', 'Proverbs|18|10', 'Proverbs|22|6',
+      'Isaiah|40|31', 'Isaiah|41|10', 'Isaiah|53|5', 'Isaiah|54|17',
+      'Jeremiah|29|11', 'Lamentations|3|23', 'Genesis|1|1', 'Joshua|1|9', 'Nehemiah|8|10',
+      'Romans|3|23', 'Romans|6|23', 'Romans|8|1', 'Romans|8|28', 'Romans|8|31', 'Romans|8|37', 'Romans|12|2',
+      '1 Corinthians|13|4', '2 Corinthians|5|7', '2 Corinthians|5|17', '2 Corinthians|12|9',
+      'Ephesians|2|8', 'Ephesians|6|12', 'Philippians|4|4', 'Philippians|4|6', 'Philippians|4|7', 'Philippians|4|13',
+      '2 Timothy|1|7', 'Hebrews|11|1', 'Hebrews|13|5', 'James|1|5', 'James|2|26', '1 John|4|4', 'Revelation|4|8',
+    ]);
 
     const scored: Array<{ entry: QuoteIndexEntry; score: number; rawScore: number; matchedKeywords: number; verbatim: boolean }> = [];
 
@@ -1129,11 +1411,31 @@ export class VerifiedBibleStore {
           if (entry.tokenSet.has(grp[0])) {
             exactStemHits++;
           }
+        } else {
+          // Check accent/ASR phonetic match against entry tokens
+          const hitPhonetic = grp.some((tok) => {
+            if (tok.length < 5) return false;
+            const pk = phoneticFoldToken(tok);
+            if (pk.length < 4) return false;
+            for (const et of entry.tokenSet) {
+              if (et.length >= 5 && phoneticFoldToken(et) === pk) return true;
+            }
+            return false;
+          });
+          if (hitPhonetic) {
+            matchedCount++;
+            matchedIdf += groupIdfs[g] * 0.85;
+          }
         }
       }
 
       if (strictLive) {
-        const minReq = isFamousShortPhrase ? 2 : conceptGroups.length >= 6 ? 4 : 3;
+        const minReq =
+          isFamousShortPhrase || (conceptGroups.length === 2 && allowTwoConceptLive)
+            ? 2
+            : conceptGroups.length >= 6
+            ? 4
+            : 3;
         if (matchedCount < minReq) continue;
       }
 
@@ -1143,8 +1445,10 @@ export class VerifiedBibleStore {
       }
 
       const exactSubstring =
-        cleanedQuery.length >= 14 &&
-        (entry.kjvLower.includes(cleanedQuery) || entry.bsbLower.includes(cleanedQuery));
+        (cleanedQuery.length >= 11 &&
+          (entry.kjvLower.includes(cleanedQuery) || entry.bsbLower.includes(cleanedQuery))) ||
+        (embeddedWindows.length > 0 &&
+          embeddedWindows.some((win) => entry.kjvLower.includes(win) || entry.bsbLower.includes(win)));
 
       const conceptCoverage = matchedCount / Math.max(1, conceptGroups.length);
       const idfCoverage = totalQueryIdf > 0 ? matchedIdf / totalQueryIdf : conceptCoverage;
@@ -1164,16 +1468,21 @@ export class VerifiedBibleStore {
         bigramRatio * 0.18 +
         exactBonus +
         verseCoverageBonus +
-        (exactSubstring ? 0.14 : 0);
+        (exactSubstring ? 0.18 : 0);
+
+      if (exactSubstring && matchedCount >= 3) {
+        score = Math.max(score, 0.91);
+      }
 
       if (strictLive && conceptGroups.length <= 4 && bigramHits === 0 && !exactSubstring) {
         if (idfCoverage < 0.72) score *= 0.82;
       }
 
+      const isCanonical = canonicalPrioritySet.has(`${entry.book}|${entry.chapter}|${entry.verse}`);
       const isVerbatim = exactSubstring || (conceptCoverage >= 0.82 && bigramRatio >= 0.5);
-      const rawScore = score + (exactSubstring ? 0.15 : 0);
+      const rawScore = score + (exactSubstring ? 0.15 : 0) + (isCanonical ? 0.025 : 0);
       const clamped = Math.min(0.99, Number(score.toFixed(2)));
-      const minThreshold = strictLive ? 0.54 : 0.36;
+      const minThreshold = strictLive ? 0.48 : 0.36;
       if (clamped >= minThreshold) {
         scored.push({
           entry,
@@ -1193,12 +1502,25 @@ export class VerifiedBibleStore {
     );
 
     const results: BibleQuoteMatch[] = [];
-    for (const item of scored.slice(0, limit)) {
+    const seenRefs = new Set<string>();
+    for (const hit of canonicalHits) {
+      const refKey = `${hit.book}|${hit.chapter}|${hit.verse}`;
+      if (seenRefs.has(refKey)) continue;
+      seenRefs.add(refKey);
+      results.push(hit);
+      if (results.length >= limit) break;
+    }
+
+    for (const item of scored) {
+      if (results.length >= limit) break;
+      const refKey = `${item.entry.book}|${item.entry.chapter}|${item.entry.verse}`;
+      if (seenRefs.has(refKey)) continue;
       const rec =
         this.lookupVerse(item.entry.book, item.entry.chapter, item.entry.verse, preferredTranslation) ||
         this.lookupVerse(item.entry.book, item.entry.chapter, item.entry.verse, 'KJV') ||
         this.lookupVerse(item.entry.book, item.entry.chapter, item.entry.verse, 'BSB');
       if (rec) {
+        seenRefs.add(refKey);
         results.push({
           ...rec,
           score: item.score,

@@ -61,9 +61,16 @@ const isElectronEnv =
 interface AudioCapturePanelProps {
   activeChannel: AudioChannelRole;
   onChannelChange: (channel: AudioChannelRole) => void;
-  onTranscriptReceived: (text: string, channel: AudioChannelRole, isFinal: boolean) => void;
+  onTranscriptReceived: (
+    text: string,
+    channel: AudioChannelRole,
+    isFinal: boolean,
+    refinementId?: string
+  ) => void;
   onInterimTranscript?: (text: string, channel: AudioChannelRole, runCueCheck?: boolean) => void;
+  onRefineTranscript?: (text: string, channel: AudioChannelRole, refinementId: string) => void;
   onListeningStateChange?: (listening: boolean) => void;
+  dictionaryTerms?: string[];
   externalToggleSignal?: number;
 }
 
@@ -72,7 +79,9 @@ export function AudioCapturePanel({
   onChannelChange,
   onTranscriptReceived,
   onInterimTranscript,
+  onRefineTranscript,
   onListeningStateChange,
+  dictionaryTerms = [],
   externalToggleSignal = 0,
 }: AudioCapturePanelProps) {
   const [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
@@ -98,6 +107,12 @@ export function AudioCapturePanel({
 
   const onInterimRef = useRef(onInterimTranscript);
   onInterimRef.current = onInterimTranscript;
+
+  const onRefineRef = useRef(onRefineTranscript);
+  onRefineRef.current = onRefineTranscript;
+
+  const dictionaryTermsRef = useRef(dictionaryTerms);
+  dictionaryTermsRef.current = dictionaryTerms;
 
   const isStreamingRef = useRef(false);
   const wsRef = useRef<WebSocket | null>(null);
@@ -160,9 +175,21 @@ export function AudioCapturePanel({
     }
   }
 
-  function queueFinalFragment(fragment: string) {
+  function queueFinalFragment(fragment: string, refinementId?: string) {
     const clean = fragment.trim();
     if (!clean) return;
+
+    // Whisper sidecar emits complete utterances with a refinementId so background
+    // accent-sensitive passes can update the exact transcript entry in place.
+    if (refinementId) {
+      flushTranscriptBuffer();
+      if (!isDuplicateRecent(clean)) {
+        lastDispatchedRef.current = { text: clean, at: Date.now() };
+        onTranscriptRef.current(clean, activeChannelRef.current, true, refinementId);
+      }
+      return;
+    }
+
     finalBufferRef.current = `${finalBufferRef.current} ${clean}`.trim();
     if (flushTimerRef.current) clearTimeout(flushTimerRef.current);
 
@@ -373,6 +400,16 @@ export function AudioCapturePanel({
           if (targetEngine === 'local_whisper') {
             setWsConnected(true);
             setErrorMsg(null);
+            try {
+              ws.send(
+                JSON.stringify({
+                  type: 'config',
+                  dictionary: dictionaryTermsRef.current || [],
+                })
+              );
+            } catch {
+              // ignore config send errors on transient close
+            }
           }
         };
 
@@ -383,14 +420,19 @@ export function AudioCapturePanel({
               return;
             }
             setErrorMsg(
-              'Offline Whisper sidecar not running at ws://127.0.0.1:8765. Start the GLORYFLOW Desktop .exe (or run python desktop/whisper-sidecar.py) to use fast offline transcription.'
+              'Offline Whisper sidecar not running at ws://127.0.0.1:8765. Start the GLORYFLOW Desktop .exe (or run python desktop/whisper-sidecar.py) to use dual-stage offline transcription.'
             );
           }
         };
 
         ws.onmessage = (event) => {
           try {
-            const msg = JSON.parse(event.data) as { type: string; text?: string; message?: string };
+            const msg = JSON.parse(event.data) as {
+              type: string;
+              text?: string;
+              message?: string;
+              refinementId?: string;
+            };
             if (msg.type === 'connected') {
               setWsConnected(true);
               setErrorMsg(null);
@@ -401,7 +443,9 @@ export function AudioCapturePanel({
             } else if (msg.type === 'final' && msg.text) {
               setInterimText('');
               emitLiveInterim('');
-              queueFinalFragment(msg.text);
+              queueFinalFragment(msg.text, msg.refinementId);
+            } else if (msg.type === 'refine' && msg.text && msg.refinementId) {
+              onRefineRef.current?.(msg.text.trim(), activeChannelRef.current, msg.refinementId);
             } else if (msg.type === 'error' && msg.message) {
               setErrorMsg(msg.message);
             }
@@ -579,7 +623,7 @@ export function AudioCapturePanel({
             className="w-full bg-[#0B0D11] border border-white/10 rounded-md px-2.5 py-1.5 text-xs text-[#D4A853] font-medium"
           >
             <option value="instant_local">Instant Browser / OS Voice (~120ms)</option>
-            <option value="local_whisper">Fast Offline Whisper (.exe Sidecar)</option>
+            <option value="local_whisper">Dual-Stage Offline Whisper (Large-v3-Turbo + Base)</option>
             <option value="gemini_live">Gemini Live Cloud (3.5)</option>
           </select>
         </div>

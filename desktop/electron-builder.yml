@@ -17,6 +17,7 @@ files:
   - dist-server/**/*
   - data/**/*
   - desktop/main.cjs
+  - desktop/preload.cjs
   - desktop/whisper-sidecar.py
   - package.json
   - "!node_modules/vite/**"

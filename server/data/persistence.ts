@@ -92,6 +92,7 @@ export interface PersistedStoreData {
   transcripts: TranscriptEntry[];
   customSongs: SongRecord[];
   customVerses: BibleVerseRecord[];
+  autonomyDefaultVersion?: number;
 }
 
 const DATA_DIR = process.env.GLORYFLOW_DATA_DIR
@@ -129,7 +130,7 @@ export function createInitialStoreData(): PersistedStoreData {
       worshipIntensity: 24,
       stageConfidence: 0.94,
       ambiguityNote: null,
-      autonomyMode: 'autonomous',
+      autonomyMode: 'assisted',
       engineMode: 'cloud_priority',
       targetProjectionLanguage: 'English',
       dualTranslationEnabled: false,
@@ -287,6 +288,7 @@ export function createInitialStoreData(): PersistedStoreData {
     transcripts: [],
     customSongs: [],
     customVerses: [],
+    autonomyDefaultVersion: 2,
   };
 }
 
@@ -295,10 +297,19 @@ export function loadPersistedStore(): PersistedStoreData {
     if (fs.existsSync(STORE_PATH)) {
       const raw = fs.readFileSync(STORE_PATH, 'utf-8');
       const parsed = JSON.parse(raw) as PersistedStoreData;
-      return {
+      const merged: PersistedStoreData = {
         ...createInitialStoreData(),
         ...parsed,
       };
+      if ((parsed.autonomyDefaultVersion ?? 0) < 2) {
+        merged.serviceState = {
+          ...merged.serviceState,
+          autonomyMode: 'assisted',
+        };
+        merged.autonomyDefaultVersion = 2;
+        savePersistedStore(merged);
+      }
+      return merged;
     }
   } catch (err) {
     console.warn('Could not read persisted store, initializing fresh store:', err);

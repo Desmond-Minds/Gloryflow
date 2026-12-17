@@ -1,5 +1,17 @@
-import { useState } from 'react';
-import { BookA, Cpu, Download, Monitor, Palette, Plus, Sparkles } from 'lucide-react';
+import { useCallback, useEffect, useState } from 'react';
+import {
+  BookA,
+  Cpu,
+  Download,
+  FileText,
+  FolderOpen,
+  HardDrive,
+  Monitor,
+  Palette,
+  Plus,
+  RefreshCw,
+  Sparkles,
+} from 'lucide-react';
 import type {
   AIEngineMode,
   AutonomyMode,
@@ -11,6 +23,40 @@ import type {
   VisualTheme,
 } from '../../shared/types.ts';
 
+declare global {
+  interface Window {
+    gloryflowDesktop?: {
+      isDesktop?: boolean;
+      openEnvFile: () => Promise<{ ok: boolean; path?: string; error?: string }>;
+      openEnvFolder: () => Promise<{ ok: boolean; path?: string }>;
+    };
+  }
+}
+
+interface LocalOpenSourceStatus {
+  ollama: {
+    running: boolean;
+    url: string;
+    models: string[];
+    activeModel: string | null;
+  };
+  stableDiffusion: {
+    running: boolean;
+    url: string;
+    models: string[];
+    activeModel: string | null;
+  };
+  comfyUi: {
+    running: boolean;
+    url: string;
+  };
+  whisper: {
+    accurateModel: string;
+    fastModel: string;
+    language: string;
+  };
+}
+
 interface SettingsViewProps {
   serviceState: ServiceState;
   providers: ProviderModelOption[];
@@ -21,6 +67,7 @@ interface SettingsViewProps {
   onProjectSlide: (slide: ProjectionSlide, target?: 'live' | 'preview') => Promise<void>;
   onAddDictionaryEntry: (entry: { term: string; pronunciationHint: string; category: DictionaryEntry['category'] }) => Promise<void>;
   onOpenStageWindow: () => void;
+  onReloadEnv: () => Promise<{ ok: boolean; loadedFrom?: string | null }>;
 }
 
 const CATEGORIES: Array<{ key: IntelligenceCategory; label: string }> = [
@@ -42,6 +89,7 @@ export function SettingsView({
   onProjectSlide,
   onAddDictionaryEntry,
   onOpenStageWindow,
+  onReloadEnv,
 }: SettingsViewProps) {
   const [term, setTerm] = useState('');
   const [hint, setHint] = useState('');
@@ -53,6 +101,70 @@ export function SettingsView({
   const [visualStatus, setVisualStatus] = useState<string | null>(null);
   const [downloadingBundle, setDownloadingBundle] = useState(false);
   const [bundleStatus, setBundleStatus] = useState<string | null>(null);
+  const [reloadingEnv, setReloadingEnv] = useState(false);
+  const [envStatus, setEnvStatus] = useState<string | null>(null);
+  const [localStatus, setLocalStatus] = useState<LocalOpenSourceStatus | null>(null);
+  const [loadingLocalStatus, setLoadingLocalStatus] = useState(false);
+
+  const isDesktopApp = Boolean(typeof window !== 'undefined' && window.gloryflowDesktop?.isDesktop);
+
+  const fetchLocalStatus = useCallback(async () => {
+    setLoadingLocalStatus(true);
+    try {
+      const resp = await fetch('/api/ai/local-status');
+      if (resp.ok) {
+        setLocalStatus((await resp.json()) as LocalOpenSourceStatus);
+      }
+    } catch {
+      // ignore transient network error
+    } finally {
+      setLoadingLocalStatus(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void fetchLocalStatus();
+  }, [fetchLocalStatus]);
+
+  async function handleOpenEnvFile() {
+    if (!window.gloryflowDesktop?.openEnvFile) return;
+    setEnvStatus(null);
+    const res = await window.gloryflowDesktop.openEnvFile();
+    if (res.ok) {
+      setEnvStatus(
+        res.path
+          ? `Opened ${res.path}. Save your changes, then click Reload Config.`
+          : 'Opened local .env file. Save your changes, then click Reload Config.'
+      );
+    } else {
+      setEnvStatus(res.error || 'Could not open .env file.');
+    }
+  }
+
+  async function handleOpenEnvFolder() {
+    if (!window.gloryflowDesktop?.openEnvFolder) return;
+    await window.gloryflowDesktop.openEnvFolder();
+  }
+
+  async function handleReloadConfigClick() {
+    setReloadingEnv(true);
+    setEnvStatus(null);
+    try {
+      const res = await onReloadEnv();
+      await fetchLocalStatus();
+      if (res.ok) {
+        setEnvStatus(
+          res.loadedFrom
+            ? `Config reloaded from ${res.loadedFrom} — provider status updated.`
+            : 'Config reloaded — provider status updated.'
+        );
+      } else {
+        setEnvStatus('Unable to reload config right now.');
+      }
+    } finally {
+      setReloadingEnv(false);
+    }
+  }
 
   async function handleDownloadBundle() {
     setDownloadingBundle(true);
@@ -157,9 +269,9 @@ export function SettingsView({
                 }
                 className="w-full bg-[#0B0D11] border border-white/10 rounded px-3 py-2 text-xs text-white"
               >
-                <option value="autonomous">Autonomous Director (Auto-Project Verified Cues)</option>
-                <option value="assisted">Assisted Mode (Auto Lyrics, Queue Quotes & Scripture)</option>
-                <option value="manual">Manual Control (AI Prepares Preview Only)</option>
+                <option value="assisted">Assisted Mode (Suggest First — Click Go Live)</option>
+                <option value="autonomous">Automatic Mode (Auto-Project Verified Cues Live)</option>
+                <option value="manual">Manual Control (Prepare Preview Only)</option>
               </select>
             </div>
           </div>
@@ -245,8 +357,43 @@ export function SettingsView({
                   </span>
                 </div>
                 <p className="text-[11px] text-neutral-400 leading-relaxed">
-                  Built-in Offline Sanctuary Art, Extractive Sermon Summarization, 20 offline Bibles, 9,572 hymns &amp; SS&amp;S, Bible quote detection, and Offline Whisper work immediately with zero keys. You can also connect local open-source <span className="text-neutral-200">Ollama</span> / <span className="text-neutral-200">Stable Diffusion Forge</span> 100% offline, or add cloud keys in <span className="font-mono text-neutral-200">%AppData%\gloryflow-ai\.env</span> and restart.
+                  Built-in Offline Sanctuary Art, Extractive Sermon Summarization, 20 offline Bibles, 9,572 hymns &amp; SS&amp;S, Bible quote detection, and Dual-Stage Offline Whisper work immediately with zero keys. You can also connect local open-source <span className="text-neutral-200">Ollama</span> / <span className="text-neutral-200">Stable Diffusion Forge</span> 100% offline, or paste cloud keys into <span className="font-mono text-neutral-200">%AppData%\gloryflow-ai\.env</span> and click <span className="text-neutral-200">Reload Config</span> (no restart needed).
                 </p>
+                <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                  {isDesktopApp && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={handleOpenEnvFile}
+                        className="px-2.5 py-1.5 rounded bg-[#D4A853] hover:bg-[#e1b96b] text-[#0B0D11] text-[11px] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
+                      >
+                        <FileText className="w-3.5 h-3.5" />
+                        Open .env in Notepad
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleOpenEnvFolder}
+                        className="px-2.5 py-1.5 rounded bg-white/10 hover:bg-white/15 border border-white/10 text-neutral-200 text-[11px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap"
+                      >
+                        <FolderOpen className="w-3.5 h-3.5" />
+                        Open Folder
+                      </button>
+                    </>
+                  )}
+                  <button
+                    type="button"
+                    disabled={reloadingEnv}
+                    onClick={handleReloadConfigClick}
+                    className="px-2.5 py-1.5 rounded bg-white/10 hover:bg-white/15 border border-white/15 text-white text-[11px] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap disabled:opacity-60"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${reloadingEnv ? 'animate-spin' : ''}`} />
+                    {reloadingEnv ? 'Reloading…' : 'Reload Config'}
+                  </button>
+                </div>
+                <p className="text-[10px] text-neutral-500">
+                  For security, API keys are stored in your local <span className="font-mono text-neutral-300">.env</span> file rather than browser fields.
+                </p>
+                {envStatus && <p className="text-[11px] text-emerald-400">{envStatus}</p>}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
                   {providerKeyGuides.map((g) => (
                     <div
@@ -339,6 +486,112 @@ export function SettingsView({
               />
             </div>
           </div>
+        </section>
+
+        {/* Local Open-Source AI Models (100% Offline, Free) */}
+        <section className="bg-[#12151D] border border-white/10 rounded-lg p-5 space-y-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/8 pb-3">
+            <h3 className="text-sm font-semibold text-white inline-flex items-center gap-2">
+              <HardDrive className="w-4 h-4 text-[#D4A853]" />
+              Local Open-Source AI Models (100% Offline, Free)
+            </h3>
+            <button
+              type="button"
+              disabled={loadingLocalStatus}
+              onClick={fetchLocalStatus}
+              className="px-2.5 py-1 rounded bg-white/10 hover:bg-white/15 border border-white/10 text-[11px] font-medium text-neutral-200 inline-flex items-center gap-1.5 disabled:opacity-60"
+            >
+              <RefreshCw className={`w-3 h-3 ${loadingLocalStatus ? 'animate-spin' : ''}`} />
+              Refresh Status
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+            <div className="bg-[#0B0D11] border border-white/10 rounded p-3 space-y-1">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-white">Dual-Stage Whisper STT</span>
+                <span className="text-[10px] font-semibold text-emerald-400">Bundled (.exe)</span>
+              </div>
+              <p className="text-[11px] text-neutral-300">
+                {localStatus?.whisper.fastModel || 'faster-whisper-base (220ms live interim)'}
+              </p>
+              <p className="text-[10px] text-neutral-400">
+                {localStatus?.whisper.accurateModel || 'faster-whisper-large-v3-turbo (99-lang accent-sensitive)'} · Lang:{' '}
+                <span className="text-neutral-200 font-mono">{localStatus?.whisper.language || 'en'}</span>
+              </p>
+            </div>
+
+            <div className="bg-[#0B0D11] border border-white/10 rounded p-3 space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-white">Ollama (Local LLM)</span>
+                <span
+                  className={`text-[10px] font-semibold ${
+                    localStatus?.ollama.running ? 'text-emerald-400' : 'text-neutral-500'
+                  }`}
+                >
+                  {localStatus?.ollama.running ? 'Connected' : 'Not running'}
+                </span>
+              </div>
+              {localStatus?.ollama.running && localStatus.ollama.models.length > 0 ? (
+                <select
+                  aria-label="Active Ollama Model"
+                  value={localStatus.ollama.activeModel || localStatus.ollama.models[0]}
+                  onChange={async (e) => {
+                    await onUpdateSettings({ ollamaModel: e.target.value });
+                    await fetchLocalStatus();
+                  }}
+                  className="w-full bg-[#12151D] border border-white/10 rounded px-2 py-1 text-[11px] text-white"
+                >
+                  {localStatus.ollama.models.map((m) => (
+                    <option key={m} value={m}>
+                      {m}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <p className="text-[10px] text-neutral-400 leading-relaxed">
+                  Install Ollama and run{' '}
+                  <span className="font-mono text-neutral-200">ollama pull qwen2.5:7b</span> or{' '}
+                  <span className="font-mono text-neutral-200">gemma3:4b</span> for high-intelligence offline summaries.
+                </p>
+              )}
+            </div>
+
+            <div className="bg-[#0B0D11] border border-white/10 rounded p-3 space-y-1">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-white">Stable Diffusion Forge</span>
+                <span
+                  className={`text-[10px] font-semibold ${
+                    localStatus?.stableDiffusion.running ? 'text-emerald-400' : 'text-neutral-500'
+                  }`}
+                >
+                  {localStatus?.stableDiffusion.running
+                    ? `Connected (${localStatus.stableDiffusion.models.length} models)`
+                    : 'Not running'}
+                </span>
+              </div>
+              <p className="text-[10px] text-neutral-400 leading-relaxed">
+                {localStatus?.stableDiffusion.running && localStatus.stableDiffusion.activeModel
+                  ? `Active checkpoint: ${localStatus.stableDiffusion.activeModel}`
+                  : 'Launch Forge with --api and FLUX.1-schnell or SDXL-Turbo for photorealistic offline stage backdrops.'}
+                {localStatus?.comfyUi.running ? ' · ComfyUI detected.' : ''}
+              </p>
+            </div>
+
+            <div className="bg-[#0B0D11] border border-white/10 rounded p-3 space-y-1">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-white">Built-In Offline Fallback</span>
+                <span className="text-[10px] font-semibold text-emerald-400">Always Ready</span>
+              </div>
+              <p className="text-[10px] text-neutral-400 leading-relaxed">
+                Sanctuary Art SVG backdrop generator, extractive sermon summarizer, phonetic quote matcher, 20 Bibles &amp; 9,572 hymns run with zero extra downloads.
+              </p>
+            </div>
+          </div>
+
+          <p className="text-[10px] text-neutral-500 leading-relaxed">
+            Large 6–12 GB LLM and FLUX image weights are too big to bundle directly inside the Windows installer, so GLORYFLOW bridges them locally via Ollama and Stable Diffusion Forge 100% offline whenever they are running on your PC.
+          </p>
         </section>
 
         {/* Intelligent Visual Theme Studio */}
@@ -517,9 +770,9 @@ export function SettingsView({
         </section>
 
         <section className="bg-[#12151D] border border-[#D4A853]/30 rounded-lg p-5 space-y-2.5">
-          <h4 className="text-xs font-semibold text-white">Standalone Windows Desktop (.exe) Builder (~28 MB Bundle → ~350 MB Fast Offline .exe)</h4>
+          <h4 className="text-xs font-semibold text-white">Standalone Windows Desktop (.exe) Builder (~28 MB Bundle → ~1.7 GB Dual-Stage Offline .exe)</h4>
           <p className="text-[11px] text-neutral-400 leading-relaxed">
-            Includes the full app, 20 complete 66-book offline Bibles, offline hymnal library, and <span className="text-neutral-200">desktop/build-windows-exe.ps1</span>. Running the script on Windows downloads the fast low-latency offline <span className="text-neutral-200">faster-whisper-base</span> speech model (~145 MB) + Electron runtime and compiles the standalone <span className="text-neutral-200">.exe</span> installer.
+            Includes the full app, 20 complete 66-book offline Bibles, offline hymnal library, and <span className="text-neutral-200">desktop/build-windows-exe.ps1</span>. Building on GitHub or Windows bundles Dual-Stage Offline Whisper — <span className="text-neutral-200">faster-whisper-large-v3-turbo</span> (~1.62 GB, 99-language accent-sensitive refinement, with automatic fallback to <span className="text-neutral-200">medium</span>) plus <span className="text-neutral-200">faster-whisper-base</span> (~145 MB, 220ms live interim captions) — into the standalone <span className="text-neutral-200">.exe</span> installer.
           </p>
           <button
             type="button"

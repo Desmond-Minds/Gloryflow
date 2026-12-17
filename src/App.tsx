@@ -33,6 +33,7 @@ export default function App() {
 
   const channelRef = useRef<BroadcastChannel | null>(null);
   const interimInFlightRef = useRef<boolean>(false);
+  const refinementMapRef = useRef<Map<string, string>>(new Map());
 
   const broadcastStage = useCallback(
     (payload: {
@@ -182,12 +183,81 @@ export default function App() {
     }
   }
 
-  async function handleAnalyzeTranscript(text: string, channel: AudioChannelRole) {
+  async function handleReloadEnv(): Promise<{ ok: boolean; loadedFrom?: string | null }> {
+    try {
+      const resp = await fetch('/api/settings/reload-env', { method: 'POST' });
+      if (!resp.ok) return { ok: false };
+      const json = (await resp.json()) as {
+        providers: DirectorBootstrapPayload['providers'];
+        loadedFrom?: string | null;
+      };
+      setData((prev) => (prev ? { ...prev, providers: json.providers } : prev));
+      return { ok: true, loadedFrom: json.loadedFrom ?? null };
+    } catch {
+      return { ok: false };
+    }
+  }
+
+  function handleRefineTranscript(
+    refinedText: string,
+    channel: AudioChannelRole,
+    refinementId: string
+  ) {
+    const clean = refinedText.trim();
+    if (!clean) return;
+    const entryId = refinementMapRef.current.get(refinementId);
+    if (entryId) {
+      setData((prev) =>
+        prev
+          ? {
+              ...prev,
+              transcripts: prev.transcripts.map((t) =>
+                t.id === entryId ? { ...t, text: clean } : t
+              ),
+            }
+          : prev
+      );
+      void fetch(`/api/transcripts/${encodeURIComponent(entryId)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: clean }),
+      }).catch(() => {});
+    }
+
+    // Re-check fast cue matching silently without overwriting liveInterim caption
+    void fetch('/api/analyze/interim', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text: clean, channel }),
+    })
+      .then(async (resp) => {
+        if (!resp.ok) return;
+        const json = (await resp.json()) as {
+          matched?: boolean;
+          serviceState?: DirectorBootstrapPayload['serviceState'];
+        };
+        if (json.matched && json.serviceState) {
+          setData((prev) => {
+            if (!prev) return prev;
+            const next = { ...prev, serviceState: json.serviceState! };
+            broadcastStage({ serviceState: next.serviceState, themes: next.visualThemes });
+            return next;
+          });
+        }
+      })
+      .catch(() => {});
+  }
+
+  async function handleAnalyzeTranscript(
+    text: string,
+    channel: AudioChannelRole,
+    refinementId?: string
+  ) {
     setLiveInterim(null);
     setIsAnalyzing(true);
     setErrorBanner(null);
     try {
-      // 1. Instant local/deterministic match (<50ms): projects verses, hymns, lyrics, and commands immediately
+      // 1. Instant local/deterministic match (<50ms): queues or projects verses, hymns, lyrics, and commands immediately
       const instantResp = await fetch('/api/analyze/instant', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -205,6 +275,14 @@ export default function App() {
         setErrorBanner(instantJson.error);
         setIsAnalyzing(false);
         return;
+      }
+
+      if (refinementId && instantJson.entry?.id) {
+        refinementMapRef.current.set(refinementId, instantJson.entry.id);
+        if (refinementMapRef.current.size > 50) {
+          const oldestKey = refinementMapRef.current.keys().next().value;
+          if (oldestKey !== undefined) refinementMapRef.current.delete(oldestKey);
+        }
       }
 
       setData((prev) => {
@@ -560,18 +638,24 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-1 p-0.5 bg-[#0B0D11] rounded border border-white/10">
-            {(['autonomous', 'assisted', 'manual'] as const).map((m) => (
+            {(
+              [
+                ['assisted', 'Assisted (Suggest)'],
+                ['autonomous', 'Automatic (Live)'],
+                ['manual', 'Manual'],
+              ] as const
+            ).map(([m, label]) => (
               <button
                 key={m}
                 type="button"
                 onClick={() => updateSettings({ autonomyMode: m })}
-                className={`px-2.5 py-1 rounded text-[11px] font-medium capitalize transition-colors whitespace-nowrap ${
+                className={`px-2.5 py-1 rounded text-[11px] font-medium transition-colors whitespace-nowrap ${
                   serviceState.autonomyMode === m
                     ? 'bg-[#D4A853] text-[#0B0D11]'
                     : 'text-neutral-400 hover:text-white'
                 }`}
               >
-                {m}
+                {label}
               </button>
             ))}
           </div>
@@ -624,8 +708,10 @@ export default function App() {
             transcripts={data.transcripts}
             liveInterim={liveInterim}
             isAnalyzing={isAnalyzing}
+            dictionaryTerms={data.dictionary.map((d) => d.term)}
             onAnalyzeTranscript={handleAnalyzeTranscript}
             onInterimTranscript={handleInterimTranscript}
+            onRefineTranscript={handleRefineTranscript}
             onSendCommand={handleSendCommand}
             onUpdateSettings={updateSettings}
             onProjectSlide={handleProjectSlide}
@@ -691,6 +777,7 @@ export default function App() {
             onProjectSlide={handleProjectSlide}
             onAddDictionaryEntry={handleAddDictionaryEntry}
             onOpenStageWindow={openStageWindow}
+            onReloadEnv={handleReloadEnv}
           />
         )}
       </main>

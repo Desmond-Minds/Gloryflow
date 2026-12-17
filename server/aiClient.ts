@@ -4,40 +4,98 @@ import dotenv from 'dotenv';
 import { GoogleGenAI } from '@google/genai';
 import type { AIEngineMode, IntelligenceCategory, ProviderModelOption } from '../shared/types.ts';
 
-if (process.env.GLORYFLOW_DATA_DIR) {
-  const userEnvPath = path.join(path.resolve(process.env.GLORYFLOW_DATA_DIR), '.env');
-  if (fs.existsSync(userEnvPath)) {
-    dotenv.config({ path: userEnvPath });
+const ALLOWED_ENV_KEYS = new Set([
+  'GEMINI_API_KEY',
+  'HUGGINGFACE_API_KEY',
+  'OPENAI_API_KEY',
+  'DEEPGRAM_API_KEY',
+  'ASSEMBLYAI_API_KEY',
+  'AZURE_SPEECH_KEY',
+  'OLLAMA_URL',
+  'OLLAMA_MODEL',
+  'LOCAL_SD_URL',
+  'GLORYFLOW_WHISPER_LANG',
+]);
+
+function getEnvCandidatePaths(): string[] {
+  const paths: string[] = [];
+  if (process.env.GLORYFLOW_DATA_DIR) {
+    paths.push(path.join(path.resolve(process.env.GLORYFLOW_DATA_DIR), '.env'));
   }
+  paths.push(path.resolve(process.cwd(), '.env'));
+  return paths;
 }
 
-const apiKey = process.env.GEMINI_API_KEY || '';
+function loadAllowedEnvFromDisk(): string | null {
+  let loadedFrom: string | null = null;
+  for (const envPath of getEnvCandidatePaths()) {
+    if (!fs.existsSync(envPath)) continue;
+    try {
+      const parsed = dotenv.parse(fs.readFileSync(envPath, 'utf8'));
+      for (const [k, v] of Object.entries(parsed)) {
+        if (!ALLOWED_ENV_KEYS.has(k)) continue;
+        const trimmed = (v || '').trim();
+        if (trimmed.length > 0 && trimmed !== 'MY_GEMINI_API_KEY') {
+          process.env[k] = trimmed;
+        }
+      }
+      if (!loadedFrom) loadedFrom = envPath;
+    } catch {
+      // ignore malformed or unreadable .env
+    }
+  }
+  return loadedFrom;
+}
 
-export const ai = new GoogleGenAI({
-  apiKey,
-  httpOptions: {
-    headers: { 'User-Agent': 'aistudio-build' },
-  },
-});
+function buildClients(key: string) {
+  return {
+    ai: new GoogleGenAI({
+      apiKey: key,
+      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+    }),
+    liveAi: new GoogleGenAI({
+      apiKey: key,
+      apiVersion: 'v1beta',
+      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+    }),
+    audioAi: new GoogleGenAI({
+      apiKey: key,
+      apiVersion: 'v1beta',
+      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+    }),
+  };
+}
 
-export const liveAi = new GoogleGenAI({
-  apiKey,
-  apiVersion: 'v1beta',
-  httpOptions: {
-    headers: { 'User-Agent': 'aistudio-build' },
-  },
-});
+loadAllowedEnvFromDisk();
+const initialClients = buildClients(process.env.GEMINI_API_KEY || '');
 
-export const audioAi = new GoogleGenAI({
-  apiKey,
-  apiVersion: 'v1beta',
-  httpOptions: {
-    headers: { 'User-Agent': 'aistudio-build' },
-  },
-});
+export let ai = initialClients.ai;
+export let liveAi = initialClients.liveAi;
+export let audioAi = initialClients.audioAi;
+
+export function reloadAiEnv(): {
+  providers: ProviderModelOption[];
+  loadedFrom: string | null;
+  reloadedAt: string;
+} {
+  const loadedFrom = loadAllowedEnvFromDisk();
+  const next = buildClients(process.env.GEMINI_API_KEY || '');
+  ai = next.ai;
+  liveAi = next.liveAi;
+  audioAi = next.audioAi;
+  return {
+    providers: createProviderRegistry(),
+    loadedFrom,
+    reloadedAt: new Date().toISOString(),
+  };
+}
 
 export function isGeminiConfigured(): boolean {
-  return Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim().length > 0);
+  return Boolean(
+    process.env.GEMINI_API_KEY &&
+      process.env.GEMINI_API_KEY.trim().length > 0 &&
+      process.env.GEMINI_API_KEY.trim() !== 'MY_GEMINI_API_KEY'
+  );
 }
 
 export function isHuggingFaceConfigured(): boolean {

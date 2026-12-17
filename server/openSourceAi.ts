@@ -13,6 +13,107 @@ export interface SermonRecapOutput {
   providerUsed: string;
 }
 
+export interface LocalOpenSourceStatus {
+  ollama: {
+    running: boolean;
+    url: string;
+    models: string[];
+    activeModel: string | null;
+  };
+  stableDiffusion: {
+    running: boolean;
+    url: string;
+    models: string[];
+    activeModel: string | null;
+  };
+  comfyUi: {
+    running: boolean;
+    url: string;
+  };
+  whisper: {
+    accurateModel: string;
+    fastModel: string;
+    language: string;
+  };
+}
+
+const PREFERRED_OLLAMA_MODELS = [
+  'qwen2.5:14b',
+  'qwen2.5:7b',
+  'gemma3:12b',
+  'gemma3:4b',
+  'llama3.2',
+  'llama3.1',
+  'phi4',
+  'mistral',
+];
+
+function pickBestOllamaModel(availableModels: string[]): string | null {
+  if (availableModels.length === 0) return null;
+  const preferred = (process.env.OLLAMA_MODEL || '').trim();
+  if (preferred) {
+    const exact = availableModels.find((m) => m === preferred || m.startsWith(preferred));
+    if (exact) return exact;
+  }
+  for (const candidate of PREFERRED_OLLAMA_MODELS) {
+    const hit = availableModels.find((m) => m === candidate || m.startsWith(candidate));
+    if (hit) return hit;
+  }
+  return availableModels[0];
+}
+
+export async function getLocalOpenSourceStatus(): Promise<LocalOpenSourceStatus> {
+  const ollamaUrl = (process.env.OLLAMA_URL || 'http://127.0.0.1:11434').replace(/\/+$/, '');
+  const sdUrl = (process.env.LOCAL_SD_URL || 'http://127.0.0.1:7860').replace(/\/+$/, '');
+  const comfyUrl = (process.env.COMFYUI_URL || 'http://127.0.0.1:8188').replace(/\/+$/, '');
+
+  const [ollamaRes, sdRes, comfyRes] = await Promise.all([
+    fetch(`${ollamaUrl}/api/tags`, { signal: AbortSignal.timeout(700) })
+      .then(async (r) => {
+        if (!r.ok) return null;
+        const d = (await r.json()) as { models?: Array<{ name: string }> };
+        return (d.models || []).map((m) => m.name).filter(Boolean);
+      })
+      .catch(() => null),
+    fetch(`${sdUrl}/sdapi/v1/sd-models`, { signal: AbortSignal.timeout(700) })
+      .then(async (r) => {
+        if (!r.ok) return null;
+        const d = (await r.json()) as Array<{ title?: string; model_name?: string }>;
+        return Array.isArray(d)
+          ? d.map((m) => m.model_name || m.title || '').filter(Boolean)
+          : [];
+      })
+      .catch(() => null),
+    fetch(`${comfyUrl}/system_stats`, { signal: AbortSignal.timeout(700) })
+      .then((r) => r.ok)
+      .catch(() => false),
+  ]);
+
+  return {
+    ollama: {
+      running: ollamaRes !== null,
+      url: ollamaUrl,
+      models: ollamaRes || [],
+      activeModel: ollamaRes ? pickBestOllamaModel(ollamaRes) : null,
+    },
+    stableDiffusion: {
+      running: sdRes !== null,
+      url: sdUrl,
+      models: sdRes || [],
+      activeModel: sdRes && sdRes.length > 0 ? sdRes[0] : null,
+    },
+    comfyUi: {
+      running: Boolean(comfyRes),
+      url: comfyUrl,
+    },
+    whisper: {
+      accurateModel: 'faster-whisper-large-v3-turbo (99-lang accent-sensitive)',
+      fastModel: 'faster-whisper-base (220ms live interim)',
+      language: process.env.GLORYFLOW_WHISPER_LANG || 'en',
+    },
+  };
+}
+
 const STOP_WORDS = new Set([
   'the', 'and', 'for', 'that', 'with', 'this', 'from', 'your', 'you', 'shall', 'will', 'would',
   'should', 'could', 'are', 'was', 'were', 'been', 'being', 'have', 'has', 'had', 'not', 'but',
@@ -176,18 +277,28 @@ export async function tryLocalStableDiffusion(
       signal: AbortSignal.timeout(900),
     });
     if (!ping.ok) return null;
+    const modelsData = (await ping.json().catch(() => [])) as Array<{
+      title?: string;
+      model_name?: string;
+    }>;
+    const firstModel = (modelsData?.[0]?.model_name || modelsData?.[0]?.title || '').toLowerCase();
+    const isFlux = /flux/.test(firstModel);
+    const isTurbo = /turbo|schnell|lightning|lcm/.test(firstModel);
+    const isSdxl = /sdxl|xl|flux/.test(firstModel);
 
     const resp = await fetch(`${sdUrl}/sdapi/v1/txt2img`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      signal: AbortSignal.timeout(25000),
+      signal: AbortSignal.timeout(45000),
       body: JSON.stringify({
         prompt: `atmospheric dark sanctuary church worship projection background, ${moodPrompt}, ${stage || 'worship'}, subtle warm volumetric light, dark center for high contrast text legibility, no text, no words, cinematic 4k`,
-        negative_prompt: 'text, watermark, letters, bright white background, cartoon, people, faces',
-        width: 960,
-        height: 540,
-        steps: 18,
-        cfg_scale: 6.5,
+        negative_prompt: isFlux
+          ? ''
+          : 'text, watermark, letters, bright white background, cartoon, people, faces',
+        width: isSdxl ? 1024 : 960,
+        height: isSdxl ? 576 : 540,
+        steps: isTurbo ? 6 : isFlux ? 12 : 18,
+        cfg_scale: isFlux ? 1.0 : isTurbo ? 2.0 : 6.5,
       }),
     });
     if (!resp.ok) return null;
@@ -236,7 +347,6 @@ export async function tryLocalOllamaSummary(
   transcripts: TranscriptEntry[]
 ): Promise<SermonRecapOutput | null> {
   const ollamaUrl = (process.env.OLLAMA_URL || 'http://127.0.0.1:11434').replace(/\/+$/, '');
-  const preferredModel = process.env.OLLAMA_MODEL || 'llama3.2';
   try {
     const tagsResp = await fetch(`${ollamaUrl}/api/tags`, {
       signal: AbortSignal.timeout(800),
@@ -244,9 +354,8 @@ export async function tryLocalOllamaSummary(
     if (!tagsResp.ok) return null;
     const tagsData = (await tagsResp.json()) as { models?: Array<{ name: string }> };
     const availableModels = (tagsData.models || []).map((m) => m.name);
-    if (availableModels.length === 0) return null;
-    const model =
-      availableModels.find((m) => m.startsWith(preferredModel)) || availableModels[0];
+    const model = pickBestOllamaModel(availableModels);
+    if (!model) return null;
 
     const spokenLines = transcripts
       .filter((t) => t.channel === 'Pastor' || t.channel === 'Master sound mixer')
@@ -459,4 +568,164 @@ export function buildOfflineExtractiveSummary(
     socialCaption: `${sermon.title} (${sermon.speaker}) — ${bestTheme}${refs ? ` · Scriptures: ${refs}` : ''}`,
     providerUsed: 'Built-in Offline Extractive Summarizer',
   };
+}
+
+export interface DetectedLiveKeyPoint {
+  text: string;
+  label: string;
+  contentType: 'verbatim' | 'key_point';
+  confidence: number;
+  isNumberedPoint: boolean;
+}
+
+const ORDINAL_TO_NUM: Record<string, string> = {
+  one: '1', first: '1',
+  two: '2', second: '2',
+  three: '3', third: '3',
+  four: '4', fourth: '4',
+  five: '5', fifth: '5',
+  six: '6', sixth: '6',
+  seven: '7', seventh: '7',
+};
+
+function cleanPointSentence(raw: string): string {
+  let s = raw
+    .trim()
+    .replace(/^[\s,.;:\-–—"'“”]+/, '')
+    .replace(/^(?:that|and|so|because|church|brethren|beloved|listen|friends|everyone)[,:\s]+/i, '')
+    .replace(/\s+/g, ' ')
+    .replace(/[\s,;:]+$/, '')
+    .trim();
+  if (!s) return '';
+  s = s.charAt(0).toUpperCase() + s.slice(1);
+  if (!/[.!?]$/.test(s)) s += '.';
+  return s;
+}
+
+function isNearDuplicateText(candidate: string, existingTexts: string[]): boolean {
+  const norm = (str: string) =>
+    new Set(
+      str
+        .toLowerCase()
+        .replace(/[^a-z0-9\s]/g, ' ')
+        .split(/\s+/)
+        .filter((w) => w.length > 2 && !STOP_WORDS.has(w))
+    );
+  const candSet = norm(candidate);
+  if (candSet.size === 0) return true;
+  for (const prev of existingTexts) {
+    const prevSet = norm(prev);
+    if (prevSet.size === 0) continue;
+    let overlap = 0;
+    for (const tok of candSet) {
+      if (prevSet.has(tok)) overlap++;
+    }
+    if (overlap / Math.max(1, Math.min(candSet.size, prevSet.size)) >= 0.65) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Deterministic offline live sermon key-point & quote detector.
+ * Identifies explicit quotes, numbered teaching points, marked takeaways,
+ * and crisp declarative sermon truths as the preacher speaks.
+ */
+export function detectLiveSermonKeyPoint(
+  utterance: string,
+  existingTexts: string[],
+  allowHeuristic: boolean
+): DetectedLiveKeyPoint | null {
+  const raw = (utterance || '').trim();
+  if (raw.length < 18) return null;
+
+  // Ignore greetings, transitions, sound checks, and pure questions
+  if (
+    /^(?:good\s+(?:morning|afternoon|evening)|hello|hi\s+everyone|welcome|thank\s+you|how\s+are\s+you|please\s+(?:be\s+seated|sit|stand)|clap\s+your\s+hands|hallelujah|praise\s+the\s+lord|god\s+bless\s+you|amen|check\s+one\s+two)[\s.!?,]*$/i.test(
+      raw
+    )
+  ) {
+    return null;
+  }
+
+  // 1. Explicit verbatim quote cue ("write this down:", "quote this:", "hear this:")
+  const verbatimMatch = raw.match(
+    /\b(?:write\s+this\s+down|pen\s+this\s+down|put\s+this\s+down|quote\s+this|tweet\s+this|hear\s+this)[:\s,-]+(.{15,190})/i
+  );
+  if (verbatimMatch) {
+    const text = cleanPointSentence(verbatimMatch[1]);
+    if (text.length >= 16 && !isNearDuplicateText(text, existingTexts)) {
+      return { text, label: 'Verbatim Quote', contentType: 'verbatim', confidence: 0.94, isNumberedPoint: false };
+    }
+  }
+
+  // 2. Explicit numbered point ("Point number one: ...", "First point: ...", "Number 2: ...")
+  const numPointMatch =
+    raw.match(
+      /\b(?:point\s+(?:number\s+)?|number\s+)(one|two|three|four|five|six|seven|\d)\s*(?:is\b)?[:.,\s-]+(.{12,185})/i
+    ) ||
+    raw.match(
+      /\b(?:the\s+)?(first|second|third|fourth|fifth|sixth|seventh|next|final|last)\s+(?:key\s+)?(?:point|lesson|truth|principle|thing|step|secret|key)(?:\s+is)?[:.,\s-]+(.{12,185})/i
+    );
+  if (numPointMatch) {
+    const rawOrd = numPointMatch[1].toLowerCase();
+    const num = ORDINAL_TO_NUM[rawOrd] || (/^\d+$/.test(rawOrd) ? rawOrd : '');
+    const text = cleanPointSentence(numPointMatch[2]);
+    if (text.length >= 14 && text.split(/\s+/).length >= 3 && !isNearDuplicateText(text, existingTexts)) {
+      return {
+        text,
+        label: num ? `Key Point ${num}` : 'Key Point',
+        contentType: 'key_point',
+        confidence: 0.92,
+        isNumberedPoint: true,
+      };
+    }
+  }
+
+  // 3. Explicit emphasis / takeaway marker ("Remember this:", "Take note:", "The truth is:")
+  const markedMatch = raw.match(
+    /\b(?:key\s+point|take\s*away|take\s+note|note\s+this|remember\s+this|never\s+forget|understand\s+this|hear\s+me\s+(?:well|clearly|today|church)|listen\s+to\s+this|the\s+(?:main\s+|core\s+|big\s+)?(?:point|truth|lesson|message)\s+is|here\s+is\s+the\s+truth|what\s+you\s+must\s+know\s+is)[:.,\s-]+(.{14,185})/i
+  );
+  if (markedMatch) {
+    const text = cleanPointSentence(markedMatch[1]);
+    if (text.length >= 16 && text.split(/\s+/).length >= 3 && !isNearDuplicateText(text, existingTexts)) {
+      return {
+        text,
+        label: 'Key Point',
+        contentType: 'key_point',
+        confidence: 0.89,
+        isNumberedPoint: false,
+      };
+    }
+  }
+
+  // 4. Heuristic crisp declarative sermon aphorism (cooldown-gated by caller to prevent spam)
+  if (!allowHeuristic || raw.endsWith('?')) return null;
+  const sentences = raw
+    .split(/(?<=[.!])\s+/)
+    .map((s) => s.trim())
+    .filter((s) => s.length >= 30 && s.length <= 165 && !s.endsWith('?'));
+
+  const aphorismRegex =
+    /\b(?:(?:true\s+|your\s+)?(?:faith|grace|prayer|obedience|worship|love|purpose|peace|joy|humility|forgiveness|trust|patience|wisdom|holiness|courage|service|mercy)\s+(?:is\s+not|is|means|does\s+not|doesn'?t|will\s+not|will|cannot|can'?t|requires|begins|starts|grows|opens|turns|never|always)|god\s+(?:never|always|does\s+not|doesn'?t|will\s+not|won'?t|is\s+not|isn'?t|can\s+turn|turns|uses|rewards|honors|works\s+in|sees\s+your|knows\s+your|prepares)|when\s+you\s+(?:pray|trust|obey|wait|worship|forgive|walk\s+in|step\s+out|surrender|seek)|(?:don'?t|do\s+not|never)\s+(?:let\s+your|give\s+up|allow\s+your|lose\s+(?:your\s+)?(?:faith|hope|peace)|doubt\s+in|underestimate|stop\s+praying)|your\s+(?:season|delay|trial|test|storm|pain|valley|waiting|wilderness|obedience|attitude|faith|past|struggle)\s+(?:is\s+not|does\s+not|cannot|will\s+not|determines|prepares|produces|shapes|leads))\b/i;
+
+  for (const sent of sentences) {
+    const wordCount = sent.split(/\s+/).length;
+    if (wordCount < 6 || wordCount > 24) continue;
+    if (aphorismRegex.test(sent)) {
+      const text = cleanPointSentence(sent);
+      if (text.length >= 28 && !isNearDuplicateText(text, existingTexts)) {
+        return {
+          text,
+          label: 'Key Point',
+          contentType: 'key_point',
+          confidence: 0.82,
+          isNumberedPoint: false,
+        };
+      }
+    }
+  }
+
+  return null;
 }

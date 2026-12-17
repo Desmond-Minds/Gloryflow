@@ -114,6 +114,11 @@ export function StageCanvas({
                     Church Announcement
                   </p>
                 )}
+                {slide.type === 'key_point' && (
+                  <p className="text-xs md:text-sm font-semibold tracking-wider text-[#D4A853] mb-2 uppercase">
+                    {slide.title || 'Sermon Key Point'}
+                  </p>
+                )}
                 {slide.type === 'sermon_recap' && (
                   <p className="text-xs md:text-sm font-medium tracking-wider text-[#D4A853] mb-2 uppercase">
                     {slide.title}

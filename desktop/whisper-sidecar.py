@@ -1,90 +1,182 @@
 """
-GLORYFLOW AI — Ultra-Low-Latency Offline Faster-Whisper Sidecar (ws://127.0.0.1:8765)
+GLORYFLOW AI — Dual-Stage Accent-Sensitive Offline Faster-Whisper Sidecar (ws://127.0.0.1:8765)
 Streams 16kHz 16-bit mono PCM audio frames from AudioCapturePanel ("Offline Whisper (.exe Sidecar)").
-Uses non-blocking ring-buffered audio + RMS energy VAD + background thread inference
-to stream live interim words every ~250ms and trigger Bible/song suggestions in milliseconds.
+
+Architecture:
+1. Fast Draft Model (faster-whisper-base, ~145 MB): streams live interim words every ~220ms
+   and immediately commits finalized drafts on brief pauses so Bible/song suggestions appear in milliseconds.
+2. Accurate Accent-Sensitive Model (faster-whisper-large-v3-turbo / medium, ~1.6 GB, 99 languages):
+   loads lazily in the background (so the app is ready immediately) and upgrades every completed phrase
+   with high accuracy on Nigerian/African, UK, US, Caribbean, Indian, and international accents,
+   using the church's live Pronunciation Dictionary as prompt context.
 """
 
 import asyncio
-from concurrent.futures import ThreadPoolExecutor
 import base64
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
+import threading
 import time
+from typing import Optional
+import uuid
 import numpy as np
 import websockets
 from faster_whisper import WhisperModel
 
-MODEL_PATH = os.environ.get("GLORYFLOW_WHISPER_MODEL_DIR", "base.en")
-DEVICE = "cuda" if os.environ.get("GLORYFLOW_USE_CUDA") == "1" else "cpu"
+try:
+    import ctranslate2
+    HAS_CUDA = ctranslate2.get_cuda_device_count() > 0
+except Exception:
+    HAS_CUDA = False
+
+USE_CUDA = os.environ.get("GLORYFLOW_USE_CUDA") == "1" or (
+    os.environ.get("GLORYFLOW_USE_CUDA") != "0" and HAS_CUDA
+)
+DEVICE = "cuda" if USE_CUDA else "cpu"
 COMPUTE_TYPE = "float16" if DEVICE == "cuda" else "int8"
-CPU_THREADS = max(2, min(8, os.cpu_count() or 4))
+
+TOTAL_CPUS = os.cpu_count() or 4
+FAST_THREADS = max(2, min(4, TOTAL_CPUS // 2 or 2))
+ACCURATE_THREADS = max(2, min(6, TOTAL_CPUS - 1 or 2))
+
+ACCURATE_MODEL_PATH = os.environ.get("GLORYFLOW_WHISPER_MODEL_DIR", "large-v3-turbo")
+FAST_MODEL_PATH = os.environ.get("GLORYFLOW_WHISPER_FAST_MODEL_DIR", "base")
+DEFAULT_LANG = os.environ.get("GLORYFLOW_WHISPER_LANG", "en").strip()
+
+BASE_CHURCH_PROMPT = (
+    "Open your Bibles to John chapter 3 verse 16, Romans 8:28, Psalms 23, Jeremiah 29:11, Isaiah 54:17, "
+    "Philippians 4:6, Second Chronicles 7:14. The Lord is my shepherd I shall not want. "
+    "No weapon formed against you shall prosper. Sacred Songs and Solos, SS&S number 120, "
+    "Baptist Hymnal, Advent Hymnal, Amazing Grace, Blessed Assurance, How Great Thou Art, "
+    "Way Maker, Hallelujah, Amen, stanza 2, refrain, next verse, blackout."
+)
+
+# Load fast streaming model synchronously first (~0.5-1s) so WebSocket is instantly responsive
+fast_model: Optional[WhisperModel] = None
+accurate_model: Optional[WhisperModel] = None
+accurate_ready_label = os.path.basename(ACCURATE_MODEL_PATH) or ACCURATE_MODEL_PATH
+same_model = os.path.abspath(FAST_MODEL_PATH) == os.path.abspath(ACCURATE_MODEL_PATH)
 
 print(
-    f"[GLORYFLOW Whisper] Loading fast offline model from: {MODEL_PATH} "
-    f"({DEVICE}/{COMPUTE_TYPE}, threads={CPU_THREADS})"
-)
-model = WhisperModel(
-    MODEL_PATH,
-    device=DEVICE,
-    compute_type=COMPUTE_TYPE,
-    cpu_threads=CPU_THREADS,
-    num_workers=1,
+    f"[GLORYFLOW Whisper] Starting sidecar on {DEVICE}/{COMPUTE_TYPE} "
+    f"(fast={FAST_MODEL_PATH}, accurate={ACCURATE_MODEL_PATH}, lang={DEFAULT_LANG or 'auto'})"
 )
 
-CHURCH_PROMPT = (
-    "Open your Bibles to John chapter 3 verse 16, Romans 8:28, Psalms 23, Jeremiah 29:11, Isaiah 54:17. "
-    "The Lord is my shepherd I shall not want. No weapon formed against you shall prosper. "
-    "Sacred Songs and Solos, SS&S number 120, Baptist Hymnal, Advent Hymnal, Amazing Grace, "
-    "Blessed Assurance, How Great Thou Art, Way Maker, stanza 2, refrain, next verse, blackout."
-)
+try:
+    fast_model = WhisperModel(
+        FAST_MODEL_PATH,
+        device=DEVICE,
+        compute_type=COMPUTE_TYPE,
+        cpu_threads=FAST_THREADS,
+        num_workers=1,
+    )
+    print(f"[GLORYFLOW Whisper] Fast streaming model ready: {FAST_MODEL_PATH}")
+except Exception as exc:
+    print(f"[GLORYFLOW Whisper] Fast model unavailable ({exc}); will use accurate model directly.")
 
-# Dedicated single-thread executor so model inference never blocks WebSocket audio ingestion
-executor = ThreadPoolExecutor(max_workers=1)
+if same_model and fast_model is not None:
+    accurate_model = fast_model
+else:
+    def _load_accurate_bg():
+        global accurate_model, fast_model
+        try:
+            loaded = WhisperModel(
+                ACCURATE_MODEL_PATH,
+                device=DEVICE,
+                compute_type=COMPUTE_TYPE,
+                cpu_threads=ACCURATE_THREADS,
+                num_workers=1,
+            )
+            accurate_model = loaded
+            if fast_model is None:
+                fast_model = loaded
+            print(f"[GLORYFLOW Whisper] Accent-sensitive model ready: {ACCURATE_MODEL_PATH}")
+        except Exception as exc:
+            print(f"[GLORYFLOW Whisper] Could not load accurate model ({exc}); staying on fast model.")
+
+    threading.Thread(target=_load_accurate_bg, daemon=True).start()
+
+fast_executor = ThreadPoolExecutor(max_workers=1)
+accurate_executor = ThreadPoolExecutor(max_workers=1)
 
 SAMPLE_RATE = 16000
 BYTES_PER_SEC = SAMPLE_RATE * 2
-SPEECH_RMS_THRESHOLD = 0.012
+SPEECH_RMS_THRESHOLD = 0.011
 SILENCE_COMMIT_SEC = 0.34
-MIN_INTERIM_SEC = 0.45
-INTERIM_INTERVAL_SEC = 0.24
+MIN_INTERIM_SEC = 0.42
+INTERIM_INTERVAL_SEC = 0.22
 MAX_UTTERANCE_SEC = 4.2
-TAIL_OVERLAP_BYTES = int(BYTES_PER_SEC * 0.22)
+TAIL_OVERLAP_BYTES = int(BYTES_PER_SEC * 0.24)
 
 
-def transcribe_pcm_sync(audio_np: np.ndarray) -> str:
-    if audio_np.size < int(SAMPLE_RATE * 0.25):
+def transcribe_sync(
+    target_model: WhisperModel,
+    audio_np: np.ndarray,
+    prompt: str,
+    lang: str,
+    is_accurate: bool = False,
+) -> str:
+    if audio_np.size < int(SAMPLE_RATE * 0.24):
         return ""
-    segments, _ = model.transcribe(
+    language_arg = None if (not lang or lang.lower() == "auto") else lang
+    segments, _ = target_model.transcribe(
         audio_np,
-        beam_size=1,
+        language=language_arg,
+        task="transcribe",
+        beam_size=2 if (is_accurate and DEVICE == "cuda") else 1,
         best_of=1,
         temperature=0.0,
         vad_filter=False,
         without_timestamps=True,
         condition_on_previous_text=False,
-        no_speech_threshold=0.6,
-        initial_prompt=CHURCH_PROMPT,
+        no_speech_threshold=0.62,
+        repetition_penalty=1.08,
+        initial_prompt=prompt,
     )
-    return " ".join(seg.text.strip() for seg in segments if seg.text).strip()
+    text = " ".join(seg.text.strip() for seg in segments if seg.text).strip()
+    # Filter common single-token Whisper silence hallucinations
+    if text.lower() in {"thank you.", "thanks for watching.", "you", "bye.", "thank you for watching."}:
+        return ""
+    return text
 
 
 async def handle_audio_stream(websocket):
-    await websocket.send(json.dumps({"type": "connected", "model": MODEL_PATH}))
+    await websocket.send(
+        json.dumps(
+            {
+                "type": "connected",
+                "model": f"dual:{os.path.basename(FAST_MODEL_PATH)}+{accurate_ready_label}",
+                "device": DEVICE,
+            }
+        )
+    )
 
     pcm_buffer = bytearray()
     state_lock = asyncio.Lock()
     speech_active = False
     last_speech_at = 0.0
     closed = False
+    session_prompt = BASE_CHURCH_PROMPT
+    session_lang = DEFAULT_LANG
+    pending_refinements = 0
 
     async def reader_loop():
-        nonlocal speech_active, last_speech_at, closed
+        nonlocal speech_active, last_speech_at, closed, session_prompt, session_lang
         try:
             async for raw in websocket:
                 try:
                     payload = json.loads(raw)
                 except Exception:
+                    continue
+                if payload.get("type") == "config":
+                    terms = payload.get("dictionary")
+                    if isinstance(terms, list) and terms:
+                        joined = ", ".join(str(t).strip() for t in terms[:60] if str(t).strip())
+                        session_prompt = f"{BASE_CHURCH_PROMPT} Vocabulary: {joined}."
+                    lang_override = payload.get("language")
+                    if isinstance(lang_override, str) and lang_override.strip():
+                        session_lang = lang_override.strip()
                     continue
                 if "audio" not in payload:
                     continue
@@ -99,18 +191,65 @@ async def handle_audio_stream(websocket):
                         last_speech_at = now
                         pcm_buffer.extend(pcm_bytes)
                     elif speech_active:
-                        # Keep trailing silence for natural phrase boundary until SILENCE_COMMIT_SEC
                         pcm_buffer.extend(pcm_bytes)
                     else:
-                        # Keep tiny rolling pre-roll (0.2s) so opening consonants are never clipped
                         pcm_buffer.extend(pcm_bytes)
-                        max_preroll = int(BYTES_PER_SEC * 0.2)
+                        max_preroll = int(BYTES_PER_SEC * 0.22)
                         if len(pcm_buffer) > max_preroll:
                             del pcm_buffer[:-max_preroll]
         except websockets.ConnectionClosed:
             pass
         finally:
             closed = True
+
+    async def run_refinement(
+        loop: asyncio.AbstractEventLoop,
+        audio_np: np.ndarray,
+        refinement_id: str,
+        draft_text: str,
+        prompt_snap: str,
+        lang_snap: str,
+    ):
+        nonlocal pending_refinements
+        target = accurate_model
+        if target is None or target is fast_model or closed:
+            return
+        if pending_refinements >= 2:
+            # Drop stale refinement when CPU is saturated so live latency stays sub-second
+            return
+        pending_refinements += 1
+        try:
+            refined = await loop.run_in_executor(
+                accurate_executor,
+                transcribe_sync,
+                target,
+                audio_np,
+                prompt_snap,
+                lang_snap,
+                True,
+            )
+            if (
+                refined
+                and refined.strip()
+                and refined.strip().lower() != draft_text.strip().lower()
+                and not closed
+            ):
+                await websocket.send(
+                    json.dumps(
+                        {
+                            "type": "refine",
+                            "text": refined.strip(),
+                            "refinementId": refinement_id,
+                            "model": accurate_ready_label,
+                        }
+                    )
+                )
+        except websockets.ConnectionClosed:
+            pass
+        except Exception:
+            pass
+        finally:
+            pending_refinements = max(0, pending_refinements - 1)
 
     async def inference_loop():
         nonlocal pcm_buffer, speech_active
@@ -119,9 +258,12 @@ async def handle_audio_stream(websocket):
         last_infer_at = 0.0
 
         while not closed:
-            await asyncio.sleep(0.06)
-            now = time.monotonic()
+            await asyncio.sleep(0.05)
+            active_fast = fast_model or accurate_model
+            if active_fast is None:
+                continue
 
+            now = time.monotonic()
             async with state_lock:
                 buf_len = len(pcm_buffer)
                 active = speech_active
@@ -137,10 +279,9 @@ async def handle_audio_stream(websocket):
                     and (now - last_infer_at) >= INTERIM_INTERVAL_SEC
                 )
 
-                snapshot: bytes | None = None
+                snapshot: Optional[bytes] = None
                 if should_commit:
                     snapshot = bytes(pcm_buffer)
-                    # Keep brief overlap only on max-length split; clear cleanly on pause commit
                     if buf_len >= int(BYTES_PER_SEC * MAX_UTTERANCE_SEC):
                         pcm_buffer = pcm_buffer[-TAIL_OVERLAP_BYTES:]
                     else:
@@ -154,8 +295,26 @@ async def handle_audio_stream(websocket):
 
             last_infer_at = time.monotonic()
             audio_np = np.frombuffer(snapshot, dtype=np.int16).astype(np.float32) / 32768.0
+            prompt_snap = session_prompt
+            lang_snap = session_lang
+
             try:
-                text = await loop.run_in_executor(executor, transcribe_pcm_sync, audio_np)
+                # On CUDA GPU, accurate large-v3-turbo finalizes in ~120ms directly;
+                # on CPU, commit immediately via fast model and refine asynchronously with accurate model.
+                use_direct_accurate = (
+                    should_commit and DEVICE == "cuda" and accurate_model is not None
+                )
+                model_for_pass = accurate_model if use_direct_accurate else active_fast
+                exec_for_pass = accurate_executor if use_direct_accurate else fast_executor
+                text = await loop.run_in_executor(
+                    exec_for_pass,
+                    transcribe_sync,
+                    model_for_pass,
+                    audio_np,
+                    prompt_snap,
+                    lang_snap,
+                    use_direct_accurate,
+                )
             except Exception as exc:
                 try:
                     await websocket.send(json.dumps({"type": "error", "message": str(exc)}))
@@ -171,7 +330,14 @@ async def handle_audio_stream(websocket):
             try:
                 if should_commit:
                     last_interim_sent = ""
-                    await websocket.send(json.dumps({"type": "final", "text": text}))
+                    ref_id = f"ref-{uuid.uuid4().hex[:10]}"
+                    await websocket.send(
+                        json.dumps({"type": "final", "text": text, "refinementId": ref_id})
+                    )
+                    if not use_direct_accurate and accurate_model is not None and accurate_model is not active_fast:
+                        asyncio.create_task(
+                            run_refinement(loop, audio_np, ref_id, text, prompt_snap, lang_snap)
+                        )
                 elif text != last_interim_sent:
                     last_interim_sent = text
                     await websocket.send(json.dumps({"type": "interim", "text": text}))
@@ -183,7 +349,7 @@ async def handle_audio_stream(websocket):
 
 async def main():
     async with websockets.serve(handle_audio_stream, "127.0.0.1", 8765):
-        print("[GLORYFLOW Whisper] Fast streaming server listening on ws://127.0.0.1:8765")
+        print("[GLORYFLOW Whisper] Dual-stage streaming server listening on ws://127.0.0.1:8765")
         await asyncio.Future()
 
 
