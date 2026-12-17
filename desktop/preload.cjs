@@ -1,4 +1,4 @@
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 contextBridge.exposeInMainWorld('gloryflowDesktop', {
   isDesktop: true,
@@ -15,4 +15,24 @@ contextBridge.exposeInMainWorld('gloryflowDesktop', {
     ipcRenderer.on('gloryflow:displays-changed', listener);
     return () => ipcRenderer.removeListener('gloryflow:displays-changed', listener);
   },
+  getPathForFile: (file) => {
+    try {
+      if (webUtils && typeof webUtils.getPathForFile === 'function' && file) {
+        return webUtils.getPathForFile(file) || '';
+      }
+      return (file && typeof file.path === 'string' && file.path) || '';
+    } catch {
+      return '';
+    }
+  },
+  getLocalAiConfig: () => ipcRenderer.invoke('gloryflow:get-local-ai-config'),
+  selectLocalAiPath: (tool, mode = 'file') =>
+    ipcRenderer.invoke('gloryflow:select-local-ai-path', { tool, mode }),
+  importLocalAiPath: (tool, filePath) =>
+    ipcRenderer.invoke('gloryflow:import-local-ai-path', { tool, filePath }),
+  launchLocalAi: (tool) => ipcRenderer.invoke('gloryflow:launch-local-ai', { tool }),
+  openLocalAiFolder: (tool) => ipcRenderer.invoke('gloryflow:open-local-ai-folder', { tool }),
+  saveLocalAiConfig: (patch) => ipcRenderer.invoke('gloryflow:save-local-ai-config', patch || {}),
+  removeLocalAiModel: (tool, filePath) =>
+    ipcRenderer.invoke('gloryflow:remove-local-ai-model', { tool, filePath }),
 });

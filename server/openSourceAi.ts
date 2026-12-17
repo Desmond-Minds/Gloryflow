@@ -1,4 +1,12 @@
-import type { SermonState, ServiceStage, TranscriptEntry } from '../shared/types.ts';
+import fs from 'fs';
+import path from 'path';
+import type {
+  LocalAiTool,
+  LocalAiUploadedFile,
+  SermonState,
+  ServiceStage,
+  TranscriptEntry,
+} from '../shared/types.ts';
 
 export interface VisualGenerationResult {
   backdrop: string; // Either '<svg ...>...</svg>' or 'data:image/png;base64,...'
@@ -19,12 +27,15 @@ export interface LocalOpenSourceStatus {
     url: string;
     models: string[];
     activeModel: string | null;
+    configuredModel: string;
+    uploadedFiles: LocalAiUploadedFile[];
   };
   stableDiffusion: {
     running: boolean;
     url: string;
     models: string[];
     activeModel: string | null;
+    uploadedFiles: LocalAiUploadedFile[];
   };
   comfyUi: {
     running: boolean;
@@ -35,7 +46,228 @@ export interface LocalOpenSourceStatus {
     fastModel: string;
     language: string;
   };
+  storageDir: string;
 }
+
+export interface LocalAiUrlConfig {
+  ollamaUrl?: string;
+  ollamaModel?: string;
+  sdUrl?: string;
+  comfyUiUrl?: string;
+}
+
+const BASE_DATA_DIR = process.env.GLORYFLOW_DATA_DIR
+  ? path.resolve(process.env.GLORYFLOW_DATA_DIR)
+  : path.resolve(process.cwd(), 'data');
+
+export const LOCAL_AI_DATA_DIR = path.join(BASE_DATA_DIR, 'local-ai');
+const LOCAL_AI_URLS_PATH = path.join(BASE_DATA_DIR, 'local-ai-urls.json');
+export const LOCAL_AI_MAX_UPLOAD_BYTES = 512 * 1024 * 1024; // 512 MB via browser HTTP upload
+
+export const ALLOWED_LOCAL_AI_EXTENSIONS: Record<LocalAiTool, readonly string[]> = {
+  ollama: ['.gguf', '.exe', '.zip', '.bin', '.modelfile'],
+  stableDiffusion: ['.safetensors', '.ckpt', '.pt', '.pth', '.zip', '.7z', '.bat', '.exe'],
+};
+
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
+const OLLAMA_MODEL_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,120}$/;
+
+export function isValidLocalAiTool(value: unknown): value is LocalAiTool {
+  return value === 'ollama' || value === 'stableDiffusion';
+}
+
+export function isValidOllamaModelName(value: unknown): value is string {
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  return OLLAMA_MODEL_NAME_RE.test(trimmed) && !trimmed.includes('..');
+}
+
+export function getLocalAiToolDir(tool: LocalAiTool): string {
+  const sub = tool === 'ollama' ? 'ollama' : 'stable-diffusion';
+  return path.resolve(LOCAL_AI_DATA_DIR, sub);
+}
+
+/**
+ * Validates and sanitizes an uploaded local AI filename.
+ * Rejects path separators, traversal sequences, null bytes, and hidden dotfiles.
+ */
+export function sanitizeLocalAiFilename(rawName: unknown): string | null {
+  if (typeof rawName !== 'string') return null;
+  const trimmed = rawName.trim();
+  if (!trimmed || trimmed.length > 180) return null;
+  if (trimmed.includes('/') || trimmed.includes('\\') || trimmed.includes('\0') || trimmed.includes('..')) {
+    return null;
+  }
+  const base = path.basename(trimmed).replace(/^\.+/, '').trim();
+  if (!base) return null;
+  const cleaned = base.replace(/[^a-zA-Z0-9._ -]/g, '_').replace(/\s+/g, ' ').trim();
+  if (!cleaned || cleaned === '.' || cleaned === '..' || cleaned.includes('..')) {
+    return null;
+  }
+  return cleaned;
+}
+
+export function isAllowedLocalAiExt(tool: LocalAiTool, filename: string): boolean {
+  const ext = path.extname(filename).toLowerCase();
+  if (!ext) return false;
+  return ALLOWED_LOCAL_AI_EXTENSIONS[tool].includes(ext);
+}
+
+export function resolveLocalAiFilePath(
+  tool: LocalAiTool,
+  rawFilename: unknown
+): { filename: string; toolDir: string; resolved: string } | null {
+  const filename = sanitizeLocalAiFilename(rawFilename);
+  if (!filename) return null;
+  if (!isAllowedLocalAiExt(tool, filename)) return null;
+  const toolDir = getLocalAiToolDir(tool);
+  const resolved = path.resolve(toolDir, filename);
+  if (!resolved.startsWith(toolDir + path.sep)) return null;
+  return { filename, toolDir, resolved };
+}
+
+export function listLocalAiUploadedFiles(tool: LocalAiTool): LocalAiUploadedFile[] {
+  const toolDir = getLocalAiToolDir(tool);
+  try {
+    if (!fs.existsSync(toolDir)) return [];
+    const entries = fs.readdirSync(toolDir, { withFileTypes: true });
+    const files: LocalAiUploadedFile[] = [];
+    for (const entry of entries) {
+      if (!entry.isFile()) continue;
+      if (entry.name.endsWith('.part') || entry.name.startsWith('.')) continue;
+      if (!isAllowedLocalAiExt(tool, entry.name)) continue;
+      const full = path.resolve(toolDir, entry.name);
+      if (!full.startsWith(toolDir + path.sep)) continue;
+      try {
+        const st = fs.statSync(full);
+        files.push({
+          name: entry.name,
+          sizeBytes: st.size,
+          updatedAt: st.mtime.toISOString(),
+          ext: path.extname(entry.name).toLowerCase(),
+        });
+      } catch {
+        // Ignore unreadable file entry
+      }
+    }
+    return files.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Validates that a local AI runtime URL is strictly HTTP/HTTPS on a loopback address
+ * without embedded credentials.
+ */
+export function validateLocalLoopbackUrl(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 200) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    if (parsed.username || parsed.password) return null;
+    const host = parsed.hostname.toLowerCase();
+    if (!LOOPBACK_HOSTS.has(host)) return null;
+    return `${parsed.protocol}//${parsed.host}${parsed.pathname}`.replace(/\/+$/, '');
+  } catch {
+    return null;
+  }
+}
+
+export function loadLocalAiUrlConfig(): LocalAiUrlConfig {
+  try {
+    if (!fs.existsSync(LOCAL_AI_URLS_PATH)) return {};
+    const raw = fs.readFileSync(LOCAL_AI_URLS_PATH, 'utf8');
+    const parsed = JSON.parse(raw) as LocalAiUrlConfig;
+    const clean: LocalAiUrlConfig = {};
+    const oUrl = validateLocalLoopbackUrl(parsed.ollamaUrl);
+    if (oUrl) {
+      clean.ollamaUrl = oUrl;
+      process.env.OLLAMA_URL = oUrl;
+    }
+    const sUrl = validateLocalLoopbackUrl(parsed.sdUrl);
+    if (sUrl) {
+      clean.sdUrl = sUrl;
+      process.env.LOCAL_SD_URL = sUrl;
+    }
+    const cUrl = validateLocalLoopbackUrl(parsed.comfyUiUrl);
+    if (cUrl) {
+      clean.comfyUiUrl = cUrl;
+      process.env.COMFYUI_URL = cUrl;
+    }
+    if (isValidOllamaModelName(parsed.ollamaModel)) {
+      clean.ollamaModel = parsed.ollamaModel.trim();
+      process.env.OLLAMA_MODEL = clean.ollamaModel;
+    }
+    return clean;
+  } catch {
+    return {};
+  }
+}
+
+export function saveLocalAiUrlConfig(patch: LocalAiUrlConfig): {
+  ok: boolean;
+  error?: string;
+  config?: LocalAiUrlConfig;
+} {
+  const current = loadLocalAiUrlConfig();
+  const next: LocalAiUrlConfig = { ...current };
+
+  if (patch.ollamaUrl !== undefined && patch.ollamaUrl !== '') {
+    const valid = validateLocalLoopbackUrl(patch.ollamaUrl);
+    if (!valid) {
+      return { ok: false, error: 'Ollama URL must be a local address (e.g. http://127.0.0.1:11434).' };
+    }
+    next.ollamaUrl = valid;
+    process.env.OLLAMA_URL = valid;
+  }
+  if (patch.sdUrl !== undefined && patch.sdUrl !== '') {
+    const valid = validateLocalLoopbackUrl(patch.sdUrl);
+    if (!valid) {
+      return { ok: false, error: 'Stable Diffusion URL must be a local address (e.g. http://127.0.0.1:7860).' };
+    }
+    next.sdUrl = valid;
+    process.env.LOCAL_SD_URL = valid;
+  }
+  if (patch.comfyUiUrl !== undefined && patch.comfyUiUrl !== '') {
+    const valid = validateLocalLoopbackUrl(patch.comfyUiUrl);
+    if (!valid) {
+      return { ok: false, error: 'ComfyUI URL must be a local address (e.g. http://127.0.0.1:8188).' };
+    }
+    next.comfyUiUrl = valid;
+    process.env.COMFYUI_URL = valid;
+  }
+  if (patch.ollamaModel !== undefined) {
+    const trimmed = String(patch.ollamaModel).trim();
+    if (trimmed === '') {
+      delete next.ollamaModel;
+      delete process.env.OLLAMA_MODEL;
+    } else if (!isValidOllamaModelName(trimmed)) {
+      return { ok: false, error: 'Ollama model name contains unsupported characters.' };
+    } else {
+      next.ollamaModel = trimmed;
+      process.env.OLLAMA_MODEL = trimmed;
+    }
+  }
+
+  try {
+    if (!fs.existsSync(BASE_DATA_DIR)) {
+      fs.mkdirSync(BASE_DATA_DIR, { recursive: true });
+    }
+    fs.writeFileSync(LOCAL_AI_URLS_PATH, JSON.stringify(next, null, 2), 'utf8');
+    return { ok: true, config: next };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Failed to save local AI configuration.',
+    };
+  }
+}
+
+// Apply saved local AI runtime URLs/model on startup
+loadLocalAiUrlConfig();
 
 const PREFERRED_OLLAMA_MODELS = [
   'qwen2.5:14b',
@@ -95,12 +327,15 @@ export async function getLocalOpenSourceStatus(): Promise<LocalOpenSourceStatus>
       url: ollamaUrl,
       models: ollamaRes || [],
       activeModel: ollamaRes ? pickBestOllamaModel(ollamaRes) : null,
+      configuredModel: (process.env.OLLAMA_MODEL || '').trim(),
+      uploadedFiles: listLocalAiUploadedFiles('ollama'),
     },
     stableDiffusion: {
       running: sdRes !== null,
       url: sdUrl,
       models: sdRes || [],
       activeModel: sdRes && sdRes.length > 0 ? sdRes[0] : null,
+      uploadedFiles: listLocalAiUploadedFiles('stableDiffusion'),
     },
     comfyUi: {
       running: Boolean(comfyRes),
@@ -111,6 +346,7 @@ export async function getLocalOpenSourceStatus(): Promise<LocalOpenSourceStatus>
       fastModel: 'faster-whisper-base (220ms live interim)',
       language: process.env.GLORYFLOW_WHISPER_LANG || 'en',
     },
+    storageDir: LOCAL_AI_DATA_DIR,
   };
 }
 

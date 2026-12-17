@@ -1,11 +1,10 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useState } from 'react';
 import {
   BookA,
   Cpu,
   Download,
   FileText,
   FolderOpen,
-  HardDrive,
   Monitor,
   Palette,
   Plus,
@@ -26,32 +25,9 @@ import type {
   VoiceCueRule,
 } from '../../shared/types.ts';
 import '../desktopBridge.ts';
+import { LocalAiUploadCard } from './LocalAiUploadCard.tsx';
 import { StageDisplaySettingsCard } from './StageDisplaySettingsCard.tsx';
 import { VoiceCueManager } from './VoiceCueManager.tsx';
-
-interface LocalOpenSourceStatus {
-  ollama: {
-    running: boolean;
-    url: string;
-    models: string[];
-    activeModel: string | null;
-  };
-  stableDiffusion: {
-    running: boolean;
-    url: string;
-    models: string[];
-    activeModel: string | null;
-  };
-  comfyUi: {
-    running: boolean;
-    url: string;
-  };
-  whisper: {
-    accurateModel: string;
-    fastModel: string;
-    language: string;
-  };
-}
 
 interface SettingsViewProps {
   serviceState: ServiceState;
@@ -109,28 +85,9 @@ export function SettingsView({
   const [bundleStatus, setBundleStatus] = useState<string | null>(null);
   const [reloadingEnv, setReloadingEnv] = useState(false);
   const [envStatus, setEnvStatus] = useState<string | null>(null);
-  const [localStatus, setLocalStatus] = useState<LocalOpenSourceStatus | null>(null);
-  const [loadingLocalStatus, setLoadingLocalStatus] = useState(false);
+  const [localAiRefreshTick, setLocalAiRefreshTick] = useState(0);
 
   const isDesktopApp = Boolean(typeof window !== 'undefined' && window.gloryflowDesktop?.isDesktop);
-
-  const fetchLocalStatus = useCallback(async () => {
-    setLoadingLocalStatus(true);
-    try {
-      const resp = await fetch('/api/ai/local-status');
-      if (resp.ok) {
-        setLocalStatus((await resp.json()) as LocalOpenSourceStatus);
-      }
-    } catch {
-      // ignore transient network error
-    } finally {
-      setLoadingLocalStatus(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    void fetchLocalStatus();
-  }, [fetchLocalStatus]);
 
   async function handleOpenEnvFile() {
     if (!window.gloryflowDesktop?.openEnvFile) return;
@@ -157,7 +114,7 @@ export function SettingsView({
     setEnvStatus(null);
     try {
       const res = await onReloadEnv();
-      await fetchLocalStatus();
+      setLocalAiRefreshTick((n) => n + 1);
       if (res.ok) {
         setEnvStatus(
           res.loadedFrom
@@ -495,110 +452,7 @@ export function SettingsView({
         </section>
 
         {/* Local Open-Source AI Models (100% Offline, Free) */}
-        <section className="bg-[#12151D] border border-white/10 rounded-lg p-5 space-y-3.5">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/8 pb-3">
-            <h3 className="text-sm font-semibold text-white inline-flex items-center gap-2">
-              <HardDrive className="w-4 h-4 text-[#D4A853]" />
-              Local Open-Source AI Models (100% Offline, Free)
-            </h3>
-            <button
-              type="button"
-              disabled={loadingLocalStatus}
-              onClick={fetchLocalStatus}
-              className="px-2.5 py-1 rounded bg-white/10 hover:bg-white/15 border border-white/10 text-[11px] font-medium text-neutral-200 inline-flex items-center gap-1.5 disabled:opacity-60"
-            >
-              <RefreshCw className={`w-3 h-3 ${loadingLocalStatus ? 'animate-spin' : ''}`} />
-              Refresh Status
-            </button>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
-            <div className="bg-[#0B0D11] border border-white/10 rounded p-3 space-y-1">
-              <div className="flex items-center justify-between gap-2">
-                <span className="font-semibold text-white">Dual-Stage Whisper STT</span>
-                <span className="text-[10px] font-semibold text-emerald-400">Bundled (.exe)</span>
-              </div>
-              <p className="text-[11px] text-neutral-300">
-                {localStatus?.whisper.fastModel || 'faster-whisper-base (220ms live interim)'}
-              </p>
-              <p className="text-[10px] text-neutral-400">
-                {localStatus?.whisper.accurateModel || 'faster-whisper-large-v3-turbo (99-lang accent-sensitive)'} · Lang:{' '}
-                <span className="text-neutral-200 font-mono">{localStatus?.whisper.language || 'en'}</span>
-              </p>
-            </div>
-
-            <div className="bg-[#0B0D11] border border-white/10 rounded p-3 space-y-1.5">
-              <div className="flex items-center justify-between gap-2">
-                <span className="font-semibold text-white">Ollama (Local LLM)</span>
-                <span
-                  className={`text-[10px] font-semibold ${
-                    localStatus?.ollama.running ? 'text-emerald-400' : 'text-neutral-500'
-                  }`}
-                >
-                  {localStatus?.ollama.running ? 'Connected' : 'Not running'}
-                </span>
-              </div>
-              {localStatus?.ollama.running && localStatus.ollama.models.length > 0 ? (
-                <select
-                  aria-label="Active Ollama Model"
-                  value={localStatus.ollama.activeModel || localStatus.ollama.models[0]}
-                  onChange={async (e) => {
-                    await onUpdateSettings({ ollamaModel: e.target.value });
-                    await fetchLocalStatus();
-                  }}
-                  className="w-full bg-[#12151D] border border-white/10 rounded px-2 py-1 text-[11px] text-white"
-                >
-                  {localStatus.ollama.models.map((m) => (
-                    <option key={m} value={m}>
-                      {m}
-                    </option>
-                  ))}
-                </select>
-              ) : (
-                <p className="text-[10px] text-neutral-400 leading-relaxed">
-                  Install Ollama and run{' '}
-                  <span className="font-mono text-neutral-200">ollama pull qwen2.5:7b</span> or{' '}
-                  <span className="font-mono text-neutral-200">gemma3:4b</span> for high-intelligence offline summaries.
-                </p>
-              )}
-            </div>
-
-            <div className="bg-[#0B0D11] border border-white/10 rounded p-3 space-y-1">
-              <div className="flex items-center justify-between gap-2">
-                <span className="font-semibold text-white">Stable Diffusion Forge</span>
-                <span
-                  className={`text-[10px] font-semibold ${
-                    localStatus?.stableDiffusion.running ? 'text-emerald-400' : 'text-neutral-500'
-                  }`}
-                >
-                  {localStatus?.stableDiffusion.running
-                    ? `Connected (${localStatus.stableDiffusion.models.length} models)`
-                    : 'Not running'}
-                </span>
-              </div>
-              <p className="text-[10px] text-neutral-400 leading-relaxed">
-                {localStatus?.stableDiffusion.running && localStatus.stableDiffusion.activeModel
-                  ? `Active checkpoint: ${localStatus.stableDiffusion.activeModel}`
-                  : 'Launch Forge with --api and FLUX.1-schnell or SDXL-Turbo for photorealistic offline stage backdrops.'}
-                {localStatus?.comfyUi.running ? ' · ComfyUI detected.' : ''}
-              </p>
-            </div>
-
-            <div className="bg-[#0B0D11] border border-white/10 rounded p-3 space-y-1">
-              <div className="flex items-center justify-between gap-2">
-                <span className="font-semibold text-white">Built-In Offline Fallback</span>
-                <span className="text-[10px] font-semibold text-emerald-400">Always Ready</span>
-              </div>
-              <p className="text-[10px] text-neutral-400 leading-relaxed">
-                Sanctuary Art SVG backdrop generator, extractive sermon summarizer, phonetic quote matcher, 20 Bibles &amp; 9,572 hymns run with zero extra downloads.
-              </p>
-            </div>
-          </div>
-
-          <p className="text-[10px] text-neutral-500 leading-relaxed">
-            Large 6–12 GB LLM and FLUX image weights are too big to bundle directly inside the Windows installer, so GLORYFLOW bridges them locally via Ollama and Stable Diffusion Forge 100% offline whenever they are running on your PC.
-          </p>
-        </section>
+        <LocalAiUploadCard isDesktopApp={isDesktopApp} refreshTrigger={localAiRefreshTick} />
 
         {/* Stage Output Display (HDMI Auto-Detect) & Editable Bold Full-Screen Typography */}
         <StageDisplaySettingsCard

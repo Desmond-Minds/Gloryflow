@@ -22,6 +22,7 @@ import {
 import type {
   AnnouncementItem,
   AudioChannelRole,
+  BibleTranslationCatalogItem,
   BibleVerseRecord,
   ProjectionSlide,
   ScheduleItem,
@@ -44,6 +45,7 @@ interface DirectorWorkspaceProps {
   totalSongCount: number;
   hymnalEditions: Array<{ name: string; count: number }>;
   bibleTranslations: string[];
+  bibleCatalog?: BibleTranslationCatalogItem[];
   bibleBooks: string[];
   sermon: SermonState;
   announcements: AnnouncementItem[];
@@ -52,6 +54,8 @@ interface DirectorWorkspaceProps {
   liveInterim: { text: string; channel: AudioChannelRole } | null;
   isAnalyzing: boolean;
   dictionaryTerms: string[];
+  externalMicToggleSignal?: number;
+  onListeningStateChange?: (listening: boolean) => void;
   onAnalyzeTranscript: (
     text: string,
     channel: AudioChannelRole,
@@ -68,6 +72,7 @@ interface DirectorWorkspaceProps {
   onAnnouncementStatus: (id: string, status: AnnouncementItem['status']) => Promise<void>;
   onQuoteStatus: (id: string, status: 'approved' | 'projected' | 'dismissed') => Promise<void>;
   onTranslateLiveSlide: (language: string) => Promise<void>;
+  onSwitchTranslation: (translation: string, target?: 'live' | 'preview') => Promise<void>;
 }
 
 const ALL_STAGES: ServiceStage[] = [
@@ -100,6 +105,7 @@ export function DirectorWorkspace({
   totalSongCount,
   hymnalEditions,
   bibleTranslations,
+  bibleCatalog = [],
   bibleBooks,
   sermon,
   announcements,
@@ -108,6 +114,8 @@ export function DirectorWorkspace({
   liveInterim,
   isAnalyzing,
   dictionaryTerms,
+  externalMicToggleSignal = 0,
+  onListeningStateChange,
   onAnalyzeTranscript,
   onInterimTranscript,
   onRefineTranscript,
@@ -120,6 +128,7 @@ export function DirectorWorkspace({
   onAnnouncementStatus,
   onQuoteStatus,
   onTranslateLiveSlide,
+  onSwitchTranslation,
 }: DirectorWorkspaceProps) {
   const [bottomTab, setBottomTab] = useState<BottomResourceTab>('live_ai');
   const [songQuery, setSongQuery] = useState('');
@@ -131,7 +140,9 @@ export function DirectorWorkspace({
 
   // EasyWorship-style quick scripture browser state
   const [bibleQuery, setBibleQuery] = useState('John 3:16');
-  const [bibleTranslation, setBibleTranslation] = useState(bibleTranslations[0] || 'KJV');
+  const [bibleTranslation, setBibleTranslation] = useState(
+    serviceState.primaryTranslation || bibleTranslations[0] || 'KJV'
+  );
   const [bibleResults, setBibleResults] = useState<Array<BibleVerseRecord & { score: number }>>([]);
   const [isSearchingBible, setIsSearchingBible] = useState(false);
 
@@ -140,6 +151,16 @@ export function DirectorWorkspace({
   const [commandStatus, setCommandStatus] = useState<string | null>(null);
   const [micToggleSignal, setMicToggleSignal] = useState(0);
   const [isListening, setIsListening] = useState(false);
+
+  useEffect(() => {
+    if (serviceState.primaryTranslation) {
+      setBibleTranslation(serviceState.primaryTranslation);
+    }
+  }, [serviceState.primaryTranslation]);
+
+  useEffect(() => {
+    onListeningStateChange?.(isListening);
+  }, [isListening, onListeningStateChange]);
 
   // Inline live slide text editor
   const [editingLiveSlide, setEditingLiveSlide] = useState(false);
@@ -228,10 +249,15 @@ export function DirectorWorkspace({
     const nextVerse = Math.max(1, Number(m[3]) + delta);
     const nextQuery = `${m[1]} ${m[2]}:${nextVerse}`;
     setBibleQuery(nextQuery);
+    const liveSub = serviceState.liveSlide.type === 'scripture' ? serviceState.liveSlide.subtitle || '' : '';
+    const fbMatch = liveSub.match(/\((?:Offline\s+)?Fallback\s+for\s+([A-Za-z0-9]+)\)/i);
+    const subCodeMatch = liveSub.match(/·\s*([A-Za-z0-9]+)/);
+    const activeTrans =
+      fbMatch?.[1] || subCodeMatch?.[1] || serviceState.primaryTranslation || bibleTranslation;
     const resp = await fetch('/api/bible/search', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ query: nextQuery, translation: bibleTranslation }),
+      body: JSON.stringify({ query: nextQuery, translation: activeTrans }),
     });
     const data = (await resp.json()) as { results: Array<BibleVerseRecord & { score: number }> };
     const verse = data.results?.[0];
@@ -608,12 +634,66 @@ export function DirectorWorkspace({
 
         {/* 3. LIVE SANCTUARY OUTPUT MONITOR + STEP CONTROLS */}
         <section className="xl:col-span-5 bg-[#12151D] border border-[#D4A853]/35 rounded-lg p-3.5 space-y-3 flex flex-col">
-          <div className="flex items-center justify-between text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
             <span className="font-bold uppercase tracking-wider text-[#D4A853] inline-flex items-center gap-1.5">
               <Tv className="w-3.5 h-3.5" />
               Live Output
             </span>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(() => {
+                const activePrimary = serviceState.primaryTranslation || bibleTranslations[0] || 'KJV';
+                const installed = bibleCatalog.filter((c) => c.cachedVerseCount > 0);
+                const importable = bibleCatalog.filter((c) => c.cachedVerseCount === 0);
+                const catalogCodes = new Set(bibleCatalog.map((c) => c.code));
+                const extraCodes = bibleTranslations.filter((t) => !catalogCodes.has(t));
+                return (
+                  <select
+                    aria-label="Primary Bible Translation"
+                    title="Switch primary Bible translation for live projection and voice detection"
+                    value={activePrimary}
+                    onChange={(e) => void onSwitchTranslation(e.target.value, 'live')}
+                    className="bg-[#0B0D11] border border-[#D4A853]/40 rounded px-2 py-0.5 text-[11px] font-semibold text-[#D4A853] max-w-[155px]"
+                  >
+                    {bibleCatalog.length > 0 ? (
+                      <>
+                        {installed.length > 0 && (
+                          <optgroup label="Installed Offline">
+                            {installed.map((c) => (
+                              <option key={c.code} value={c.code}>
+                                Bible: {c.code}
+                              </option>
+                            ))}
+                          </optgroup>
+                        )}
+                        {extraCodes.length > 0 && (
+                          <optgroup label="Imported">
+                            {extraCodes.map((code) => (
+                              <option key={code} value={code}>
+                                Bible: {code}
+                              </option>
+                            ))}
+                          </optgroup>
+                        )}
+                        {importable.length > 0 && (
+                          <optgroup label="Licensed (import / fallback)">
+                            {importable.map((c) => (
+                              <option key={c.code} value={c.code}>
+                                Bible: {c.code} (fallback)
+                              </option>
+                            ))}
+                          </optgroup>
+                        )}
+                      </>
+                    ) : (
+                      bibleTranslations.map((t) => (
+                        <option key={t} value={t}>
+                          Bible: {t}
+                        </option>
+                      ))
+                    )}
+                  </select>
+                );
+              })()}
               <select
                 aria-label="Live Translation Language"
                 value={serviceState.targetProjectionLanguage}
@@ -653,6 +733,19 @@ export function DirectorWorkspace({
               lowerThirdMode={serviceState.lowerThirdMode}
             />
           </div>
+
+          {(() => {
+            if (serviceState.liveSlide.type !== 'scripture') return null;
+            const fbMatch = serviceState.liveSlide.subtitle?.match(
+              /·\s*([A-Za-z0-9]+)\s*\((?:Offline\s+)?Fallback\s+for\s+([A-Za-z0-9]+)\)/i
+            );
+            if (!fbMatch) return null;
+            return (
+              <p className="text-[10px] text-amber-300/90 bg-amber-950/30 border border-amber-500/25 rounded px-2.5 py-1">
+                Showing {fbMatch[1]} fallback for {fbMatch[2]} — import a licensed {fbMatch[2]} file in the Scripture tab for its exact text.
+              </p>
+            );
+          })()}
 
           {/* Direct Live Verse / Section Stepper */}
           <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
@@ -885,6 +978,9 @@ export function DirectorWorkspace({
               >
                 <Icon className="w-3.5 h-3.5 text-[#D4A853]" />
                 {label}
+                {id === 'live_ai' && isListening && bottomTab !== 'live_ai' && (
+                  <span className="text-[10px] font-semibold text-emerald-400">(Listening)</span>
+                )}
               </button>
             ))}
           </div>
@@ -894,9 +990,14 @@ export function DirectorWorkspace({
         </div>
 
         <div className="p-4">
-          {/* TAB 1: LIVE AUDIO & AI DIRECTOR */}
-          {bottomTab === 'live_ai' && (
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+          {/* TAB 1: LIVE AUDIO & AI DIRECTOR (kept mounted via CSS so switching bottom tabs never stops Auto-Listen) */}
+          <div
+            className={
+              bottomTab === 'live_ai'
+                ? 'grid grid-cols-1 lg:grid-cols-12 gap-4 items-start'
+                : 'hidden'
+            }
+          >
               <div className="lg:col-span-6 space-y-3">
                 <AudioCapturePanel
                   activeChannel={serviceState.activeChannel}
@@ -908,7 +1009,7 @@ export function DirectorWorkspace({
                   onRefineTranscript={onRefineTranscript}
                   onListeningStateChange={setIsListening}
                   dictionaryTerms={dictionaryTerms}
-                  externalToggleSignal={micToggleSignal}
+                  externalToggleSignal={micToggleSignal + externalMicToggleSignal}
                 />
 
                 {/* Quick 1-click Spoken Service Tests */}
@@ -924,6 +1025,9 @@ export function DirectorWorkspace({
                       { label: 'Cue: "Next verse"', ch: 'Pastor' as const, txt: 'Read the next verse please' },
                       { label: 'Cue: "Go back"', ch: 'Pastor' as const, txt: 'Go back' },
                       { label: 'Cue: "Back to v.5"', ch: 'Pastor' as const, txt: 'Go back to verse five' },
+                      { label: 'Cue: "Switch to BSB"', ch: 'Pastor' as const, txt: 'Switch to BSB' },
+                      { label: 'Cue: "Read in ASV"', ch: 'Pastor' as const, txt: 'Read it in ASV' },
+                      { label: 'Cue: "Back to KJV"', ch: 'Pastor' as const, txt: 'Back to King James' },
                       { label: 'Quote (No Ref): Shepherd', ch: 'Pastor' as const, txt: 'The Lord is my shepherd I shall not want' },
                       { label: 'Quote (No Ref): Rom 8:31', ch: 'Pastor' as const, txt: 'If God be for us who can be against us' },
                       { label: 'Key Point: Point 1', ch: 'Pastor' as const, txt: 'Point number one: Delay is not denial when you walk in obedience.' },
@@ -1140,8 +1244,7 @@ export function DirectorWorkspace({
                 </div>
                 </div>
               </div>
-            </div>
-          )}
+          </div>
 
           {/* TAB 2: EASYWORSHIP-STYLE SONGS & HYMNS BROWSER */}
           {bottomTab === 'songs' && (

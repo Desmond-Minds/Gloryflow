@@ -1,4 +1,14 @@
-import type { DesktopDisplaySnapshot } from '../shared/types.ts';
+import type { DesktopDisplaySnapshot, DesktopLocalAiConfig, LocalAiTool } from '../shared/types.ts';
+
+export interface LocalAiActionResult {
+  ok: boolean;
+  message?: string;
+  error?: string;
+  config?: DesktopLocalAiConfig;
+  path?: string;
+  paths?: string[];
+  modelName?: string;
+}
 
 export interface GloryflowDesktopBridge {
   isDesktop: boolean;
@@ -15,6 +25,19 @@ export interface GloryflowDesktopBridge {
     preferredDisplayId?: string | null;
   }) => Promise<{ ok: boolean; snapshot?: DesktopDisplaySnapshot }>;
   onDisplaysChanged?: (cb: (snapshot: DesktopDisplaySnapshot) => void) => () => void;
+  getPathForFile?: (file: File) => string;
+  getLocalAiConfig?: () => Promise<DesktopLocalAiConfig>;
+  selectLocalAiPath?: (
+    tool: LocalAiTool,
+    mode?: 'file' | 'folder'
+  ) => Promise<{ ok: boolean; canceled?: boolean; paths?: string[]; error?: string }>;
+  importLocalAiPath?: (tool: LocalAiTool, filePath: string) => Promise<LocalAiActionResult>;
+  launchLocalAi?: (tool: LocalAiTool) => Promise<LocalAiActionResult>;
+  openLocalAiFolder?: (tool: LocalAiTool) => Promise<LocalAiActionResult>;
+  saveLocalAiConfig?: (
+    patch: Partial<Pick<DesktopLocalAiConfig, 'ollamaUrl' | 'ollamaModel' | 'sdUrl' | 'comfyUiUrl'>>
+  ) => Promise<LocalAiActionResult>;
+  removeLocalAiModel?: (tool: LocalAiTool, filePath: string) => Promise<LocalAiActionResult>;
 }
 
 declare global {

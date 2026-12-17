@@ -1,0 +1,914 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  CheckCircle2,
+  ExternalLink,
+  FolderOpen,
+  HardDrive,
+  Play,
+  RefreshCw,
+  Settings2,
+  Trash2,
+  Upload,
+} from 'lucide-react';
+import type {
+  DesktopLocalAiConfig,
+  LocalAiTool,
+  LocalAiUploadedFile,
+} from '../../shared/types.ts';
+import '../desktopBridge.ts';
+
+interface LocalOpenSourceStatus {
+  ollama: {
+    running: boolean;
+    url: string;
+    models: string[];
+    activeModel: string | null;
+    configuredModel: string;
+    uploadedFiles: LocalAiUploadedFile[];
+  };
+  stableDiffusion: {
+    running: boolean;
+    url: string;
+    models: string[];
+    activeModel: string | null;
+    uploadedFiles: LocalAiUploadedFile[];
+  };
+  comfyUi: {
+    running: boolean;
+    url: string;
+  };
+  whisper: {
+    accurateModel: string;
+    fastModel: string;
+    language: string;
+  };
+  storageDir: string;
+}
+
+interface LocalAiUploadCardProps {
+  isDesktopApp: boolean;
+  refreshTrigger?: number;
+}
+
+function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let idx = 0;
+  let val = bytes;
+  while (val >= 1024 && idx < units.length - 1) {
+    val /= 1024;
+    idx += 1;
+  }
+  return `${val >= 10 || idx === 0 ? val.toFixed(0) : val.toFixed(1)} ${units[idx]}`;
+}
+
+export function LocalAiUploadCard({ isDesktopApp, refreshTrigger = 0 }: LocalAiUploadCardProps) {
+  const [status, setStatus] = useState<LocalOpenSourceStatus | null>(null);
+  const [desktopCfg, setDesktopCfg] = useState<DesktopLocalAiConfig | null>(null);
+  const [loading, setLoading] = useState(false);
+
+  const [pullModelInput, setPullModelInput] = useState('qwen2.5:7b');
+  const [pullingModel, setPullingModel] = useState(false);
+
+  const [showUrls, setShowUrls] = useState(false);
+  const [ollamaUrlInput, setOllamaUrlInput] = useState('http://127.0.0.1:11434');
+  const [sdUrlInput, setSdUrlInput] = useState('http://127.0.0.1:7860');
+  const [comfyUrlInput, setComfyUrlInput] = useState('http://127.0.0.1:8188');
+  const [savingUrls, setSavingUrls] = useState(false);
+
+  const [dragTool, setDragTool] = useState<LocalAiTool | null>(null);
+  const [busyTool, setBusyTool] = useState<LocalAiTool | null>(null);
+  const [uploadProgress, setUploadProgress] = useState<Record<LocalAiTool, number | null>>({
+    ollama: null,
+    stableDiffusion: null,
+  });
+  const [feedback, setFeedback] = useState<
+    Record<LocalAiTool, { kind: 'ok' | 'err'; text: string } | null>
+  >({
+    ollama: null,
+    stableDiffusion: null,
+  });
+  const [urlFeedback, setUrlFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+
+  const ollamaInputRef = useRef<HTMLInputElement | null>(null);
+  const sdInputRef = useRef<HTMLInputElement | null>(null);
+
+  const refreshAll = useCallback(async () => {
+    setLoading(true);
+    try {
+      const [statusResp, dCfg] = await Promise.all([
+        fetch('/api/ai/local-status')
+          .then((r) => (r.ok ? (r.json() as Promise<LocalOpenSourceStatus>) : null))
+          .catch(() => null),
+        window.gloryflowDesktop?.getLocalAiConfig
+          ? window.gloryflowDesktop.getLocalAiConfig().catch(() => null)
+          : Promise.resolve(null),
+      ]);
+      if (statusResp) {
+        setStatus(statusResp);
+        setOllamaUrlInput(statusResp.ollama.url || 'http://127.0.0.1:11434');
+        setSdUrlInput(statusResp.stableDiffusion.url || 'http://127.0.0.1:7860');
+        setComfyUrlInput(statusResp.comfyUi.url || 'http://127.0.0.1:8188');
+      }
+      if (dCfg) {
+        setDesktopCfg(dCfg);
+      }
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshAll();
+  }, [refreshAll, refreshTrigger]);
+
+  function setToolMsg(tool: LocalAiTool, kind: 'ok' | 'err', text: string) {
+    setFeedback((prev) => ({ ...prev, [tool]: { kind, text } }));
+  }
+
+  async function importDesktopPaths(tool: LocalAiTool, paths: string[]) {
+    const bridge = window.gloryflowDesktop;
+    if (!bridge?.importLocalAiPath || paths.length === 0) return;
+    setBusyTool(tool);
+    setFeedback((prev) => ({ ...prev, [tool]: null }));
+    try {
+      let lastMsg = '';
+      for (const p of paths) {
+        const res = await bridge.importLocalAiPath(tool, p);
+        if (res.config) setDesktopCfg(res.config);
+        if (!res.ok) {
+          setToolMsg(tool, 'err', res.error || 'Could not import selected item.');
+          return;
+        }
+        lastMsg = res.message || 'Imported successfully.';
+        if (tool === 'ollama' && res.modelName) {
+          await fetch('/api/ai/local-config', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ ollamaModel: res.modelName }),
+          }).catch(() => {});
+        }
+      }
+      setToolMsg(
+        tool,
+        'ok',
+        paths.length > 1 ? `Imported ${paths.length} items. ${lastMsg}` : lastMsg
+      );
+      await refreshAll();
+    } finally {
+      setBusyTool(null);
+    }
+  }
+
+  function uploadFileViaHttp(tool: LocalAiTool, file: File): Promise<{ ok: boolean; error?: string; status?: LocalOpenSourceStatus }> {
+    return new Promise((resolve) => {
+      const xhr = new XMLHttpRequest();
+      const qs = new URLSearchParams({ tool, filename: file.name }).toString();
+      xhr.open('POST', `/api/ai/local-upload?${qs}`);
+      xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+      xhr.upload.onprogress = (evt) => {
+        if (evt.lengthComputable && evt.total > 0) {
+          const pct = Math.min(100, Math.round((evt.loaded / evt.total) * 100));
+          setUploadProgress((prev) => ({ ...prev, [tool]: pct }));
+        }
+      };
+      xhr.onload = () => {
+        try {
+          const json = JSON.parse(xhr.responseText || '{}') as {
+            ok?: boolean;
+            error?: string;
+            status?: LocalOpenSourceStatus;
+          };
+          if (xhr.status >= 200 && xhr.status < 300 && json.ok) {
+            resolve({ ok: true, status: json.status });
+          } else {
+            resolve({ ok: false, error: json.error || `Upload failed (${xhr.status}).` });
+          }
+        } catch {
+          resolve({ ok: false, error: `Upload failed (${xhr.status}).` });
+        }
+      };
+      xhr.onerror = () => resolve({ ok: false, error: 'Network error while uploading file.' });
+      xhr.onabort = () => resolve({ ok: false, error: 'Upload cancelled.' });
+      xhr.send(file);
+    });
+  }
+
+  async function handleWebFiles(tool: LocalAiTool, files: FileList | File[]) {
+    const list = Array.from(files);
+    if (list.length === 0) return;
+
+    // On Electron desktop, extract real disk paths via webUtils when dropped
+    if (isDesktopApp && window.gloryflowDesktop?.getPathForFile && window.gloryflowDesktop?.importLocalAiPath) {
+      const diskPaths = list
+        .map((f) => window.gloryflowDesktop?.getPathForFile?.(f) || '')
+        .filter(Boolean);
+      if (diskPaths.length > 0) {
+        await importDesktopPaths(tool, diskPaths);
+        return;
+      }
+    }
+
+    setBusyTool(tool);
+    setFeedback((prev) => ({ ...prev, [tool]: null }));
+    try {
+      for (const file of list) {
+        setUploadProgress((prev) => ({ ...prev, [tool]: 0 }));
+        const res = await uploadFileViaHttp(tool, file);
+        if (!res.ok) {
+          setToolMsg(tool, 'err', res.error || `Failed to upload ${file.name}.`);
+          return;
+        }
+        if (res.status) setStatus(res.status);
+      }
+      setToolMsg(
+        tool,
+        'ok',
+        list.length === 1
+          ? `Uploaded ${list[0].name} to GLORYFLOW AI.`
+          : `Uploaded ${list.length} files to GLORYFLOW AI.`
+      );
+      await refreshAll();
+    } finally {
+      setUploadProgress((prev) => ({ ...prev, [tool]: null }));
+      setBusyTool(null);
+    }
+  }
+
+  async function handleBrowse(tool: LocalAiTool, mode: 'file' | 'folder') {
+    if (isDesktopApp && window.gloryflowDesktop?.selectLocalAiPath) {
+      const pick = await window.gloryflowDesktop.selectLocalAiPath(tool, mode);
+      if (pick.ok && pick.paths && pick.paths.length > 0) {
+        await importDesktopPaths(tool, pick.paths);
+      } else if (!pick.canceled && pick.error) {
+        setToolMsg(tool, 'err', pick.error);
+      }
+      return;
+    }
+    if (tool === 'ollama') ollamaInputRef.current?.click();
+    else sdInputRef.current?.click();
+  }
+
+  async function handleLaunch(tool: LocalAiTool) {
+    if (!window.gloryflowDesktop?.launchLocalAi) return;
+    setBusyTool(tool);
+    try {
+      const res = await window.gloryflowDesktop.launchLocalAi(tool);
+      if (res.ok) {
+        setToolMsg(tool, 'ok', res.message || 'Launched successfully.');
+        setTimeout(() => void refreshAll(), 2200);
+      } else {
+        setToolMsg(tool, 'err', res.error || 'Could not launch.');
+      }
+    } finally {
+      setBusyTool(null);
+    }
+  }
+
+  async function handleOpenFolder(tool: LocalAiTool) {
+    if (!window.gloryflowDesktop?.openLocalAiFolder) return;
+    const res = await window.gloryflowDesktop.openLocalAiFolder(tool);
+    if (!res.ok && res.error) setToolMsg(tool, 'err', res.error);
+  }
+
+  async function handleRemoveUploaded(tool: LocalAiTool, filename: string) {
+    const resp = await fetch(
+      `/api/ai/local-models/${encodeURIComponent(tool)}/${encodeURIComponent(filename)}`,
+      { method: 'DELETE' }
+    );
+    const json = (await resp.json().catch(() => ({}))) as {
+      ok?: boolean;
+      error?: string;
+      status?: LocalOpenSourceStatus;
+    };
+    if (!resp.ok || !json.ok) {
+      setToolMsg(tool, 'err', json.error || 'Could not remove file.');
+      return;
+    }
+    if (json.status) setStatus(json.status);
+    setToolMsg(tool, 'ok', `Removed ${filename}.`);
+  }
+
+  async function handleRemoveDesktopModel(tool: LocalAiTool, filePath: string, name: string) {
+    if (!window.gloryflowDesktop?.removeLocalAiModel) return;
+    const res = await window.gloryflowDesktop.removeLocalAiModel(tool, filePath);
+    if (res.ok) {
+      if (res.config) setDesktopCfg(res.config);
+      setToolMsg(tool, 'ok', `Removed ${name}.`);
+      await refreshAll();
+    } else {
+      setToolMsg(tool, 'err', res.error || 'Could not remove model.');
+    }
+  }
+
+  async function handlePullOllamaModel() {
+    const model = pullModelInput.trim();
+    if (!model) return;
+    setPullingModel(true);
+    setFeedback((prev) => ({ ...prev, ollama: null }));
+    try {
+      const resp = await fetch('/api/ai/ollama/pull', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model }),
+      });
+      const json = (await resp.json().catch(() => ({}))) as {
+        ok?: boolean;
+        message?: string;
+        error?: string;
+        status?: LocalOpenSourceStatus;
+      };
+      if (resp.ok || resp.status === 202) {
+        if (json.status) setStatus(json.status);
+        setToolMsg('ollama', 'ok', json.message || `Downloaded and selected ${model}.`);
+        await refreshAll();
+      } else {
+        setToolMsg('ollama', 'err', json.error || 'Could not pull Ollama model.');
+      }
+    } finally {
+      setPullingModel(false);
+    }
+  }
+
+  async function handleSelectOllamaModel(model: string) {
+    const resp = await fetch('/api/ai/local-config', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ollamaModel: model }),
+    });
+    if (resp.ok) {
+      const json = (await resp.json()) as { status?: LocalOpenSourceStatus };
+      if (json.status) setStatus(json.status);
+      if (window.gloryflowDesktop?.saveLocalAiConfig) {
+        await window.gloryflowDesktop.saveLocalAiConfig({ ollamaModel: model }).catch(() => {});
+      }
+    }
+  }
+
+  async function handleSaveUrls(e: React.FormEvent) {
+    e.preventDefault();
+    setSavingUrls(true);
+    setUrlFeedback(null);
+    try {
+      const payload = {
+        ollamaUrl: ollamaUrlInput.trim(),
+        sdUrl: sdUrlInput.trim(),
+        comfyUiUrl: comfyUrlInput.trim(),
+      };
+      const resp = await fetch('/api/ai/local-config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const json = (await resp.json().catch(() => ({}))) as {
+        ok?: boolean;
+        error?: string;
+        status?: LocalOpenSourceStatus;
+      };
+      if (!resp.ok || !json.ok) {
+        setUrlFeedback({ kind: 'err', text: json.error || 'Could not save local URLs.' });
+        return;
+      }
+      if (window.gloryflowDesktop?.saveLocalAiConfig) {
+        const dRes = await window.gloryflowDesktop.saveLocalAiConfig(payload).catch(() => null);
+        if (dRes?.config) setDesktopCfg(dRes.config);
+      }
+      if (json.status) setStatus(json.status);
+      setUrlFeedback({ kind: 'ok', text: 'Saved local server URLs and refreshed status.' });
+    } finally {
+      setSavingUrls(false);
+    }
+  }
+
+  function renderDropZone(
+    tool: LocalAiTool,
+    accept: string,
+    inputRef: React.RefObject<HTMLInputElement | null>,
+    hint: string
+  ) {
+    const isDragging = dragTool === tool;
+    const isBusy = busyTool === tool;
+    const pct = uploadProgress[tool];
+    return (
+      <div
+        onDragOver={(e) => {
+          e.preventDefault();
+          if (dragTool !== tool) setDragTool(tool);
+        }}
+        onDragLeave={(e) => {
+          if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+          setDragTool(null);
+        }}
+        onDrop={(e) => {
+          e.preventDefault();
+          setDragTool(null);
+          if (e.dataTransfer?.files?.length) {
+            void handleWebFiles(tool, e.dataTransfer.files);
+          }
+        }}
+        className={`rounded-md border border-dashed p-3 text-center transition-colors space-y-2 ${
+          isDragging
+            ? 'border-[#D4A853] bg-[#D4A853]/10'
+            : 'border-white/15 bg-[#12151D]/80 hover:border-white/30'
+        }`}
+      >
+        <input
+          ref={inputRef}
+          type="file"
+          multiple
+          accept={accept}
+          className="hidden"
+          onChange={(e) => {
+            if (e.target.files?.length) {
+              void handleWebFiles(tool, e.target.files);
+            }
+            e.target.value = '';
+          }}
+        />
+        <div className="flex flex-col items-center gap-1">
+          <Upload className="w-4 h-4 text-[#D4A853]" />
+          <p className="text-[11px] font-medium text-neutral-200">
+            {isBusy
+              ? pct !== null
+                ? `Uploading… ${pct}%`
+                : 'Importing into GLORYFLOW AI…'
+              : 'Drop downloaded file here'}
+          </p>
+          <p className="text-[10px] text-neutral-400">{hint}</p>
+        </div>
+        {pct !== null && (
+          <progress
+            value={pct}
+            max={100}
+            className="w-full h-1.5 rounded overflow-hidden [&::-webkit-progress-bar]:bg-white/10 [&::-webkit-progress-value]:bg-[#D4A853] [&::-moz-progress-bar]:bg-[#D4A853]"
+          />
+        )}
+        <div className="flex flex-wrap items-center justify-center gap-1.5 pt-0.5">
+          <button
+            type="button"
+            disabled={isBusy}
+            onClick={() => void handleBrowse(tool, 'file')}
+            className="px-2.5 py-1 rounded bg-[#D4A853] hover:bg-[#e1b96b] text-[#0B0D11] text-[10px] font-bold inline-flex items-center gap-1 disabled:opacity-60"
+          >
+            <Upload className="w-3 h-3" />
+            {isDesktopApp ? 'Select / Upload File' : 'Upload File'}
+          </button>
+          {isDesktopApp && (
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={() => void handleBrowse(tool, 'folder')}
+              className="px-2.5 py-1 rounded bg-white/10 hover:bg-white/15 border border-white/10 text-neutral-200 text-[10px] font-medium inline-flex items-center gap-1 disabled:opacity-60"
+            >
+              <FolderOpen className="w-3 h-3" />
+              Select Folder
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  const ollamaUploaded = status?.ollama.uploadedFiles || [];
+  const sdUploaded = status?.stableDiffusion.uploadedFiles || [];
+  const desktopOllamaModels = desktopCfg?.importedOllamaModels || [];
+  const desktopSdModels = desktopCfg?.importedSdModels || [];
+
+  return (
+    <section className="bg-[#12151D] border border-white/10 rounded-lg p-5 space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/8 pb-3">
+        <div>
+          <h3 className="text-sm font-semibold text-white inline-flex items-center gap-2">
+            <HardDrive className="w-4 h-4 text-[#D4A853]" />
+            Local Open-Source AI Models (100% Offline, Free)
+          </h3>
+          <p className="text-[11px] text-neutral-400 mt-0.5">
+            Upload, drag-and-drop, or link your downloaded Ollama and Stable Diffusion Forge files directly here.
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setShowUrls((v) => !v)}
+            className="px-2.5 py-1 rounded bg-white/5 hover:bg-white/10 border border-white/10 text-[11px] font-medium text-neutral-300 inline-flex items-center gap-1.5"
+          >
+            <Settings2 className="w-3 h-3" />
+            {showUrls ? 'Hide Local URLs' : 'Local URLs'}
+          </button>
+          <button
+            type="button"
+            disabled={loading}
+            onClick={() => void refreshAll()}
+            className="px-2.5 py-1 rounded bg-white/10 hover:bg-white/15 border border-white/10 text-[11px] font-medium text-neutral-200 inline-flex items-center gap-1.5 disabled:opacity-60"
+          >
+            <RefreshCw className={`w-3 h-3 ${loading ? 'animate-spin' : ''}`} />
+            Refresh Status
+          </button>
+        </div>
+      </div>
+
+      {/* Bundled / Always-Ready Status Strip */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+        <div className="bg-[#0B0D11] border border-white/10 rounded p-3 space-y-1">
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-semibold text-white">Dual-Stage Whisper STT</span>
+            <span className="text-[10px] font-semibold text-emerald-400">Bundled (.exe)</span>
+          </div>
+          <p className="text-[11px] text-neutral-300">
+            {status?.whisper.fastModel || 'faster-whisper-base (220ms live interim)'}
+          </p>
+          <p className="text-[10px] text-neutral-400">
+            {status?.whisper.accurateModel || 'faster-whisper-large-v3-turbo (99-lang accent-sensitive)'} · Lang:{' '}
+            <span className="text-neutral-200 font-mono">{status?.whisper.language || 'en'}</span>
+          </p>
+        </div>
+
+        <div className="bg-[#0B0D11] border border-white/10 rounded p-3 space-y-1">
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-semibold text-white">Built-In Offline Fallback</span>
+            <span className="text-[10px] font-semibold text-emerald-400">Always Ready</span>
+          </div>
+          <p className="text-[10px] text-neutral-400 leading-relaxed">
+            Sanctuary Art backdrop generator, extractive sermon summarizer, phonetic quote matcher, 20 Bibles &amp; 9,572 hymns run with zero extra downloads.
+          </p>
+        </div>
+      </div>
+
+      {/* Editable Local Loopback URLs (collapsible) */}
+      {showUrls && (
+        <form
+          onSubmit={(e) => void handleSaveUrls(e)}
+          className="bg-[#0B0D11] border border-white/10 rounded-md p-3 space-y-2.5 text-xs"
+        >
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            <label className="space-y-1">
+              <span className="text-[10px] text-neutral-400">Ollama Local URL</span>
+              <input
+                type="url"
+                value={ollamaUrlInput}
+                onChange={(e) => setOllamaUrlInput(e.target.value)}
+                placeholder="http://127.0.0.1:11434"
+                className="w-full bg-[#12151D] border border-white/10 rounded px-2 py-1 text-[11px] text-white font-mono"
+              />
+            </label>
+            <label className="space-y-1">
+              <span className="text-[10px] text-neutral-400">Stable Diffusion / Forge URL</span>
+              <input
+                type="url"
+                value={sdUrlInput}
+                onChange={(e) => setSdUrlInput(e.target.value)}
+                placeholder="http://127.0.0.1:7860"
+                className="w-full bg-[#12151D] border border-white/10 rounded px-2 py-1 text-[11px] text-white font-mono"
+              />
+            </label>
+            <label className="space-y-1">
+              <span className="text-[10px] text-neutral-400">ComfyUI Local URL (optional)</span>
+              <input
+                type="url"
+                value={comfyUrlInput}
+                onChange={(e) => setComfyUrlInput(e.target.value)}
+                placeholder="http://127.0.0.1:8188"
+                className="w-full bg-[#12151D] border border-white/10 rounded px-2 py-1 text-[11px] text-white font-mono"
+              />
+            </label>
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[10px] text-neutral-500">
+              Only local addresses on this computer (127.0.0.1 or localhost) are allowed.
+            </span>
+            <button
+              type="submit"
+              disabled={savingUrls}
+              className="px-3 py-1 rounded bg-[#D4A853] hover:bg-[#e1b96b] text-[#0B0D11] text-[11px] font-semibold disabled:opacity-60"
+            >
+              {savingUrls ? 'Saving…' : 'Save & Check Connection'}
+            </button>
+          </div>
+          {urlFeedback && (
+            <p
+              className={`text-[10px] ${
+                urlFeedback.kind === 'ok' ? 'text-emerald-400' : 'text-red-400'
+              }`}
+            >
+              {urlFeedback.text}
+            </p>
+          )}
+        </form>
+      )}
+
+      {/* Ollama & Stable Diffusion Forge Upload / Link Cards */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 text-xs">
+        {/* OLLAMA */}
+        <div className="bg-[#0B0D11] border border-white/10 rounded-md p-3.5 space-y-3">
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <h4 className="font-semibold text-white">Ollama (Local Offline Summarizer / LLM)</h4>
+              <p className="text-[10px] text-neutral-400 mt-0.5">
+                Runs Qwen2.5, Gemma 3, Llama 3.2, or local .gguf models completely offline.
+              </p>
+            </div>
+            <span
+              className={`text-[10px] font-semibold whitespace-nowrap inline-flex items-center gap-1 ${
+                status?.ollama.running ? 'text-emerald-400' : 'text-neutral-500'
+              }`}
+            >
+              {status?.ollama.running && <CheckCircle2 className="w-3 h-3" />}
+              {status?.ollama.running ? 'Connected' : 'Not running'}
+            </span>
+          </div>
+
+          {desktopCfg?.ollamaPath && (
+            <p className="text-[10px] text-neutral-300 truncate bg-white/5 rounded px-2 py-1 font-mono" title={desktopCfg.ollamaPath}>
+              Linked: {desktopCfg.ollamaPath}
+            </p>
+          )}
+
+          {renderDropZone(
+            'ollama',
+            '.gguf,.exe,.zip,.bin,.modelfile',
+            ollamaInputRef,
+            'Accepts OllamaSetup.exe, ollama.exe, .gguf models, or .zip'
+          )}
+
+          {/* Active Model Selector & Quick Pull */}
+          {status?.ollama.running && status.ollama.models.length > 0 && (
+            <div className="space-y-1">
+              <label className="text-[10px] text-neutral-400 block">Active Ollama Model</label>
+              <select
+                aria-label="Active Ollama Model"
+                value={status.ollama.activeModel || status.ollama.models[0]}
+                onChange={(e) => void handleSelectOllamaModel(e.target.value)}
+                className="w-full bg-[#12151D] border border-white/10 rounded px-2 py-1.5 text-[11px] text-white"
+              >
+                {status.ollama.models.map((m) => (
+                  <option key={m} value={m}>
+                    {m}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          <div className="flex items-center gap-1.5">
+            <input
+              type="text"
+              value={pullModelInput}
+              onChange={(e) => setPullModelInput(e.target.value)}
+              placeholder="e.g. qwen2.5:7b or gemma3:4b"
+              aria-label="Ollama model to pull"
+              className="flex-1 min-w-0 bg-[#12151D] border border-white/10 rounded px-2 py-1 text-[11px] text-white font-mono"
+            />
+            <button
+              type="button"
+              disabled={pullingModel || !pullModelInput.trim()}
+              onClick={() => void handlePullOllamaModel()}
+              className="px-2.5 py-1 rounded bg-white/10 hover:bg-white/15 border border-white/10 text-[10px] font-semibold text-neutral-100 whitespace-nowrap disabled:opacity-60"
+            >
+              {pullingModel ? 'Pulling…' : 'Pull Model'}
+            </button>
+          </div>
+
+          {/* Linked / Uploaded Ollama Files */}
+          {(desktopOllamaModels.length > 0 || ollamaUploaded.length > 0) && (
+            <div className="space-y-1 pt-1 border-t border-white/8">
+              <p className="text-[10px] font-semibold text-neutral-400">Added Files</p>
+              <ul className="space-y-1 max-h-28 overflow-y-auto pr-0.5">
+                {desktopOllamaModels.map((item) => (
+                  <li
+                    key={`d-${item.filePath}`}
+                    className="flex items-center justify-between gap-2 bg-[#12151D] border border-white/8 rounded px-2 py-1 text-[10px]"
+                  >
+                    <span className="truncate text-neutral-200" title={item.filePath}>
+                      {item.name}
+                      {item.modelName ? <span className="text-[#D4A853]"> ({item.modelName})</span> : null}
+                    </span>
+                    <button
+                      type="button"
+                      aria-label={`Remove ${item.name}`}
+                      onClick={() => void handleRemoveDesktopModel('ollama', item.filePath, item.name)}
+                      className="text-neutral-500 hover:text-red-400 shrink-0"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                    </button>
+                  </li>
+                ))}
+                {ollamaUploaded.map((file) => (
+                  <li
+                    key={`u-${file.name}`}
+                    className="flex items-center justify-between gap-2 bg-[#12151D] border border-white/8 rounded px-2 py-1 text-[10px]"
+                  >
+                    <span className="truncate text-neutral-200">
+                      {file.name}{' '}
+                      <span className="text-neutral-500 font-mono-tabular">
+                        ({formatBytes(file.sizeBytes)})
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      aria-label={`Remove ${file.name}`}
+                      onClick={() => void handleRemoveUploaded('ollama', file.name)}
+                      className="text-neutral-500 hover:text-red-400 shrink-0"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {feedback.ollama && (
+            <p
+              className={`text-[10px] leading-relaxed ${
+                feedback.ollama.kind === 'ok' ? 'text-emerald-400' : 'text-red-400'
+              }`}
+            >
+              {feedback.ollama.text}
+            </p>
+          )}
+
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-white/8">
+            <div className="flex items-center gap-1.5">
+              {isDesktopApp && (
+                <>
+                  <button
+                    type="button"
+                    disabled={busyTool === 'ollama'}
+                    onClick={() => void handleLaunch('ollama')}
+                    className="px-2.5 py-1 rounded bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/35 text-emerald-300 text-[10px] font-semibold inline-flex items-center gap-1 disabled:opacity-60"
+                  >
+                    <Play className="w-3 h-3" />
+                    Launch Ollama
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleOpenFolder('ollama')}
+                    className="px-2 py-1 rounded bg-white/5 hover:bg-white/10 border border-white/10 text-neutral-300 text-[10px] inline-flex items-center gap-1"
+                  >
+                    <FolderOpen className="w-3 h-3" />
+                    Folder
+                  </button>
+                </>
+              )}
+            </div>
+            <a
+              href="https://ollama.com/download"
+              target="_blank"
+              rel="noreferrer noopener"
+              className="text-[10px] text-[#D4A853] hover:underline inline-flex items-center gap-1"
+            >
+              Download Ollama
+              <ExternalLink className="w-3 h-3" />
+            </a>
+          </div>
+        </div>
+
+        {/* STABLE DIFFUSION WEBUI / FORGE */}
+        <div className="bg-[#0B0D11] border border-white/10 rounded-md p-3.5 space-y-3">
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <h4 className="font-semibold text-white">Stable Diffusion Forge (Offline Images)</h4>
+              <p className="text-[10px] text-neutral-400 mt-0.5">
+                Generates custom sanctuary backdrops offline with FLUX.1-schnell or SDXL checkpoints.
+              </p>
+            </div>
+            <span
+              className={`text-[10px] font-semibold whitespace-nowrap inline-flex items-center gap-1 ${
+                status?.stableDiffusion.running ? 'text-emerald-400' : 'text-neutral-500'
+              }`}
+            >
+              {status?.stableDiffusion.running && <CheckCircle2 className="w-3 h-3" />}
+              {status?.stableDiffusion.running
+                ? `Connected (${status.stableDiffusion.models.length} models)`
+                : 'Not running'}
+            </span>
+          </div>
+
+          {(desktopCfg?.sdLauncherPath || desktopCfg?.sdPath) && (
+            <p
+              className="text-[10px] text-neutral-300 truncate bg-white/5 rounded px-2 py-1 font-mono"
+              title={desktopCfg.sdLauncherPath || desktopCfg.sdPath || ''}
+            >
+              Linked: {desktopCfg.sdLauncherPath || desktopCfg.sdPath}
+            </p>
+          )}
+
+          {status?.stableDiffusion.running && status.stableDiffusion.activeModel && (
+            <p className="text-[10px] text-emerald-300/90">
+              Active checkpoint: <span className="font-mono">{status.stableDiffusion.activeModel}</span>
+              {status.comfyUi.running ? ' · ComfyUI detected.' : ''}
+            </p>
+          )}
+
+          {renderDropZone(
+            'stableDiffusion',
+            '.safetensors,.ckpt,.pt,.pth,.zip,.7z,.bat,.exe',
+            sdInputRef,
+            'Accepts .zip/.7z archive, run.bat, webui-user.bat, .safetensors, or .ckpt'
+          )}
+
+          {/* Linked / Uploaded Stable Diffusion Files */}
+          {(desktopSdModels.length > 0 || sdUploaded.length > 0) && (
+            <div className="space-y-1 pt-1 border-t border-white/8">
+              <p className="text-[10px] font-semibold text-neutral-400">Added Models &amp; Files</p>
+              <ul className="space-y-1 max-h-28 overflow-y-auto pr-0.5">
+                {desktopSdModels.map((item) => (
+                  <li
+                    key={`d-${item.filePath}`}
+                    className="flex items-center justify-between gap-2 bg-[#12151D] border border-white/8 rounded px-2 py-1 text-[10px]"
+                  >
+                    <span className="truncate text-neutral-200" title={item.filePath}>
+                      {item.name}
+                    </span>
+                    <button
+                      type="button"
+                      aria-label={`Remove ${item.name}`}
+                      onClick={() =>
+                        void handleRemoveDesktopModel('stableDiffusion', item.filePath, item.name)
+                      }
+                      className="text-neutral-500 hover:text-red-400 shrink-0"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                    </button>
+                  </li>
+                ))}
+                {sdUploaded.map((file) => (
+                  <li
+                    key={`u-${file.name}`}
+                    className="flex items-center justify-between gap-2 bg-[#12151D] border border-white/8 rounded px-2 py-1 text-[10px]"
+                  >
+                    <span className="truncate text-neutral-200">
+                      {file.name}{' '}
+                      <span className="text-neutral-500 font-mono-tabular">
+                        ({formatBytes(file.sizeBytes)})
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      aria-label={`Remove ${file.name}`}
+                      onClick={() => void handleRemoveUploaded('stableDiffusion', file.name)}
+                      className="text-neutral-500 hover:text-red-400 shrink-0"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {feedback.stableDiffusion && (
+            <p
+              className={`text-[10px] leading-relaxed ${
+                feedback.stableDiffusion.kind === 'ok' ? 'text-emerald-400' : 'text-red-400'
+              }`}
+            >
+              {feedback.stableDiffusion.text}
+            </p>
+          )}
+
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-white/8">
+            <div className="flex items-center gap-1.5">
+              {isDesktopApp && (
+                <>
+                  <button
+                    type="button"
+                    disabled={busyTool === 'stableDiffusion'}
+                    onClick={() => void handleLaunch('stableDiffusion')}
+                    className="px-2.5 py-1 rounded bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/35 text-emerald-300 text-[10px] font-semibold inline-flex items-center gap-1 disabled:opacity-60"
+                  >
+                    <Play className="w-3 h-3" />
+                    Launch Forge
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleOpenFolder('stableDiffusion')}
+                    className="px-2 py-1 rounded bg-white/5 hover:bg-white/10 border border-white/10 text-neutral-300 text-[10px] inline-flex items-center gap-1"
+                  >
+                    <FolderOpen className="w-3 h-3" />
+                    Folder
+                  </button>
+                </>
+              )}
+            </div>
+            <a
+              href="https://github.com/lllyasviel/stable-diffusion-webui-forge/releases"
+              target="_blank"
+              rel="noreferrer noopener"
+              className="text-[10px] text-[#D4A853] hover:underline inline-flex items-center gap-1"
+            >
+              Download SD Forge
+              <ExternalLink className="w-3 h-3" />
+            </a>
+          </div>
+        </div>
+      </div>
+
+      <p className="text-[10px] text-neutral-500 leading-relaxed">
+        {isDesktopApp
+          ? 'In the installed desktop app, multi-GB Ollama installers, extracted Forge folders, and model checkpoints are linked or copied directly from disk with no upload size limit.'
+          : 'Browser uploads support files up to 512 MB. In the installed Windows desktop app, you can pick multi-GB installers, extracted Forge folders, and model checkpoints directly from disk with no upload size limit.'}
+      </p>
+    </section>
+  );
+}

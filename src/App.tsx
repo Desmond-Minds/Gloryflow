@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Monitor, AlertCircle } from 'lucide-react';
+import { Monitor, AlertCircle, Mic } from 'lucide-react';
 import type {
   AnnouncementItem,
   AudioChannelRole,
@@ -36,6 +36,8 @@ export default function App() {
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [displaySnapshot, setDisplaySnapshot] = useState<DesktopDisplaySnapshot | null>(null);
   const [stageCursorHidden, setStageCursorHidden] = useState(false);
+  const [isListening, setIsListening] = useState(false);
+  const [externalMicToggleSignal, setExternalMicToggleSignal] = useState(0);
 
   const channelRef = useRef<BroadcastChannel | null>(null);
   const interimInFlightRef = useRef<boolean>(false);
@@ -464,6 +466,42 @@ export default function App() {
     });
   }
 
+  async function handleProjectAndReturn(
+    slide?: ProjectionSlide,
+    target: 'live' | 'preview' = 'live'
+  ) {
+    await handleProjectSlide(slide, target);
+    if (target !== 'preview') {
+      setActiveTab('director');
+    }
+  }
+
+  async function handleSwitchTranslation(
+    translation: string,
+    target: 'live' | 'preview' = 'live'
+  ) {
+    setErrorBanner(null);
+    const resp = await fetch('/api/scripture/switch-translation', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ translation, target, updatePrimary: true }),
+    });
+    const json = (await resp.json()) as {
+      serviceState?: DirectorBootstrapPayload['serviceState'];
+      error?: string;
+    };
+    if (!resp.ok || !json.serviceState) {
+      setErrorBanner(json.error || 'Could not switch Bible translation.');
+      return;
+    }
+    setData((prev) => {
+      if (!prev) return prev;
+      const next = { ...prev, serviceState: json.serviceState! };
+      broadcastStage({ serviceState: next.serviceState, themes: next.visualThemes });
+      return next;
+    });
+  }
+
   async function handleDismissSuggestion(id: string) {
     const resp = await fetch('/api/projection/dismiss-suggestion', {
       method: 'POST',
@@ -715,6 +753,31 @@ export default function App() {
           <span>{serviceState.serviceTitle}</span>
           <span aria-hidden="true">·</span>
           <span className="text-[#D4A853] font-medium">{serviceState.currentStage}</span>
+          {isListening && activeTab !== 'director' && (
+            <div className="ml-1 inline-flex flex-wrap items-center gap-2 rounded border border-emerald-500/35 bg-emerald-950/35 px-2.5 py-1 text-[11px] text-emerald-200">
+              <Mic className="w-3 h-3 text-emerald-400 shrink-0" />
+              <span className="font-semibold">Auto-Listen active</span>
+              {liveInterim?.text && (
+                <span className="max-w-[240px] truncate text-emerald-100/80 italic">
+                  “{liveInterim.text}”
+                </span>
+              )}
+              <button
+                type="button"
+                onClick={() => setActiveTab('director')}
+                className="underline underline-offset-2 text-white hover:text-[#D4A853] font-medium"
+              >
+                Return to Director
+              </button>
+              <button
+                type="button"
+                onClick={() => setExternalMicToggleSignal((n) => n + 1)}
+                className="px-1.5 py-0.5 rounded bg-white/10 hover:bg-white/20 text-neutral-100 text-[10px] font-medium"
+              >
+                Stop
+              </button>
+            </div>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-3">
@@ -789,7 +852,8 @@ export default function App() {
 
       {/* Main Content Container */}
       <main className="flex-1 w-full max-w-[1600px] mx-auto px-6 py-5">
-        {activeTab === 'director' && (
+        {/* Keep DirectorWorkspace mounted across tab switches so Auto-Listen, note-taking & live broadcast never drop */}
+        <div className={activeTab === 'director' ? 'block' : 'hidden'}>
           <DirectorWorkspace
             serviceState={serviceState}
             themes={data.visualThemes}
@@ -797,6 +861,7 @@ export default function App() {
             totalSongCount={data.totalSongCount || data.songs.length}
             hymnalEditions={data.hymnalEditions || []}
             bibleTranslations={data.bibleTranslations}
+            bibleCatalog={data.bibleCatalog || []}
             bibleBooks={data.bibleBooks}
             sermon={data.sermon}
             announcements={data.announcements}
@@ -805,6 +870,8 @@ export default function App() {
             liveInterim={liveInterim}
             isAnalyzing={isAnalyzing}
             dictionaryTerms={data.dictionary.map((d) => d.term)}
+            externalMicToggleSignal={externalMicToggleSignal}
+            onListeningStateChange={setIsListening}
             onAnalyzeTranscript={handleAnalyzeTranscript}
             onInterimTranscript={handleInterimTranscript}
             onRefineTranscript={handleRefineTranscript}
@@ -817,8 +884,9 @@ export default function App() {
             onAnnouncementStatus={handleAnnouncementStatus}
             onQuoteStatus={handleQuoteStatus}
             onTranslateLiveSlide={handleTranslateLiveSlide}
+            onSwitchTranslation={handleSwitchTranslation}
           />
-        )}
+        </div>
 
         {activeTab === 'worship' && (
           <WorshipHymnalView
@@ -827,7 +895,7 @@ export default function App() {
             hymnalEditions={data.hymnalEditions || []}
             activeSongId={serviceState.lyricSync.songId}
             activeSectionId={serviceState.lyricSync.sectionId}
-            onProjectSlide={handleProjectSlide}
+            onProjectSlide={handleProjectAndReturn}
             onCreateSong={handleCreateSong}
           />
         )}
@@ -837,11 +905,12 @@ export default function App() {
             translations={data.bibleTranslations}
             bibleCatalog={data.bibleCatalog || []}
             books={data.bibleBooks}
+            primaryTranslation={serviceState.primaryTranslation || 'KJV'}
             dualTranslationEnabled={serviceState.dualTranslationEnabled}
             onToggleDualTranslation={() =>
               updateSettings({ dualTranslationEnabled: !serviceState.dualTranslationEnabled })
             }
-            onProjectSlide={handleProjectSlide}
+            onProjectSlide={handleProjectAndReturn}
             onRefreshState={fetchBootstrap}
           />
         )}

@@ -270,7 +270,8 @@ export type VoiceCueAction =
   | 'stage_blackout'
   | 'stage_restore'
   | 'stage_toggle_lower_third'
-  | 'stage_toggle_dual_bible';
+  | 'stage_toggle_dual_bible'
+  | 'scripture_switch_translation';
 
 export type VoiceCueCategory = 'scripture' | 'sermon' | 'worship' | 'projection';
 
@@ -313,6 +314,27 @@ export interface DesktopDisplaySnapshot {
   preferredDisplayId: string | null;
 }
 
+export type LocalAiTool = 'ollama' | 'stableDiffusion';
+
+export interface LocalAiUploadedFile {
+  name: string;
+  sizeBytes: number;
+  updatedAt: string;
+  ext: string;
+}
+
+export interface DesktopLocalAiConfig {
+  ollamaPath: string | null;
+  ollamaUrl: string;
+  ollamaModel: string;
+  sdPath: string | null;
+  sdLauncherPath: string | null;
+  sdUrl: string;
+  comfyUiUrl: string;
+  importedOllamaModels: Array<{ name: string; filePath: string; modelName?: string; importedAt: string }>;
+  importedSdModels: Array<{ name: string; filePath: string; importedAt: string }>;
+}
+
 export interface ServiceState {
   churchName: string;
   serviceTitle: string;
@@ -326,6 +348,8 @@ export interface ServiceState {
   autonomyMode: AutonomyMode;
   engineMode: AIEngineMode;
   targetProjectionLanguage: string;
+  primaryTranslation: string;
+  secondaryTranslation?: string;
   dualTranslationEnabled: boolean;
   blackout: boolean;
   clearTextOnly: boolean;

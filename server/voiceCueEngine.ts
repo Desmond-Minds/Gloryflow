@@ -141,6 +141,36 @@ export const DEFAULT_VOICE_CUE_RULES: VoiceCueRule[] = [
     builtIn: true,
   },
   {
+    id: 'cue-switch-translation',
+    label: 'Switch Bible Translation (Voice)',
+    phrases: [
+      'switch to',
+      'switch translation to',
+      'change to',
+      'change translation to',
+      'read it in',
+      'read that in',
+      'read in',
+      'give me that in',
+      'give it to me in',
+      'give us',
+      'show it in',
+      'show me in',
+      'put it in',
+      'open it in',
+      'go to',
+      'go back to',
+      'back to',
+      'flip to',
+    ],
+    action: 'scripture_switch_translation',
+    category: 'scripture',
+    description:
+      'Switches the active Bible translation when followed by a version name (e.g. "switch to NIV", "go to Amplified", "read it in BSB", "back to KJV").',
+    enabled: true,
+    builtIn: true,
+  },
+  {
     id: 'cue-hymn-next',
     label: 'Next Stanza (Hymn / Song)',
     phrases: ['next stanza', 'next slide', 'take the next stanza', 'move to next stanza'],
@@ -284,6 +314,7 @@ export const VALID_VOICE_CUE_ACTIONS = new Set<VoiceCueAction>([
   'stage_restore',
   'stage_toggle_lower_third',
   'stage_toggle_dual_bible',
+  'scripture_switch_translation',
 ]);
 
 export function cloneDefaultVoiceCueRules(): VoiceCueRule[] {
@@ -424,6 +455,9 @@ function isActionCompatibleWithContext(
   hasLastScripture: boolean
 ): boolean {
   if (action.startsWith('scripture_')) {
+    if (action === 'scripture_switch_translation') {
+      return false; // Handled directly by parseSpokenTranslationSwitch before generic rule loop
+    }
     if (action === 'scripture_restore_last' || action === 'scripture_prev_passage') {
       return hasLastScripture || context === 'scripture';
     }
@@ -563,6 +597,351 @@ export function getVoiceCueActionLabel(action: VoiceCueAction): string {
     stage_restore: 'Restore / unblank stage screen',
     stage_toggle_lower_third: 'Toggle lower-third mode',
     stage_toggle_dual_bible: 'Toggle dual / parallel Bible',
+    scripture_switch_translation: 'Switch live Bible translation (e.g. "switch to NIV")',
   };
   return labels[action];
+}
+
+interface TranslationAliasEntry {
+  alias: string;
+  code: string;
+  /** If true, only matches when preceded by an explicit switch cue or followed by version/translation/bible */
+  needsContext?: boolean;
+  /** If true, ALWAYS requires version/translation/bible suffix (e.g. "the message" vs "the message bible") */
+  needsBibleNoun?: boolean;
+}
+
+const TRANSLATION_ALIASES: TranslationAliasEntry[] = [
+  // Multi-word unambiguous full names (longest-first sorted below)
+  { alias: 'new king james version', code: 'NKJV' },
+  { alias: 'new king james bible', code: 'NKJV' },
+  { alias: 'new king james', code: 'NKJV' },
+  { alias: 'american king james version', code: 'AKJV' },
+  { alias: 'american king james', code: 'AKJV' },
+  { alias: 'updated king james version', code: 'UKJV' },
+  { alias: 'updated king james', code: 'UKJV' },
+  { alias: 'modern king james version', code: 'MKJV' },
+  { alias: 'modern king james', code: 'MKJV' },
+  { alias: 'old king james version', code: 'KJV' },
+  { alias: 'old king james', code: 'KJV' },
+  { alias: 'king james version', code: 'KJV' },
+  { alias: 'king james bible', code: 'KJV' },
+  { alias: 'king james', code: 'KJV' },
+  { alias: 'new international version', code: 'NIV' },
+  { alias: 'new international', code: 'NIV' },
+  { alias: 'english standard version', code: 'ESV' },
+  { alias: 'english standard', code: 'ESV' },
+  { alias: 'new living translation', code: 'NLT' },
+  { alias: 'new living bible', code: 'NLT' },
+  { alias: 'new living', code: 'NLT' },
+  { alias: 'amplified classic edition', code: 'AMP' },
+  { alias: 'amplified classic', code: 'AMP' },
+  { alias: 'amplified bible', code: 'AMP' },
+  { alias: 'amplified version', code: 'AMP' },
+  { alias: 'amplified translation', code: 'AMP' },
+  { alias: 'amplified', code: 'AMP' },
+  { alias: 'amplify it', code: 'AMP', needsContext: true },
+  { alias: 'amplify', code: 'AMP', needsContext: true },
+  { alias: 'berean standard bible', code: 'BSB' },
+  { alias: 'berean standard', code: 'BSB' },
+  { alias: 'berean bible', code: 'BSB' },
+  { alias: 'berean', code: 'BSB', needsContext: true },
+  { alias: 'new american standard bible', code: 'NASB' },
+  { alias: 'new american standard', code: 'NASB' },
+  { alias: 'american standard version', code: 'ASV' },
+  { alias: 'american standard', code: 'ASV' },
+  { alias: 'revised standard version', code: 'RSV' },
+  { alias: 'revised standard', code: 'RSV' },
+  { alias: 'christian standard bible', code: 'CSB' },
+  { alias: 'christian standard', code: 'CSB' },
+  { alias: 'new english translation', code: 'NET' },
+  { alias: 'net bible', code: 'NET' },
+  { alias: 'world english bible british', code: 'WEBBE' },
+  { alias: 'world english bible', code: 'WEB' },
+  { alias: 'world english', code: 'WEB' },
+  { alias: 'bible in basic english', code: 'BBE' },
+  { alias: 'basic english bible', code: 'BBE' },
+  { alias: 'basic english', code: 'BBE', needsContext: true },
+  { alias: "young's literal translation", code: 'YLT' },
+  { alias: 'youngs literal translation', code: 'YLT' },
+  { alias: 'young literal translation', code: 'YLT' },
+  { alias: "young's literal", code: 'YLT' },
+  { alias: 'youngs literal', code: 'YLT' },
+  { alias: 'darby translation', code: 'DBY' },
+  { alias: 'darby bible', code: 'DBY' },
+  { alias: 'darby', code: 'DBY', needsContext: true },
+  { alias: 'open english bible', code: 'OEB' },
+  { alias: 'new heart english bible', code: 'NHEB' },
+  { alias: 'geneva bible', code: 'Geneva1599' },
+  { alias: '1599 geneva', code: 'Geneva1599' },
+  { alias: 'geneva 1599', code: 'Geneva1599' },
+  { alias: 'geneva1599', code: 'Geneva1599' },
+  { alias: 'webster bible', code: 'Webster' },
+  { alias: 'webster', code: 'Webster', needsContext: true },
+  { alias: "green's literal", code: 'LITV' },
+  { alias: 'greens literal', code: 'LITV' },
+  { alias: 'conservative version', code: 'ACV' },
+  { alias: 'jubilee bible', code: 'Jubilee2000' },
+  { alias: 'jubilee 2000', code: 'Jubilee2000' },
+  { alias: 'catholic public domain', code: 'CPDV' },
+  { alias: 'message translation', code: 'MSG' },
+  { alias: 'message bible', code: 'MSG' },
+  { alias: 'message version', code: 'MSG' },
+  { alias: 'message', code: 'MSG', needsContext: true, needsBibleNoun: true },
+  // Abbreviations & spaced letters (ASR output)
+  { alias: 'nkjv', code: 'NKJV' },
+  { alias: 'n k j v', code: 'NKJV' },
+  { alias: 'akjv', code: 'AKJV' },
+  { alias: 'ukjv', code: 'UKJV' },
+  { alias: 'mkjv', code: 'MKJV' },
+  { alias: 'kjv', code: 'KJV' },
+  { alias: 'k j v', code: 'KJV' },
+  { alias: 'niv', code: 'NIV' },
+  { alias: 'n i v', code: 'NIV' },
+  { alias: 'esv', code: 'ESV' },
+  { alias: 'e s v', code: 'ESV' },
+  { alias: 'nlt', code: 'NLT' },
+  { alias: 'n l t', code: 'NLT' },
+  { alias: 'amp', code: 'AMP', needsContext: true },
+  { alias: 'a m p', code: 'AMP', needsContext: true },
+  { alias: 'bsb', code: 'BSB' },
+  { alias: 'b s b', code: 'BSB' },
+  { alias: 'nasb', code: 'NASB' },
+  { alias: 'asv', code: 'ASV' },
+  { alias: 'rsv', code: 'RSV' },
+  { alias: 'csb', code: 'CSB' },
+  { alias: 'bbe', code: 'BBE' },
+  { alias: 'ylt', code: 'YLT' },
+  { alias: 'dby', code: 'DBY' },
+  { alias: 'oeb', code: 'OEB' },
+  { alias: 'nheb', code: 'NHEB' },
+  { alias: 'litv', code: 'LITV' },
+  { alias: 'acv', code: 'ACV' },
+  { alias: 'cpdv', code: 'CPDV' },
+  { alias: 'webbe', code: 'WEBBE' },
+  { alias: 'msg', code: 'MSG', needsContext: true },
+  { alias: 'net', code: 'NET', needsContext: true },
+  { alias: 'web', code: 'WEB', needsContext: true },
+  // Language Bibles
+  { alias: 'french darby', code: 'French' },
+  { alias: 'french bible', code: 'French' },
+  { alias: 'french', code: 'French', needsContext: true },
+  { alias: 'reina valera', code: 'Spanish' },
+  { alias: 'spanish bible', code: 'Spanish' },
+  { alias: 'spanish', code: 'Spanish', needsContext: true },
+  { alias: 'schlachter', code: 'German' },
+  { alias: 'german bible', code: 'German' },
+  { alias: 'german', code: 'German', needsContext: true },
+  { alias: 'bibeli mimo', code: 'Yoruba' },
+  { alias: 'yoruba bible', code: 'Yoruba' },
+  { alias: 'yoruba', code: 'Yoruba', needsContext: true },
+  { alias: 'hausa bible', code: 'Hausa' },
+  { alias: 'hausa', code: 'Hausa', needsContext: true },
+  { alias: 'igbo bible', code: 'Igbo' },
+  { alias: 'igbo', code: 'Igbo', needsContext: true },
+  { alias: 'nigerian pidgin', code: 'Pidgin' },
+  { alias: 'pidgin bible', code: 'Pidgin' },
+  { alias: 'pidgin', code: 'Pidgin', needsContext: true },
+  { alias: 'swahili bible', code: 'Swahili' },
+  { alias: 'swahili', code: 'Swahili', needsContext: true },
+].sort((a, b) => b.alias.length - a.alias.length);
+
+function normalizeForTranslation(raw: string): string {
+  return raw
+    .toLowerCase()
+    .replace(/\b([a-z])\.\s*([a-z])\.\s*([a-z])(?:\.\s*([a-z]))?\.?\b/g, (_m, a, b, c, d) =>
+      d ? `${a}${b}${c}${d}` : `${a}${b}${c}`
+    )
+    .replace(/[“”"()]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Extracts a spoken Bible translation name or code mentioned alongside a reference,
+ * e.g. "John 3:16 in the Amplified", "Romans 8:28 King James", "Psalm 23:1 BSB".
+ * Skips ambiguous everyday words ("net", "web", "amplify", "message") unless explicitly
+ * tagged as a version/translation/bible or written in ALL CAPS (NET/WEB/AMP/MSG).
+ */
+export function parseSpokenTranslationInContext(raw: string): string | null {
+  if (!raw) return null;
+  const norm = normalizeForTranslation(raw);
+  for (const entry of TRANSLATION_ALIASES) {
+    const escaped = escapeRegExp(entry.alias);
+    if (entry.needsBibleNoun) {
+      const re = new RegExp(`\\b${escaped}\\s+(?:bible|version|translation)\\b`, 'i');
+      if (re.test(norm)) return entry.code;
+      continue;
+    }
+    if (entry.needsContext) {
+      const withNoun = new RegExp(
+        `\\b(?:(?:in|to|from)\\s+(?:the\\s+)?)?${escaped}\\s+(?:bible|version|translation)\\b`,
+        'i'
+      );
+      if (withNoun.test(norm)) return entry.code;
+      const withPrep = new RegExp(
+        `\\b(?:translation|version|bible)\\s+(?:is\\s+)?${escaped}\\b`,
+        'i'
+      );
+      if (withPrep.test(norm)) return entry.code;
+      // Allow explicit uppercase acronyms like "John 3:16 AMP" or "John 3:16 WEB" or "John 3:16 NET"
+      if (['AMP', 'WEB', 'NET', 'MSG'].includes(entry.code)) {
+        const upperRe = new RegExp(`\\b${entry.code}\\b`);
+        if (upperRe.test(raw)) return entry.code;
+      }
+      continue;
+    }
+    const re = new RegExp(`\\b${escaped}\\b`, 'i');
+    if (re.test(norm)) return entry.code;
+  }
+  return null;
+}
+
+const DEFAULT_SWITCH_PREFIXES = [
+  'switch to',
+  'switch translation to',
+  'switch the translation to',
+  'switch version to',
+  'switch bible to',
+  'switch over to',
+  'change to',
+  'change translation to',
+  'change the translation to',
+  'change version to',
+  'change bible to',
+  'read it in',
+  'read that in',
+  'read this in',
+  'read from',
+  'read in',
+  'read us',
+  'give me that in',
+  'give me it in',
+  'give me this in',
+  'give me',
+  'give it to me in',
+  'give us',
+  'show it in',
+  'show that in',
+  'show me in',
+  'show us in',
+  'show me',
+  'put it in',
+  'put that in',
+  'put up',
+  'open it in',
+  'open in',
+  'can we have it in',
+  'can we read it in',
+  'can we see it in',
+  'let us read it in',
+  "let's read it in",
+  'lets read it in',
+  'what does it say in',
+  'check it in',
+  'look at it in',
+  'go back to',
+  'back to',
+  'return to',
+  'go to',
+  'move to',
+  'turn to',
+  'jump to',
+  'flip to',
+  'try',
+  'use',
+];
+
+/**
+ * Detects an explicit spoken instruction to switch the active Bible translation during a sermon,
+ * e.g. "switch to NIV", "go to Amplified", "read it in BSB", "Amplified version please", "back to KJV".
+ * Guarded against ordinary preaching phrases like "the message of the cross" or "cast your net".
+ */
+export function parseSpokenTranslationSwitch(
+  raw: string,
+  extraPrefixes: string[] = []
+): { translation: string; matchedPhrase: string } | null {
+  const trimmed = (raw || '').trim();
+  if (!trimmed || trimmed.length > 220) return null;
+
+  const norm = normalizeForTranslation(trimmed);
+  if (/\b(?:back\s+to|return\s+to|switch\s+to|use)\s+(?:the\s+)?default\s+(?:bible\s+)?(?:translation|version)\b/i.test(norm)) {
+    return { translation: 'KJV', matchedPhrase: 'default translation' };
+  }
+
+  const allPrefixes = Array.from(
+    new Set([
+      ...extraPrefixes.map((p) => p.toLowerCase().trim()).filter((p) => p.length >= 2 && p.length <= 50),
+      ...DEFAULT_SWITCH_PREFIXES,
+    ])
+  ).sort((a, b) => b.length - a.length);
+
+  const prefixPattern = allPrefixes.map(escapeRegExp).join('|');
+
+  // 1. Prefix + optional "the" + translation alias + optional "bible/version/translation"
+  for (const entry of TRANSLATION_ALIASES) {
+    const aliasEsc = escapeRegExp(entry.alias);
+    const tail = entry.needsBibleNoun
+      ? '\\s+(?:bible|version|translation)\\b'
+      : '(?:\\s+(?:bible|version|translation))?\\b';
+    const re = new RegExp(`\\b(${prefixPattern})\\s+(?:the\\s+)?${aliasEsc}${tail}`, 'i');
+    const m = norm.match(re);
+    if (m) {
+      // Guard "try/use/give me/go to" against ambiguous everyday words ("go to the web", "use the net", "amplify")
+      if (entry.needsContext && !/\b(?:bible|version|translation)\b/i.test(m[0])) {
+        const prefixLower = m[1].toLowerCase();
+        if (['NET', 'WEB'].includes(entry.code) && !new RegExp(`\\b${entry.code}\\b`).test(trimmed)) {
+          continue;
+        }
+        if (entry.alias === 'amplify' && !/(?:switch|change|read|translation|version|go\s+to|go\s+back|back\s+to|put\s+it|show\s+it|give\s+me)/i.test(prefixLower)) {
+          continue;
+        }
+        // For language-only names ("french", "yoruba"), avoid casual "go to french class" -> require end or short clause
+        if (['French', 'Spanish', 'German', 'Yoruba', 'Hausa', 'Igbo', 'Pidgin', 'Swahili'].includes(entry.code)) {
+          if (['go to', 'move to', 'turn to', 'jump to', 'back to', 'go back to'].includes(prefixLower)) {
+            const after = norm.slice((m.index || 0) + m[0].length).trim();
+            if (after && !/^(?:please|now|bible|version|translation|thank\s+you|[.,!?])*$/i.test(after)) {
+              continue;
+            }
+          }
+        }
+      }
+      return { translation: entry.code, matchedPhrase: m[0].trim() };
+    }
+  }
+
+  // 2. Standalone or "in <translation>" cue (e.g. "NIV please", "Amplified version", "in the Amplified", "BSB")
+  const stripped = stripFiller(norm);
+  for (const entry of TRANSLATION_ALIASES) {
+    const aliasEsc = escapeRegExp(entry.alias);
+    if (entry.needsBibleNoun) {
+      const nounRe = new RegExp(`^(?:in\\s+)?(?:the\\s+)?${aliasEsc}\\s+(?:bible|version|translation)$`, 'i');
+      if (nounRe.test(stripped)) {
+        return { translation: entry.code, matchedPhrase: stripped };
+      }
+      continue;
+    }
+    if (
+      entry.needsContext &&
+      !new RegExp(`^(?:in\\s+)?(?:the\\s+)?${aliasEsc}\\s+(?:bible|version|translation)$`, 'i').test(stripped)
+    ) {
+      // Allow standalone "AMP please" / "WEB" only if exact uppercase in original text
+      if (['AMP', 'WEB', 'NET', 'MSG'].includes(entry.code) && new RegExp(`\\b${entry.code}\\b`).test(trimmed)) {
+        const bareRe = new RegExp(`^(?:in\\s+)?(?:the\\s+)?${aliasEsc}$`, 'i');
+        if (bareRe.test(stripped)) {
+          return { translation: entry.code, matchedPhrase: stripped };
+        }
+      }
+      continue;
+    }
+    const standaloneRe = new RegExp(
+      `^(?:in\\s+)?(?:the\\s+)?${aliasEsc}(?:\\s+(?:bible|version|translation))?$`,
+      'i'
+    );
+    if (standaloneRe.test(stripped)) {
+      return { translation: entry.code, matchedPhrase: stripped };
+    }
+  }
+
+  return null;
 }

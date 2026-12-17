@@ -2,6 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import zlib from 'zlib';
 import type { BibleVerseRecord } from '../../shared/types.ts';
+import { parseSpokenTranslationInContext } from '../voiceCueEngine.ts';
 
 /**
  * Verified Bible Store:
@@ -782,11 +783,15 @@ export class VerifiedBibleStore {
 
   parseSpokenReference(query: string): { book: string; chapter: number; verse: number; translation?: string } | null {
     const normalized = this.normalizeSpokenNumbers(query);
-    let translation: string | undefined;
-    for (const item of BIBLE_TRANSLATION_CATALOG) {
-      if (new RegExp(`\\b${item.code}\\b`, 'i').test(query)) {
-        translation = item.code;
-        break;
+    let translation: string | undefined = parseSpokenTranslationInContext(query) || undefined;
+    if (!translation) {
+      const ambiguous = new Set(['NET', 'WEB', 'MSG', 'AMP']);
+      for (const item of BIBLE_TRANSLATION_CATALOG) {
+        if (ambiguous.has(item.code.toUpperCase())) continue;
+        if (new RegExp(`\\b${item.code}\\b`, 'i').test(query)) {
+          translation = item.code;
+          break;
+        }
       }
     }
 

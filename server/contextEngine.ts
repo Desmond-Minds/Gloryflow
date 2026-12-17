@@ -65,7 +65,11 @@ export async function buildScriptureSlideAsync(
 
   let secondaryBody: string | undefined;
   let subtitle = `${primary.book} ${primary.chapter}:${primary.verse} · ${primary.translation}`;
-  if (dualTranslation && dualTranslation !== primary.translation) {
+  if (
+    dualTranslation &&
+    dualTranslation.toLowerCase() !== primary.translation.toLowerCase() &&
+    !primary.translation.toLowerCase().startsWith(`${dualTranslation.toLowerCase()} (`)
+  ) {
     const secondary = await bibleStore.lookupVerseVerified(book, chapter, verse, dualTranslation);
     if (secondary) {
       secondaryBody = secondary.text;
@@ -99,7 +103,11 @@ export function buildScriptureSlide(
 
   let secondaryBody: string | undefined;
   let subtitle = `${primary.book} ${primary.chapter}:${primary.verse} · ${primary.translation}`;
-  if (dualTranslation && dualTranslation !== primary.translation) {
+  if (
+    dualTranslation &&
+    dualTranslation.toLowerCase() !== primary.translation.toLowerCase() &&
+    !primary.translation.toLowerCase().startsWith(`${dualTranslation.toLowerCase()} (`)
+  ) {
     const secondary = bibleStore.lookupVerse(book, chapter, verse, dualTranslation);
     if (secondary) {
       secondaryBody = secondary.text;
@@ -195,8 +203,14 @@ export class ServiceContextEngine {
     if (slide.type !== 'scripture') return;
     const parsed = bibleStore.parseSpokenReference(slide.title);
     if (!parsed) return;
+    const fbMatch = slide.subtitle?.match(/\((?:Offline\s+)?Fallback\s+for\s+([A-Za-z0-9]+)\)/i);
     const subMatch = slide.subtitle?.match(/·\s*([A-Za-z0-9]+)/);
-    const translation = subMatch?.[1] || parsed.translation || 'KJV';
+    const translation =
+      fbMatch?.[1] ||
+      subMatch?.[1] ||
+      parsed.translation ||
+      this.store.serviceState.primaryTranslation ||
+      'KJV';
     const snap: ScriptureRefSnapshot = {
       book: parsed.book,
       chapter: parsed.chapter,

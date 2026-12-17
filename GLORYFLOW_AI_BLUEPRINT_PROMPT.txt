@@ -1016,6 +1016,20 @@ Run automated checks after implementation:
    - On Windows with a second display (set to Extend via Win+P), plugging in
      HDMI automatically launches ONLY the fullscreen stage window on the
      external screen while keeping the operator console on the primary screen.
+9. Manual & Voice-Cue Bible Translation Switching (18 built-in voice cue rules):
+   - ServiceState persists `primaryTranslation` (default `KJV`) and `secondaryTranslation` (default `WEB`).
+   - Built-in rule `cue-switch-translation` (`action: 'scripture_switch_translation'`) lets the preacher switch live translations via voice (e.g. "switch to NIV", "go to Amplified", "read it in BSB", "back to KJV", or "back to default translation"), with false-positive guards preventing everyday phrases ("the message of the cross", "cast your net") from firing.
+   - `POST /api/scripture/switch-translation` switches manually from the Director Live Output header dropdown (grouped by Installed Offline vs Licensed/Import-Ready) and refreshes live/preview scripture slides without fabricating text (licensed unimported translations show transparent fallback labels like `KJV (Fallback for AMP)` until imported in the Scripture tab).
+   - Disabling `cue-switch-translation` stops voice switches; Assisted mode queues the switched verse in Preview/Suggestions instead of forcing it live unless `autoStepNavInAssisted` is enabled.
+   - Spoken references, verse stepping ("next"/"go back"), quote matches, command bar, and linked schedule items inherit `primaryTranslation`.
+10. Persistent Cross-Tab Listening & Auto-Return to Director:
+   - Keep `DirectorWorkspace` mounted (CSS `hidden`) when navigating between top-level tabs (`Director`, `Worship & Hymns`, `Scripture`, `Sermon Studio`, `Settings`), and keep the bottom `Live Audio & AI Director` panel mounted when switching docked bottom tabs (`Songs & Hymns`, `Scriptures`, `Backgrounds & Themes`), so automatic listening, note-taking, and live broadcasting never drop.
+   - Re-run `StageCanvas` auto-fit measurement when returning from a hidden tab (`wasHiddenRef` + `fitVersion`).
+   - Show a compact Auto-Listen status indicator in the workspace toolbar when listening from another tab (with live interim snippet, Return to Director, and Stop actions).
+   - Selecting **Go Live** on a song/hymn or scripture from `Worship & Hymns` or `Scripture` projects the slide and automatically switches back to the `Director` tab (while Preview stays on the browsing tab).
+11. Offline Open-Source AI Upload / Linking (Ollama & Stable Diffusion Forge):
+   - Inside Settings -> Local Open-Source AI Models (`LocalAiUploadCard.tsx`), provide drag-and-drop and browse/upload zones for both Ollama (`OllamaSetup.exe`, `ollama.exe`, `.gguf`, `.zip`) and Stable Diffusion WebUI / Forge (`.zip`, `.7z`, `run.bat`, `webui-user.bat`, `.safetensors`, `.ckpt`), plus editable loopback-only local URLs (`127.0.0.1` / `localhost` / `::1`), Ollama model selector & pull (`POST /api/ai/ollama/pull`), and file removal.
+   - In the browser view, `POST /api/ai/local-upload` streams raw binary files up to 512 MB via `.part` atomic rename into confined tool folders with strict extension and filename checks; in the Electron desktop app, native IPC (`desktop/main.cjs`, `desktop/preload.cjs` using `webUtils.getPathForFile`) links/copies multi-GB files directly from disk, registers `.gguf` files via `Modelfile` + `ollama create`, extracts `.zip` archives via `execFile` with environment-variable paths (never `shell: true`), copies checkpoints into `models/Stable-diffusion`, and launches Ollama or Forge (`--api`) directly.
 ================================================================================
 END OF GLORYFLOW AI MASTER BLUEPRINT PROMPT
 ================================================================================

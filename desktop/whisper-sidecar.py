@@ -50,7 +50,10 @@ BASE_CHURCH_PROMPT = (
     "No weapon formed against you shall prosper. Sacred Songs and Solos, SS&S number 120, "
     "Baptist Hymnal, Advent Hymnal, Amazing Grace, Blessed Assurance, How Great Thou Art, "
     "Way Maker, Hallelujah, Amen, stanza 2, refrain, next verse, go back, back to verse, "
-    "previous verse, next chapter, key point, write this down, blackout."
+    "previous verse, next chapter, key point, write this down, blackout, "
+    "switch translation, read it in, KJV, King James Version, NKJV, NIV, New International Version, "
+    "ESV, English Standard Version, NLT, New Living Translation, AMP, Amplified Bible, "
+    "BSB, Berean Standard Bible, ASV, NASB, RSV, CSB, NET, The Message, YLT, BBE."
 )
 
 # Load fast streaming model synchronously first (~0.5-1s) so WebSocket is instantly responsive

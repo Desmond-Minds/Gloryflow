@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { BookMarked, ChevronLeft, ChevronRight, Download, Search, Upload } from 'lucide-react';
 import type {
   BibleTranslationCatalogItem,
@@ -10,6 +10,7 @@ interface ScriptureViewProps {
   translations: string[];
   bibleCatalog: BibleTranslationCatalogItem[];
   books: string[];
+  primaryTranslation?: string;
   dualTranslationEnabled: boolean;
   onToggleDualTranslation: () => Promise<void>;
   onProjectSlide: (slide: ProjectionSlide, target?: 'live' | 'preview') => Promise<void>;
@@ -20,14 +21,21 @@ export function ScriptureView({
   translations,
   bibleCatalog,
   books,
+  primaryTranslation,
   dualTranslationEnabled,
   onToggleDualTranslation,
   onProjectSlide,
   onRefreshState,
 }: ScriptureViewProps) {
   const [query, setQuery] = useState('John 3:16');
-  const [translation, setTranslation] = useState(translations[0] || 'KJV');
+  const [translation, setTranslation] = useState(primaryTranslation || translations[0] || 'KJV');
   const [secondaryTranslation, setSecondaryTranslation] = useState('WEB');
+
+  useEffect(() => {
+    if (primaryTranslation && translations.includes(primaryTranslation)) {
+      setTranslation(primaryTranslation);
+    }
+  }, [primaryTranslation, translations]);
   const [results, setResults] = useState<Array<BibleVerseRecord & { score: number }>>([]);
   const [showImport, setShowImport] = useState(false);
   const [showOfflinePacks, setShowOfflinePacks] = useState(false);

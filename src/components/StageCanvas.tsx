@@ -68,19 +68,27 @@ export function StageCanvas({
   const scale = clamp(Math.min(box.w / 1920, box.h / 1080), 0.16, 2.6);
 
   const [fittedPx, setFittedPx] = useState<number>(() => Math.max(10, Math.round(78 * scale)));
+  const [fitVersion, setFitVersion] = useState(0);
+  const wasHiddenRef = useRef(false);
 
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
     const update = () => {
       const rect = el.getBoundingClientRect();
-      if (rect.width > 20 && rect.height > 20) {
-        setBox((prev) =>
-          Math.abs(prev.w - rect.width) > 1 || Math.abs(prev.h - rect.height) > 1
-            ? { w: rect.width, h: rect.height }
-            : prev
-        );
+      if (rect.width <= 20 || rect.height <= 20) {
+        wasHiddenRef.current = true;
+        return;
       }
+      if (wasHiddenRef.current) {
+        wasHiddenRef.current = false;
+        setFitVersion((v) => v + 1);
+      }
+      setBox((prev) =>
+        Math.abs(prev.w - rect.width) > 1 || Math.abs(prev.h - rect.height) > 1
+          ? { w: rect.width, h: rect.height }
+          : prev
+      );
     };
     update();
     if (typeof ResizeObserver !== 'undefined') {
@@ -159,6 +167,7 @@ export function StageCanvas({
     typo.paddingPercent,
     typo.referenceScale,
     typo.showTopHeader,
+    fitVersion,
   ]);
 
   const outerShapeClass = isStageOutput

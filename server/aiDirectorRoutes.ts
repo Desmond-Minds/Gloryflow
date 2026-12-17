@@ -30,14 +30,21 @@ import {
   resolveModelForTask,
 } from './aiClient.ts';
 import {
+  ALLOWED_LOCAL_AI_EXTENSIONS,
   buildOfflineExtractiveSummary,
   detectLiveSermonKeyPoint,
   generateOfflineSanctuarySvg,
   getLocalOpenSourceStatus,
+  isValidLocalAiTool,
+  isValidOllamaModelName,
+  LOCAL_AI_MAX_UPLOAD_BYTES,
+  resolveLocalAiFilePath,
+  saveLocalAiUrlConfig,
   tryHuggingFaceImage,
   tryHuggingFaceSummary,
   tryLocalOllamaSummary,
   tryLocalStableDiffusion,
+  validateLocalLoopbackUrl,
 } from './openSourceAi.ts';
 import {
   buildScriptureSlide,
@@ -52,6 +59,7 @@ import { DEFAULT_STAGE_TYPOGRAPHY, VISUAL_THEMES } from './data/persistence.ts';
 import {
   cloneDefaultVoiceCueRules,
   matchVoiceCueRule,
+  parseSpokenTranslationSwitch,
   parseSpokenVerseJump,
   VALID_VOICE_CUE_ACTIONS,
 } from './voiceCueEngine.ts';
@@ -145,13 +153,122 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
   let lastHeuristicKeyPointAt = 0;
   let lastVoiceNav: { key: string; atMs: number } = { key: '', atMs: 0 };
 
+  function getPrimaryTranslation(): string {
+    return engine.getState().primaryTranslation || 'KJV';
+  }
+
+  function getDualTranslation(): string | undefined {
+    const s = engine.getState();
+    return s.dualTranslationEnabled ? s.secondaryTranslation || 'WEB' : undefined;
+  }
+
+  function canonicalizeTranslation(raw: unknown): string | null {
+    if (typeof raw !== 'string') return null;
+    const clean = raw.trim();
+    if (!clean || clean.length > 32) return null;
+    const available = bibleStore.getTranslations();
+    const hit = available.find((t) => t.toLowerCase() === clean.toLowerCase());
+    return hit || null;
+  }
+
   function getActiveScriptureTranslation(): string {
     const s = engine.getState();
     if (s.liveSlide.type === 'scripture') {
+      const fb = s.liveSlide.subtitle?.match(/\((?:Offline\s+)?Fallback\s+for\s+([A-Za-z0-9]+)\)/i);
+      if (fb?.[1]) return fb[1];
       const m = s.liveSlide.subtitle?.match(/·\s*([A-Za-z0-9]+)/);
       if (m?.[1]) return m[1];
     }
-    return s.lastDisplayedScripture?.translation || 'KJV';
+    return s.lastDisplayedScripture?.translation || s.primaryTranslation || 'KJV';
+  }
+
+  async function switchBibleTranslation(
+    targetCode: string,
+    options: { forceLive: boolean; target?: 'live' | 'preview'; updatePrimary?: boolean }
+  ): Promise<{ translation: string; slide: ProjectionSlide | null; fallbackUsed: boolean } | null> {
+    const canonical = canonicalizeTranslation(targetCode);
+    if (!canonical) return null;
+    const store = engine.getStore();
+    const s = store.serviceState;
+    if (options.updatePrimary !== false) {
+      s.primaryTranslation = canonical;
+    }
+    const dualTrans = getDualTranslation();
+
+    // Refresh preview slide if it currently holds a scripture
+    let rebuiltPreview: ProjectionSlide | null = null;
+    if (s.previewSlide.type === 'scripture') {
+      const prevRef = bibleStore.parseSpokenReference(s.previewSlide.title);
+      if (prevRef) {
+        rebuiltPreview = await buildScriptureSlideAsync(
+          prevRef.book,
+          prevRef.chapter,
+          prevRef.verse,
+          canonical,
+          dualTrans
+        );
+        if (rebuiltPreview) {
+          s.previewSlide = rebuiltPreview;
+        }
+      }
+    }
+
+    let slide: ProjectionSlide | null = null;
+    if (options.target === 'preview') {
+      if (rebuiltPreview) {
+        slide = rebuiltPreview;
+      } else if (s.liveSlide.type === 'scripture') {
+        const cur = bibleStore.parseSpokenReference(s.liveSlide.title);
+        if (cur) {
+          slide = await buildScriptureSlideAsync(cur.book, cur.chapter, cur.verse, canonical, dualTrans);
+          if (slide) s.previewSlide = slide;
+        }
+      }
+    } else if (s.liveSlide.type === 'scripture') {
+      const cur = bibleStore.parseSpokenReference(s.liveSlide.title);
+      if (cur) {
+        slide = await buildScriptureSlideAsync(cur.book, cur.chapter, cur.verse, canonical, dualTrans);
+        if (slide) {
+          engine.applySlideToPreviewOrLive(slide, options.forceLive);
+          if (!options.forceLive) {
+            engine.enqueueSuggestion(slide);
+          }
+          // Refresh next-verse preview in the new translation when switching live
+          if (options.forceLive) {
+            const nextV = await bibleStore.lookupAdjacentVerseVerified(
+              cur.book,
+              cur.chapter,
+              cur.verse,
+              1,
+              canonical
+            );
+            if (nextV) {
+              const nextPreview = await buildScriptureSlideAsync(
+                nextV.book,
+                nextV.chapter,
+                nextV.verse,
+                canonical,
+                dualTrans
+              );
+              if (nextPreview) s.previewSlide = nextPreview;
+            }
+          }
+        }
+      }
+    } else if (s.lastDisplayedScripture) {
+      const snap = s.lastDisplayedScripture;
+      slide = await buildScriptureSlideAsync(snap.book, snap.chapter, snap.verse, canonical, dualTrans);
+      if (slide) {
+        s.previewSlide = slide;
+        if (!options.forceLive) {
+          engine.enqueueSuggestion(slide);
+        }
+      }
+    }
+
+    store.customVerses = bibleStore.getCustomVerses();
+    const fallbackUsed = Boolean(slide?.subtitle && /Fallback\s+for/i.test(slide.subtitle));
+    return { translation: canonical, slide, fallbackUsed };
   }
 
   function isNavDebounced(key: string): boolean {
@@ -180,7 +297,7 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
     const shouldForceLive =
       s.autonomyMode === 'autonomous' ||
       (s.autonomyMode === 'assisted' && Boolean(s.autoStepNavInAssisted));
-    const dualTrans = s.dualTranslationEnabled ? 'WEB' : undefined;
+    const dualTrans = getDualTranslation();
     const activeTrans = getActiveScriptureTranslation();
 
     // A. Explicit spoken verse jump within the active chapter (e.g. "back to verse 5", "verse twelve")
@@ -198,7 +315,7 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
               rec.book,
               rec.chapter,
               rec.verse,
-              rec.translation,
+              activeTrans,
               dualTrans
             );
             if (slide) {
@@ -209,6 +326,41 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
                 slide,
                 isScripture: true,
                 intent: `Scripture Nav: ${slide.title} (verse ${jumpVerse})`,
+              };
+            }
+          }
+        }
+      }
+    }
+
+    // A2. Spoken Bible translation switch cue (e.g. "switch to NIV", "read it in Amplified", "back to KJV")
+    if (!options.directParsedRef && !options.explicitHymnal) {
+      const switchRules = rules.filter(
+        (r) => r.enabled && r.action === 'scripture_switch_translation'
+      );
+      if (switchRules.length > 0) {
+        const wordCount = text.trim().split(/\s+/).filter(Boolean).length;
+        if (!options.isInterim || wordCount >= 2) {
+          const extraPrefixes = switchRules.flatMap((r) => r.phrases || []);
+          const sw = parseSpokenTranslationSwitch(text, extraPrefixes);
+          if (sw) {
+            const alreadyOnTarget =
+              s.primaryTranslation?.toLowerCase() === sw.translation.toLowerCase() &&
+              (s.liveSlide.type !== 'scripture' ||
+                getActiveScriptureTranslation().toLowerCase() === sw.translation.toLowerCase());
+            if (alreadyOnTarget && isNavDebounced(`trans:${sw.translation}`)) {
+              return { handled: true, isScripture: true };
+            }
+            const switched = await switchBibleTranslation(sw.translation, {
+              forceLive: shouldForceLive,
+              updatePrimary: true,
+            });
+            if (switched) {
+              return {
+                handled: true,
+                slide: switched.slide,
+                isScripture: true,
+                intent: `Translation: ${switched.translation} ("${sw.matchedPhrase}")`,
               };
             }
           }
@@ -260,7 +412,7 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
               cur.chapter,
               cur.verse,
               activeTrans,
-              s.dualTranslationEnabled ? 'WEB' : undefined
+              s.dualTranslationEnabled ? s.secondaryTranslation || 'WEB' : undefined
             );
             if (refreshed) {
               engine.applySlideToPreviewOrLive(refreshed, true);
@@ -325,7 +477,7 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
           targetRec.book,
           targetRec.chapter,
           targetRec.verse,
-          targetRec.translation || targetTrans,
+          targetTrans,
           dualTrans
         );
         if (slide) {
@@ -437,6 +589,8 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
       activeChannel,
       currentStage,
       targetProjectionLanguage,
+      primaryTranslation,
+      secondaryTranslation,
       dualTranslationEnabled,
       blackout,
       clearTextOnly,
@@ -458,6 +612,8 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
       activeChannel?: AudioChannelRole;
       currentStage?: ServiceStage;
       targetProjectionLanguage?: string;
+      primaryTranslation?: string;
+      secondaryTranslation?: string;
       dualTranslationEnabled?: boolean;
       blackout?: boolean;
       clearTextOnly?: boolean;
@@ -481,6 +637,14 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
     if (activeChannel) s.activeChannel = activeChannel;
     if (currentStage) engine.proposeStageTransition(currentStage, 0.99, s.activeChannel, null);
     if (targetProjectionLanguage) s.targetProjectionLanguage = targetProjectionLanguage;
+    if (primaryTranslation) {
+      const canon = canonicalizeTranslation(primaryTranslation);
+      if (canon) s.primaryTranslation = canon;
+    }
+    if (secondaryTranslation) {
+      const canon = canonicalizeTranslation(secondaryTranslation);
+      if (canon) s.secondaryTranslation = canon;
+    }
     if (typeof dualTranslationEnabled === 'boolean') s.dualTranslationEnabled = dualTranslationEnabled;
     if (typeof blackout === 'boolean') s.blackout = blackout;
     if (typeof clearTextOnly === 'boolean') s.clearTextOnly = clearTextOnly;
@@ -569,6 +733,249 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
     } catch (err) {
       res.status(500).json({
         error: err instanceof Error ? err.message : 'Failed to inspect local open-source AI status',
+      });
+    }
+  });
+
+  // Switch active Bible translation (updates primaryTranslation and refreshes live/preview scripture)
+  router.post('/scripture/switch-translation', async (req, res) => {
+    const { translation, target, updatePrimary } = req.body as {
+      translation?: string;
+      target?: 'live' | 'preview';
+      updatePrimary?: boolean;
+    };
+    const canonical = canonicalizeTranslation(translation);
+    if (!canonical) {
+      res.status(400).json({ error: 'Unsupported or unknown Bible translation code.' });
+      return;
+    }
+    const result = await switchBibleTranslation(canonical, {
+      forceLive: target !== 'preview',
+      target,
+      updatePrimary: updatePrimary !== false,
+    });
+    if (!result) {
+      res.status(404).json({ error: 'Could not switch Bible translation.' });
+      return;
+    }
+    engine.persist();
+    res.json({
+      serviceState: engine.getState(),
+      translation: result.translation,
+      fallbackUsed: result.fallbackUsed,
+    });
+  });
+
+  // Save validated loopback URLs & preferred Ollama model for local open-source AI
+  router.post('/ai/local-config', async (req, res) => {
+    const { ollamaUrl, ollamaModel, sdUrl, comfyUiUrl } = req.body as {
+      ollamaUrl?: string;
+      ollamaModel?: string;
+      sdUrl?: string;
+      comfyUiUrl?: string;
+    };
+    const saved = saveLocalAiUrlConfig({ ollamaUrl, ollamaModel, sdUrl, comfyUiUrl });
+    if (!saved.ok) {
+      res.status(400).json({ error: saved.error || 'Invalid local AI configuration.' });
+      return;
+    }
+    const status = await getLocalOpenSourceStatus();
+    res.json({ ok: true, config: saved.config, status });
+  });
+
+  // Stream-upload downloaded Ollama or Stable Diffusion installer/model file (browser/web fallback up to 512 MB)
+  router.post('/ai/local-upload', (req, res) => {
+    const rawTool = typeof req.query.tool === 'string' ? req.query.tool : '';
+    const rawFilename = typeof req.query.filename === 'string' ? req.query.filename : '';
+    if (!isValidLocalAiTool(rawTool)) {
+      res.status(400).json({ error: 'Invalid tool. Expected ollama or stableDiffusion.' });
+      return;
+    }
+    const target = resolveLocalAiFilePath(rawTool, rawFilename);
+    if (!target) {
+      const allowed = ALLOWED_LOCAL_AI_EXTENSIONS[rawTool].join(', ');
+      res.status(400).json({
+        error: `Invalid filename or unsupported file type. Allowed extensions: ${allowed}`,
+      });
+      return;
+    }
+
+    const contentLengthHeader = req.headers['content-length'];
+    const declaredLength = contentLengthHeader ? Number(contentLengthHeader) : NaN;
+    if (Number.isFinite(declaredLength) && declaredLength > LOCAL_AI_MAX_UPLOAD_BYTES) {
+      res.status(413).json({
+        error:
+          'File exceeds the 512 MB browser upload limit. In the installed Windows desktop app, browse directly to link or copy multi-GB files with no upload limit.',
+      });
+      return;
+    }
+
+    try {
+      fs.mkdirSync(target.toolDir, { recursive: true });
+      if (typeof fs.statfsSync === 'function' && Number.isFinite(declaredLength) && declaredLength > 0) {
+        const stats = fs.statfsSync(target.toolDir);
+        const freeBytes = Number(stats.bavail) * Number(stats.bsize);
+        if (freeBytes < declaredLength + 32 * 1024 * 1024) {
+          res.status(507).json({ error: 'Not enough free disk space to save this file.' });
+          return;
+        }
+      }
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Unable to prepare local storage folder.',
+      });
+      return;
+    }
+
+    const partPath = `${target.resolved}.${Date.now()}.part`;
+    const ws = fs.createWriteStream(partPath);
+    let received = 0;
+    let settled = false;
+
+    const cleanupPart = () => {
+      try {
+        if (fs.existsSync(partPath)) fs.unlinkSync(partPath);
+      } catch {
+        // Ignore cleanup failure
+      }
+    };
+
+    const fail = (statusCode: number, message: string) => {
+      if (settled) return;
+      settled = true;
+      ws.destroy();
+      cleanupPart();
+      if (!res.headersSent) {
+        res.status(statusCode).json({ error: message });
+      }
+    };
+
+    req.on('data', (chunk: Buffer) => {
+      if (settled) return;
+      received += chunk.length;
+      if (received > LOCAL_AI_MAX_UPLOAD_BYTES) {
+        req.pause();
+        fail(
+          413,
+          'File exceeds the 512 MB browser upload limit. In the installed Windows desktop app, browse directly to link or copy multi-GB files.'
+        );
+        return;
+      }
+      if (!ws.write(chunk)) {
+        req.pause();
+      }
+    });
+
+    ws.on('drain', () => {
+      if (!settled) req.resume();
+    });
+
+    req.on('aborted', () => fail(499, 'Upload was cancelled.'));
+    req.on('error', () => fail(400, 'Upload stream failed.'));
+    ws.on('error', () => fail(500, 'Failed to write uploaded file to disk.'));
+
+    req.on('end', () => {
+      if (settled) return;
+      if (received === 0) {
+        fail(400, 'Uploaded file was empty.');
+        return;
+      }
+      ws.end();
+    });
+
+    ws.on('finish', async () => {
+      if (settled) return;
+      settled = true;
+      try {
+        fs.renameSync(partPath, target.resolved);
+        const st = fs.statSync(target.resolved);
+        const status = await getLocalOpenSourceStatus();
+        res.json({
+          ok: true,
+          file: {
+            name: target.filename,
+            sizeBytes: st.size,
+            updatedAt: st.mtime.toISOString(),
+            ext: path.extname(target.filename).toLowerCase(),
+          },
+          status,
+        });
+      } catch (err) {
+        cleanupPart();
+        res.status(500).json({
+          error: err instanceof Error ? err.message : 'Failed to finalize uploaded file.',
+        });
+      }
+    });
+  });
+
+  // Delete an uploaded local AI file inside its confined tool folder
+  router.delete('/ai/local-models/:tool/:filename', async (req, res) => {
+    const { tool, filename } = req.params;
+    if (!isValidLocalAiTool(tool)) {
+      res.status(400).json({ error: 'Invalid tool.' });
+      return;
+    }
+    const target = resolveLocalAiFilePath(tool, filename);
+    if (!target) {
+      res.status(400).json({ error: 'Invalid filename.' });
+      return;
+    }
+    if (!fs.existsSync(target.resolved)) {
+      res.status(404).json({ error: 'File not found.' });
+      return;
+    }
+    try {
+      fs.unlinkSync(target.resolved);
+      const status = await getLocalOpenSourceStatus();
+      res.json({ ok: true, status });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to remove file.',
+      });
+    }
+  });
+
+  // Pull a model directly through the running local Ollama daemon
+  router.post('/ai/ollama/pull', async (req, res) => {
+    const { model } = req.body as { model?: string };
+    if (!isValidOllamaModelName(model)) {
+      res.status(400).json({ error: 'Invalid Ollama model name (example: qwen2.5:7b).' });
+      return;
+    }
+    const cleanModel = model.trim();
+    const ollamaUrl = validateLocalLoopbackUrl(process.env.OLLAMA_URL || 'http://127.0.0.1:11434');
+    if (!ollamaUrl) {
+      res.status(400).json({ error: 'Ollama URL must be a valid local address.' });
+      return;
+    }
+    try {
+      const resp = await fetch(`${ollamaUrl}/api/pull`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: AbortSignal.timeout(60000),
+        body: JSON.stringify({ name: cleanModel, stream: false }),
+      });
+      if (!resp.ok) {
+        const text = await resp.text().catch(() => '');
+        res.status(502).json({
+          error: text ? `Ollama returned an error: ${text.slice(0, 180)}` : 'Ollama could not pull that model.',
+        });
+        return;
+      }
+      saveLocalAiUrlConfig({ ollamaModel: cleanModel });
+      const status = await getLocalOpenSourceStatus();
+      res.json({ ok: true, model: cleanModel, status });
+    } catch (err) {
+      const isTimeout = err instanceof Error && err.name === 'TimeoutError';
+      res.status(isTimeout ? 202 : 503).json({
+        ok: isTimeout,
+        message: isTimeout
+          ? `Ollama is still downloading ${cleanModel} in the background. Click Refresh in a minute to see it listed.`
+          : undefined,
+        error: isTimeout
+          ? undefined
+          : 'Could not reach local Ollama. Start Ollama first, then try pulling again.',
       });
     }
   });
@@ -952,8 +1359,8 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
 
     let verifiedScriptureSlide: ProjectionSlide | null = null;
     if (parsedRef) {
-      const primaryTrans = parsedRef.translation || 'KJV';
-      const dualTrans = store.serviceState.dualTranslationEnabled ? 'WEB' : undefined;
+      const primaryTrans = parsedRef.translation || getPrimaryTranslation();
+      const dualTrans = getDualTranslation();
       verifiedScriptureSlide = await buildScriptureSlideAsync(
         parsedRef.book,
         parsedRef.chapter,
@@ -977,7 +1384,7 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
               nextV.book,
               nextV.chapter,
               nextV.verse,
-              nextV.translation,
+              primaryTrans,
               dualTrans
             );
             if (nextPreview) {
@@ -1083,29 +1490,31 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
       !isRelativeHymnNav &&
       (!activeSongAction || Number(activeSongAction.confidence || 0) < 0.85)
     ) {
-      const dualTrans = store.serviceState.dualTranslationEnabled ? 'WEB' : undefined;
+      const displayTrans = getPrimaryTranslation();
+      const dualTrans = getDualTranslation();
       const quoteMatches = directQuoteMatches;
 
       if (quoteMatches.length > 0) {
         suggestedVerseCount = quoteMatches.length;
         const builtSlides: ProjectionSlide[] = [];
         for (const qm of quoteMatches) {
+          const targetTrans = displayTrans || qm.translation;
           const slide = await buildScriptureSlideAsync(
             qm.book,
             qm.chapter,
             qm.verse,
-            qm.translation,
+            targetTrans,
             dualTrans
           );
           if (slide) {
             slide.confidence = qm.score;
-            slide.subtitle = `${qm.book} ${qm.chapter}:${qm.verse} · ${qm.translation} · ${Math.round(
+            slide.subtitle = `${slide.subtitle || `${qm.book} ${qm.chapter}:${qm.verse} · ${targetTrans}`} · ${Math.round(
               qm.score * 100
             )}% Suggested`;
             slide.verifiedSource =
               qm.matchType === 'verbatim_quote'
-                ? `Bible Quote Match (${qm.translation})`
-                : `Suggested Paraphrase Match (${qm.translation})`;
+                ? `Bible Quote Match (${targetTrans})`
+                : `Suggested Paraphrase Match (${targetTrans})`;
             builtSlides.push(slide);
           }
         }
@@ -1254,7 +1663,7 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
     const store = engine.getStore();
     const activeChannel = channel || store.serviceState.activeChannel;
     const timestamp = new Date().toISOString();
-    const dualTrans = store.serviceState.dualTranslationEnabled ? 'WEB' : undefined;
+    const dualTrans = getDualTranslation();
 
     let changed = false;
     let matchedTitle = '';
@@ -1262,12 +1671,12 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
     // 1. Explicit spoken Bible reference in partial speech (e.g. "John 3:16" / "Romans chapter 8 verse 28")
     const parsedRef = bibleStore.parseSpokenReference(clean);
     if (parsedRef) {
-      const sig = `ref:${parsedRef.book}:${parsedRef.chapter}:${parsedRef.verse}`;
+      const sig = `ref:${parsedRef.book}:${parsedRef.chapter}:${parsedRef.verse}:${parsedRef.translation || ''}`;
       if (sig === lastInterimSig && Date.now() - lastInterimAt < 2500) {
         res.json({ matched: false, deduplicated: true, latencyMs: Date.now() - started });
         return;
       }
-      const primaryTrans = parsedRef.translation || 'KJV';
+      const primaryTrans = parsedRef.translation || getPrimaryTranslation();
       const slide = await buildScriptureSlideAsync(
         parsedRef.book,
         parsedRef.chapter,
@@ -1353,23 +1762,25 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
             lastInterimAt = Date.now();
             matchedTitle = `${top.book} ${top.chapter}:${top.verse}`;
             const builtSlides: ProjectionSlide[] = [];
+            const displayTrans = getPrimaryTranslation();
             for (const qm of quoteMatches) {
+              const targetTrans = displayTrans || qm.translation;
               const s = await buildScriptureSlideAsync(
                 qm.book,
                 qm.chapter,
                 qm.verse,
-                qm.translation,
+                targetTrans,
                 dualTrans
               );
               if (s) {
                 s.confidence = qm.score;
-                s.subtitle = `${qm.book} ${qm.chapter}:${qm.verse} · ${qm.translation} · ${Math.round(
+                s.subtitle = `${s.subtitle || `${qm.book} ${qm.chapter}:${qm.verse} · ${targetTrans}`} · ${Math.round(
                   qm.score * 100
                 )}% ${qm.matchType === 'verbatim_quote' ? 'Match' : 'Suggested'}`;
                 s.verifiedSource =
                   qm.matchType === 'verbatim_quote'
-                    ? `Bible Quote Match (${qm.translation})`
-                    : `Suggested Paraphrase (${qm.translation})`;
+                    ? `Bible Quote Match (${targetTrans})`
+                    : `Suggested Paraphrase (${targetTrans})`;
                 s.timestamp = timestamp;
                 builtSlides.push(s);
               }
@@ -1647,18 +2058,19 @@ Latest Utterance (${activeChannel}):
 
       if (analysis.scriptureReference && !alreadyMatchedScripture) {
         const ref = analysis.scriptureReference;
+        const targetTrans = ref.translation || getPrimaryTranslation();
         const slide = await buildScriptureSlideAsync(
           ref.book,
           ref.chapter,
           ref.verse,
-          ref.translation || 'KJV',
-          store.serviceState.dualTranslationEnabled ? 'WEB' : undefined
+          targetTrans,
+          getDualTranslation()
         );
         if (slide) {
           slide.confidence = ref.isImplicitQuote ? 0.78 : 0.96;
           if (ref.isImplicitQuote) {
-            slide.subtitle = `${slide.title} · ${ref.translation || 'KJV'} · Suggested Quote Match`;
-            slide.verifiedSource = `AI Suggested Bible Quote (${ref.translation || 'KJV'})`;
+            slide.subtitle = `${slide.subtitle || `${slide.title} · ${targetTrans}`} · Suggested Quote Match`;
+            slide.verifiedSource = `AI Suggested Bible Quote (${targetTrans})`;
           }
           engine.applySlideToPreviewOrLive(
             slide,
@@ -1666,7 +2078,7 @@ Latest Utterance (${activeChannel}):
           );
           store.sermon.scriptureIndex.unshift({
             reference: slide.title,
-            translation: ref.translation || 'KJV',
+            translation: targetTrans,
             context: text.slice(0, 90),
             timestamp,
           });
@@ -1679,22 +2091,23 @@ Latest Utterance (${activeChannel}):
           .sort((a, b) => (b.confidence ?? 0.7) - (a.confidence ?? 0.7))
           .slice(0, 3);
         for (const sug of [...rankedSuggestions].reverse()) {
+          const targetTrans = sug.translation || getPrimaryTranslation();
           const sugSlide = await buildScriptureSlideAsync(
             sug.book,
             sug.chapter,
             sug.verse,
-            sug.translation || 'KJV',
-            store.serviceState.dualTranslationEnabled ? 'WEB' : undefined
+            targetTrans,
+            getDualTranslation()
           );
           if (sugSlide) {
             const conf = sug.confidence ?? 0.76;
             sugSlide.confidence = conf;
-            sugSlide.subtitle = `${sugSlide.title} · ${sug.translation || 'KJV'} · ${Math.round(
+            sugSlide.subtitle = `${sugSlide.subtitle || `${sugSlide.title} · ${targetTrans}`} · ${Math.round(
               conf * 100
             )}% Suggested`;
             sugSlide.verifiedSource = sug.reason
               ? `AI Possible Verse: ${sug.reason}`
-              : `AI Suggested Bible Quote (${sug.translation || 'KJV'})`;
+              : `AI Suggested Bible Quote (${targetTrans})`;
             engine.enqueueSuggestion(sugSlide);
             if (!analysis.scriptureReference) {
               store.serviceState.previewSlide = sugSlide;
@@ -2052,42 +2465,54 @@ Latest Utterance (${activeChannel}):
 
       // Apply Relative Scripture Navigation ("Read the next verse", "Go back to verse 5", "Show both translations")
       if (analysis.relativeScriptureNav && store.serviceState.liveSlide.type === 'scripture' && !verifiedScriptureSlide) {
-        const curRef = bibleStore.parseSpokenReference(store.serviceState.liveSlide.title);
-        if (curRef) {
-          const delta =
-            analysis.relativeScriptureNav === 'next_verse'
-              ? 1
-              : analysis.relativeScriptureNav === 'prev_verse'
-              ? -1
-              : 0;
-          const nextRec = await bibleStore.lookupAdjacentVerseVerified(
-            curRef.book,
-            curRef.chapter,
-            curRef.verse,
-            delta,
-            analysis.requestedTranslation || 'KJV'
-          );
-          if (nextRec) {
-            const dual = analysis.relativeScriptureNav === 'show_both' ? 'WEB' : undefined;
-            const slide = await buildScriptureSlideAsync(
-              nextRec.book,
-              nextRec.chapter,
-              nextRec.verse,
-              nextRec.translation,
-              dual
+        if (analysis.relativeScriptureNav === 'switch_translation' && analysis.requestedTranslation) {
+          await switchBibleTranslation(analysis.requestedTranslation, {
+            forceLive: store.serviceState.autonomyMode === 'autonomous',
+            updatePrimary: true,
+          });
+        } else {
+          const curRef = bibleStore.parseSpokenReference(store.serviceState.liveSlide.title);
+          if (curRef) {
+            const delta =
+              analysis.relativeScriptureNav === 'next_verse'
+                ? 1
+                : analysis.relativeScriptureNav === 'prev_verse'
+                ? -1
+                : 0;
+            const targetTrans = analysis.requestedTranslation || getActiveScriptureTranslation();
+            const nextRec = await bibleStore.lookupAdjacentVerseVerified(
+              curRef.book,
+              curRef.chapter,
+              curRef.verse,
+              delta,
+              targetTrans
             );
-            if (slide) engine.applySlideToPreviewOrLive(slide, store.serviceState.autonomyMode === 'autonomous');
+            if (nextRec) {
+              const dual =
+                analysis.relativeScriptureNav === 'show_both'
+                  ? store.serviceState.secondaryTranslation || 'WEB'
+                  : getDualTranslation();
+              const slide = await buildScriptureSlideAsync(
+                nextRec.book,
+                nextRec.chapter,
+                nextRec.verse,
+                targetTrans,
+                dual
+              );
+              if (slide) engine.applySlideToPreviewOrLive(slide, store.serviceState.autonomyMode === 'autonomous');
+            }
           }
         }
       } else if (analysis.scriptureReference && !verifiedScriptureSlide) {
         // Verify AI-detected implicit or explicit scripture STRICTLY against verified BibleStore / bible-api
         const ref = analysis.scriptureReference;
+        const targetTrans = ref.translation || getPrimaryTranslation();
         const slide = await buildScriptureSlideAsync(
           ref.book,
           ref.chapter,
           ref.verse,
-          ref.translation || 'KJV',
-          store.serviceState.dualTranslationEnabled ? 'WEB' : undefined
+          targetTrans,
+          getDualTranslation()
         );
         if (slide) {
           slide.confidence = ref.isImplicitQuote ? 0.78 : 0.96;
@@ -2097,7 +2522,7 @@ Latest Utterance (${activeChannel}):
           );
           store.sermon.scriptureIndex.unshift({
             reference: slide.title,
-            translation: ref.translation || 'KJV',
+            translation: targetTrans,
             context: text.slice(0, 90),
             timestamp,
           });
@@ -2285,18 +2710,37 @@ Latest Utterance (${activeChannel}):
 
     const parsed = bibleStore.parseSpokenReference(command);
     if (parsed) {
+      const targetTrans = parsed.translation || getPrimaryTranslation();
       const slide = await buildScriptureSlideAsync(
         parsed.book,
         parsed.chapter,
         parsed.verse,
-        parsed.translation || 'KJV',
-        s.dualTranslationEnabled ? 'WEB' : undefined
+        targetTrans,
+        getDualTranslation()
       );
       if (slide) {
         engine.applySlideToPreviewOrLive(slide, true);
         store.customVerses = bibleStore.getCustomVerses();
         engine.persist();
-        res.json({ message: `Projected ${slide.title} (${parsed.translation || 'KJV'}).`, serviceState: s });
+        res.json({ message: `Projected ${slide.title} (${targetTrans}).`, serviceState: s });
+        return;
+      }
+    }
+
+    const cmdTransSwitch = parseSpokenTranslationSwitch(command);
+    if (cmdTransSwitch) {
+      const switched = await switchBibleTranslation(cmdTransSwitch.translation, {
+        forceLive: true,
+        updatePrimary: true,
+      });
+      if (switched) {
+        engine.persist();
+        res.json({
+          message: switched.fallbackUsed
+            ? `Primary translation set to ${switched.translation} (using local fallback until ${switched.translation} is imported).`
+            : `Switched primary Bible translation to ${switched.translation}.`,
+          serviceState: engine.getState(),
+        });
         return;
       }
     }
@@ -2397,8 +2841,8 @@ Current Stage: ${s.currentStage}`,
           cmd.book,
           cmd.chapter,
           cmd.verse,
-          cmd.translation || 'KJV',
-          cmd.secondaryTranslation || (s.dualTranslationEnabled ? 'WEB' : undefined)
+          cmd.translation || getPrimaryTranslation(),
+          cmd.secondaryTranslation || getDualTranslation()
         );
         if (!slide) {
           res.status(404).json({ error: `Verified verse ${cmd.book} ${cmd.chapter}:${cmd.verse} could not be retrieved from verified Bible sources.` });
@@ -2874,7 +3318,13 @@ Rules:
     } else if (target.linkedScripture) {
       const ref = bibleStore.parseSpokenReference(target.linkedScripture);
       if (ref) {
-        const slide = buildScriptureSlide(ref.book, ref.chapter, ref.verse, 'KJV');
+        const slide = buildScriptureSlide(
+          ref.book,
+          ref.chapter,
+          ref.verse,
+          ref.translation || getPrimaryTranslation(),
+          getDualTranslation()
+        );
         if (slide) store.serviceState.previewSlide = slide;
       }
     }

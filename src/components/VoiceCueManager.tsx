@@ -14,6 +14,7 @@ const ACTION_OPTIONS: Array<{ value: VoiceCueAction; label: string; category: Vo
   { value: 'scripture_prev_verse', label: 'Bible: Go back to previous verse (-1)', category: 'scripture' },
   { value: 'scripture_next_chapter', label: 'Bible: Jump to next chapter (v. 1)', category: 'scripture' },
   { value: 'scripture_prev_chapter', label: 'Bible: Jump to previous chapter (v. 1)', category: 'scripture' },
+  { value: 'scripture_switch_translation', label: 'Bible: Switch live translation (e.g. "switch to NIV")', category: 'scripture' },
   { value: 'scripture_restore_last', label: 'Sermon: Restore last displayed Bible verse', category: 'sermon' },
   { value: 'scripture_prev_passage', label: 'Sermon: Return to earlier Bible passage', category: 'sermon' },
   { value: 'stage_toggle_dual_bible', label: 'Sermon: Toggle dual / parallel Bible', category: 'sermon' },

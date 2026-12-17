@@ -1,7 +1,7 @@
-const { app, BrowserWindow, Menu, ipcMain, screen, shell } = require('electron');
+const { app, BrowserWindow, Menu, dialog, ipcMain, screen, shell } = require('electron');
 const path = require('path');
 const fs = require('fs');
-const { spawn } = require('child_process');
+const { execFile, spawn } = require('child_process');
 
 let mainWindow = null;
 let stageWindow = null;
@@ -478,6 +478,564 @@ function attachDisplayWatchers() {
   });
 }
 
+const LOCAL_AI_LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
+const OLLAMA_MODEL_RE = /^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,120}$/;
+const ALLOWED_DESKTOP_EXTS = {
+  ollama: new Set(['.gguf', '.exe', '.zip', '.bin', '.modelfile']),
+  stableDiffusion: new Set(['.safetensors', '.ckpt', '.pt', '.pth', '.zip', '.7z', '.bat', '.exe']),
+};
+
+function isValidTool(tool) {
+  return tool === 'ollama' || tool === 'stableDiffusion';
+}
+
+function validateLoopbackUrl(raw) {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 200) return null;
+  try {
+    const u = new URL(trimmed);
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
+    if (u.username || u.password) return null;
+    if (!LOCAL_AI_LOOPBACK_HOSTS.has(u.hostname.toLowerCase())) return null;
+    return `${u.protocol}//${u.host}${u.pathname}`.replace(/\/+$/, '');
+  } catch {
+    return null;
+  }
+}
+
+function getLocalAiConfigPath() {
+  return path.join(app.getPath('userData'), 'local-ai-config.json');
+}
+
+function getManagedLocalAiDir(tool) {
+  const sub = tool === 'ollama' ? 'ollama' : 'stable-diffusion';
+  return path.resolve(app.getPath('userData'), 'local-ai', sub);
+}
+
+function detectInstalledOllamaExe() {
+  const candidates = [];
+  if (process.platform === 'win32') {
+    if (process.env.LOCALAPPDATA) {
+      candidates.push(path.join(process.env.LOCALAPPDATA, 'Programs', 'Ollama', 'ollama.exe'));
+    }
+    if (process.env.ProgramFiles) {
+      candidates.push(path.join(process.env.ProgramFiles, 'Ollama', 'ollama.exe'));
+    }
+    candidates.push(path.join(getManagedLocalAiDir('ollama'), 'ollama.exe'));
+  } else {
+    candidates.push('/usr/local/bin/ollama', '/opt/homebrew/bin/ollama', '/usr/bin/ollama');
+  }
+  for (const cand of candidates) {
+    try {
+      if (fs.existsSync(cand) && fs.statSync(cand).isFile()) return cand;
+    } catch {
+      // ignore
+    }
+  }
+  return null;
+}
+
+function findSdLauncherInDir(rootDir) {
+  if (!rootDir) return null;
+  const directNames =
+    process.platform === 'win32' ? ['run.bat', 'webui-user.bat', 'webui.bat'] : ['webui.sh', 'run.sh'];
+  for (const name of directNames) {
+    const p = path.join(rootDir, name);
+    try {
+      if (fs.existsSync(p) && fs.statSync(p).isFile()) return p;
+    } catch {
+      // ignore
+    }
+  }
+  try {
+    const entries = fs.readdirSync(rootDir, { withFileTypes: true }).slice(0, 30);
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      const subDir = path.join(rootDir, entry.name);
+      for (const name of directNames) {
+        const p = path.join(subDir, name);
+        try {
+          if (fs.existsSync(p) && fs.statSync(p).isFile()) return p;
+        } catch {
+          // ignore
+        }
+      }
+      const nestedWebui = path.join(subDir, 'webui', process.platform === 'win32' ? 'webui-user.bat' : 'webui.sh');
+      try {
+        if (fs.existsSync(nestedWebui) && fs.statSync(nestedWebui).isFile()) return nestedWebui;
+      } catch {
+        // ignore
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+function defaultLocalAiConfig() {
+  return {
+    ollamaPath: detectInstalledOllamaExe(),
+    ollamaUrl: 'http://127.0.0.1:11434',
+    ollamaModel: '',
+    sdPath: null,
+    sdLauncherPath: null,
+    sdUrl: 'http://127.0.0.1:7860',
+    comfyUiUrl: 'http://127.0.0.1:8188',
+    importedOllamaModels: [],
+    importedSdModels: [],
+  };
+}
+
+function loadLocalAiConfig() {
+  const base = defaultLocalAiConfig();
+  try {
+    const file = getLocalAiConfigPath();
+    if (!fs.existsSync(file)) return base;
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const ollamaPath =
+      typeof parsed.ollamaPath === 'string' && fs.existsSync(parsed.ollamaPath)
+        ? parsed.ollamaPath
+        : base.ollamaPath;
+    const sdPath =
+      typeof parsed.sdPath === 'string' && fs.existsSync(parsed.sdPath) ? parsed.sdPath : null;
+    const sdLauncherPath =
+      typeof parsed.sdLauncherPath === 'string' && fs.existsSync(parsed.sdLauncherPath)
+        ? parsed.sdLauncherPath
+        : sdPath
+        ? findSdLauncherInDir(sdPath)
+        : null;
+    return {
+      ollamaPath,
+      ollamaUrl: validateLoopbackUrl(parsed.ollamaUrl) || base.ollamaUrl,
+      ollamaModel:
+        typeof parsed.ollamaModel === 'string' && OLLAMA_MODEL_RE.test(parsed.ollamaModel.trim())
+          ? parsed.ollamaModel.trim()
+          : '',
+      sdPath,
+      sdLauncherPath,
+      sdUrl: validateLoopbackUrl(parsed.sdUrl) || base.sdUrl,
+      comfyUiUrl: validateLoopbackUrl(parsed.comfyUiUrl) || base.comfyUiUrl,
+      importedOllamaModels: Array.isArray(parsed.importedOllamaModels)
+        ? parsed.importedOllamaModels.filter((m) => m && typeof m.filePath === 'string').slice(0, 60)
+        : [],
+      importedSdModels: Array.isArray(parsed.importedSdModels)
+        ? parsed.importedSdModels.filter((m) => m && typeof m.filePath === 'string').slice(0, 60)
+        : [],
+    };
+  } catch {
+    return base;
+  }
+}
+
+function saveLocalAiConfig(cfg) {
+  try {
+    fs.mkdirSync(app.getPath('userData'), { recursive: true });
+    fs.writeFileSync(getLocalAiConfigPath(), JSON.stringify(cfg, null, 2), 'utf8');
+  } catch {
+    // ignore write failure
+  }
+  return cfg;
+}
+
+function execFileAsync(cmd, args, options = {}) {
+  return new Promise((resolve, reject) => {
+    execFile(cmd, args, { ...options, shell: false }, (err, stdout, stderr) => {
+      if (err) {
+        err.stdout = stdout;
+        err.stderr = stderr;
+        reject(err);
+      } else {
+        resolve({ stdout, stderr });
+      }
+    });
+  });
+}
+
+async function extractZipSafely(srcZip, dstDir) {
+  fs.mkdirSync(dstDir, { recursive: true });
+  if (process.platform === 'win32') {
+    await execFileAsync(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        'Expand-Archive -LiteralPath $env:GLORYFLOW_ZIP_SRC -DestinationPath $env:GLORYFLOW_ZIP_DST -Force',
+      ],
+      {
+        timeout: 600000,
+        env: {
+          ...process.env,
+          GLORYFLOW_ZIP_SRC: srcZip,
+          GLORYFLOW_ZIP_DST: dstDir,
+        },
+      }
+    );
+    return;
+  }
+  await execFileAsync('unzip', ['-o', '-q', srcZip, '-d', dstDir], { timeout: 600000 });
+}
+
+function safeModelSlug(filename) {
+  const stem = path
+    .basename(filename, path.extname(filename))
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 52);
+  if (!stem || !/^[a-z0-9]/.test(stem)) return `gf-model-${Date.now().toString(36)}`;
+  return stem;
+}
+
+function findFileNamed(rootDir, targetNames) {
+  const wanted = new Set(targetNames.map((n) => n.toLowerCase()));
+  const queue = [{ dir: rootDir, depth: 0 }];
+  while (queue.length > 0) {
+    const { dir, depth } = queue.shift();
+    if (depth > 2) continue;
+    let entries = [];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true }).slice(0, 60);
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      const full = path.join(dir, entry.name);
+      if (entry.isFile() && wanted.has(entry.name.toLowerCase())) return full;
+      if (entry.isDirectory() && depth < 2) queue.push({ dir: full, depth: depth + 1 });
+    }
+  }
+  return null;
+}
+
+async function importLocalAiPath(tool, rawPath) {
+  if (!isValidTool(tool)) {
+    return { ok: false, error: 'Invalid local AI tool.' };
+  }
+  if (typeof rawPath !== 'string' || !rawPath.trim() || /[\r\n\0]/.test(rawPath)) {
+    return { ok: false, error: 'Invalid file or folder path.' };
+  }
+  const resolved = path.resolve(rawPath.trim());
+  if (!fs.existsSync(resolved)) {
+    return { ok: false, error: 'The selected file or folder could not be found.' };
+  }
+  const stat = fs.statSync(resolved);
+  const cfg = loadLocalAiConfig();
+  const managedDir = getManagedLocalAiDir(tool);
+  fs.mkdirSync(managedDir, { recursive: true });
+
+  if (tool === 'ollama') {
+    if (stat.isDirectory()) {
+      const exe = findFileNamed(resolved, process.platform === 'win32' ? ['ollama.exe'] : ['ollama']);
+      if (!exe) {
+        return {
+          ok: false,
+          error: 'Could not find ollama.exe inside that folder. Select OllamaSetup.exe, ollama.exe, or a .gguf model file.',
+        };
+      }
+      cfg.ollamaPath = exe;
+      saveLocalAiConfig(cfg);
+      return { ok: true, config: cfg, message: `Linked Ollama executable from ${resolved}.` };
+    }
+
+    const base = path.basename(resolved);
+    const ext = path.extname(base).toLowerCase();
+    if (!ALLOWED_DESKTOP_EXTS.ollama.has(ext) && base.toLowerCase() !== 'ollama') {
+      return {
+        ok: false,
+        error: 'Unsupported file for Ollama. Choose OllamaSetup.exe, ollama.exe, a .gguf model, or a .zip archive.',
+      };
+    }
+
+    if (ext === '.exe') {
+      if (base.toLowerCase() === 'ollama.exe') {
+        cfg.ollamaPath = resolved;
+        saveLocalAiConfig(cfg);
+        return { ok: true, config: cfg, message: 'Linked ollama.exe. Click Launch Ollama to start it.' };
+      }
+      if (/^ollama.*\.exe$/i.test(base)) {
+        const openErr = await shell.openPath(resolved);
+        if (openErr) {
+          return { ok: false, error: `Could not open installer: ${openErr}` };
+        }
+        return {
+          ok: true,
+          config: cfg,
+          message:
+            'Opened the Ollama installer. Finish the quick install, then click Refresh or Launch Ollama.',
+        };
+      }
+      return {
+        ok: false,
+        error: 'For safety, only files named Ollama*.exe can be launched from here.',
+      };
+    }
+
+    if (base.toLowerCase() === 'ollama') {
+      cfg.ollamaPath = resolved;
+      saveLocalAiConfig(cfg);
+      return { ok: true, config: cfg, message: 'Linked Ollama executable.' };
+    }
+
+    if (ext === '.zip') {
+      const dst = path.join(managedDir, 'extracted');
+      try {
+        await extractZipSafely(resolved, dst);
+      } catch (err) {
+        return { ok: false, error: `Failed to extract zip archive: ${err.message || 'unknown error'}` };
+      }
+      const exe = findFileNamed(dst, process.platform === 'win32' ? ['ollama.exe'] : ['ollama']);
+      if (exe) cfg.ollamaPath = exe;
+      saveLocalAiConfig(cfg);
+      return {
+        ok: true,
+        config: cfg,
+        message: exe
+          ? 'Extracted and linked Ollama. Click Launch Ollama to start it.'
+          : 'Extracted zip archive into the local Ollama folder.',
+      };
+    }
+
+    // .gguf / .bin / .modelfile
+    const modelName = safeModelSlug(base);
+    const modelfilePath = path.join(managedDir, `${modelName}.Modelfile`);
+    if (ext === '.modelfile') {
+      fs.copyFileSync(resolved, modelfilePath);
+    } else {
+      fs.writeFileSync(modelfilePath, `FROM ${resolved}\n`, 'utf8');
+    }
+
+    const existing = cfg.importedOllamaModels.filter((m) => m.filePath !== resolved);
+    existing.unshift({
+      name: base,
+      filePath: resolved,
+      modelName,
+      importedAt: new Date().toISOString(),
+    });
+    cfg.importedOllamaModels = existing.slice(0, 60);
+    saveLocalAiConfig(cfg);
+
+    const ollamaExe = cfg.ollamaPath || detectInstalledOllamaExe();
+    if (ollamaExe) {
+      cfg.ollamaPath = ollamaExe;
+      try {
+        await execFileAsync(ollamaExe, ['create', modelName, '-f', modelfilePath], {
+          timeout: 180000,
+        });
+        cfg.ollamaModel = modelName;
+        saveLocalAiConfig(cfg);
+        return {
+          ok: true,
+          config: cfg,
+          modelName,
+          message: `Imported ${base} into Ollama as "${modelName}".`,
+        };
+      } catch {
+        return {
+          ok: true,
+          config: cfg,
+          modelName,
+          message: `Saved ${base} (Modelfile created for "${modelName}"). Start Ollama first, then re-import to register it in Ollama.`,
+        };
+      }
+    }
+
+    return {
+      ok: true,
+      config: cfg,
+      modelName,
+      message: `Saved ${base} in GLORYFLOW AI. Link or install Ollama, click Launch Ollama, then re-select this file to register "${modelName}".`,
+    };
+  }
+
+  // stableDiffusion
+  if (stat.isDirectory()) {
+    const launcher = findSdLauncherInDir(resolved);
+    cfg.sdPath = resolved;
+    if (launcher) cfg.sdLauncherPath = launcher;
+    saveLocalAiConfig(cfg);
+    return {
+      ok: true,
+      config: cfg,
+      message: launcher
+        ? `Linked Stable Diffusion folder and detected launcher (${path.basename(launcher)}).`
+        : 'Linked Stable Diffusion folder. If needed, also select run.bat or webui-user.bat so GLORYFLOW AI can launch it.',
+    };
+  }
+
+  const base = path.basename(resolved);
+  const ext = path.extname(base).toLowerCase();
+  if (!ALLOWED_DESKTOP_EXTS.stableDiffusion.has(ext)) {
+    return {
+      ok: false,
+      error:
+        'Unsupported file for Stable Diffusion. Choose a .zip archive, run.bat/webui-user.bat, or a .safetensors/.ckpt model checkpoint.',
+    };
+  }
+
+  if (ext === '.7z') {
+    return {
+      ok: false,
+      error:
+        'Please extract this .7z archive first (right-click in Windows Explorer or use 7-Zip), then click Select Folder and pick the extracted Stable Diffusion Forge folder.',
+    };
+  }
+
+  if (ext === '.bat' || ext === '.exe') {
+    cfg.sdLauncherPath = resolved;
+    cfg.sdPath = path.dirname(resolved);
+    saveLocalAiConfig(cfg);
+    return {
+      ok: true,
+      config: cfg,
+      message: `Linked launcher ${base}. Click Launch Forge to start it with API mode enabled.`,
+    };
+  }
+
+  if (ext === '.zip') {
+    const stem = safeModelSlug(base);
+    const dst = path.join(managedDir, stem);
+    try {
+      await extractZipSafely(resolved, dst);
+    } catch (err) {
+      return { ok: false, error: `Failed to extract zip archive: ${err.message || 'unknown error'}` };
+    }
+    const launcher = findSdLauncherInDir(dst);
+    cfg.sdPath = dst;
+    if (launcher) cfg.sdLauncherPath = launcher;
+    saveLocalAiConfig(cfg);
+    return {
+      ok: true,
+      config: cfg,
+      message: launcher
+        ? `Extracted Stable Diffusion archive and found ${path.basename(launcher)}.`
+        : 'Extracted Stable Diffusion archive. Select run.bat or webui-user.bat inside the extracted folder if needed.',
+    };
+  }
+
+  // .safetensors / .ckpt / .pt / .pth -> copy into Stable Diffusion models folder if linked
+  let destModelsDir = path.join(managedDir, 'models');
+  if (cfg.sdPath) {
+    const candidates = [
+      path.join(cfg.sdPath, 'webui', 'models', 'Stable-diffusion'),
+      path.join(cfg.sdPath, 'models', 'Stable-diffusion'),
+      path.join(path.dirname(cfg.sdPath), 'webui', 'models', 'Stable-diffusion'),
+      path.join(path.dirname(cfg.sdPath), 'models', 'Stable-diffusion'),
+    ];
+    const hit = candidates.find((d) => {
+      try {
+        return fs.existsSync(d) && fs.statSync(d).isDirectory();
+      } catch {
+        return false;
+      }
+    });
+    if (hit) destModelsDir = hit;
+  }
+  fs.mkdirSync(destModelsDir, { recursive: true });
+  const destPath = path.join(destModelsDir, base);
+  if (path.resolve(destPath) !== resolved) {
+    try {
+      await fs.promises.copyFile(resolved, destPath);
+    } catch (err) {
+      return { ok: false, error: `Failed to copy model file: ${err.message || 'unknown error'}` };
+    }
+  }
+
+  const existing = cfg.importedSdModels.filter((m) => m.filePath !== destPath);
+  existing.unshift({
+    name: base,
+    filePath: destPath,
+    importedAt: new Date().toISOString(),
+  });
+  cfg.importedSdModels = existing.slice(0, 60);
+  saveLocalAiConfig(cfg);
+
+  // Best-effort refresh if Stable Diffusion WebUI / Forge is already running locally
+  const sdUrl = validateLoopbackUrl(cfg.sdUrl);
+  if (sdUrl && typeof fetch === 'function') {
+    fetch(`${sdUrl}/sdapi/v1/refresh-checkpoints`, {
+      method: 'POST',
+      signal: AbortSignal.timeout(1500),
+    }).catch(() => {});
+  }
+
+  return {
+    ok: true,
+    config: cfg,
+    message: `Copied ${base} into ${destModelsDir}.`,
+  };
+}
+
+function launchLocalAi(tool) {
+  if (!isValidTool(tool)) return { ok: false, error: 'Invalid tool.' };
+  const cfg = loadLocalAiConfig();
+  if (tool === 'ollama') {
+    const exe = cfg.ollamaPath || detectInstalledOllamaExe();
+    if (!exe || !fs.existsSync(exe)) {
+      return {
+        ok: false,
+        error: 'Ollama is not linked yet. Upload or select OllamaSetup.exe or ollama.exe first.',
+      };
+    }
+    try {
+      const child = spawn(exe, ['serve'], {
+        shell: false,
+        detached: true,
+        windowsHide: true,
+        stdio: 'ignore',
+      });
+      child.unref();
+      return { ok: true, message: 'Started Ollama in the background. Wait a few seconds and click Refresh.' };
+    } catch (err) {
+      return { ok: false, error: `Could not launch Ollama: ${err.message || 'unknown error'}` };
+    }
+  }
+
+  const launcher = cfg.sdLauncherPath || (cfg.sdPath ? findSdLauncherInDir(cfg.sdPath) : null);
+  if (!launcher || !fs.existsSync(launcher)) {
+    return {
+      ok: false,
+      error:
+        'Stable Diffusion launcher not found yet. Select the extracted Forge folder or run.bat / webui-user.bat first.',
+    };
+  }
+  const ext = path.extname(launcher).toLowerCase();
+  const cwd = path.dirname(launcher);
+  try {
+    const existingArgs = process.env.COMMANDLINE_ARGS || '';
+    const cmdArgs = existingArgs.includes('--api') ? existingArgs : `${existingArgs} --api`.trim();
+    if (process.platform === 'win32' && ext === '.bat') {
+      const child = spawn('cmd.exe', ['/d', '/c', launcher], {
+        cwd,
+        shell: false,
+        detached: true,
+        stdio: 'ignore',
+        env: { ...process.env, COMMANDLINE_ARGS: cmdArgs },
+      });
+      child.unref();
+    } else if (ext === '.exe' || ext === '.sh') {
+      const child = spawn(launcher, ['--api'], {
+        cwd,
+        shell: false,
+        detached: true,
+        stdio: 'ignore',
+        env: { ...process.env, COMMANDLINE_ARGS: cmdArgs },
+      });
+      child.unref();
+    } else {
+      return { ok: false, error: 'Unsupported launcher file type.' };
+    }
+    return {
+      ok: true,
+      message: 'Launched Stable Diffusion with --api enabled. Wait for it to finish loading, then click Refresh.',
+    };
+  } catch (err) {
+    return { ok: false, error: `Could not launch Stable Diffusion: ${err.message || 'unknown error'}` };
+  }
+}
+
 async function openUserEnvFile() {
   const userDataDir = app.getPath('userData');
   loadOrInitUserEnv(userDataDir);
@@ -488,6 +1046,10 @@ async function openUserEnvFile() {
     return { ok: true, path: envFile };
   }
   return { ok: !errMsg, path: envFile, error: errMsg || undefined };
+}
+
+function isFromMainWindow(event) {
+  return !mainWindow || mainWindow.isDestroyed() || event.sender === mainWindow.webContents;
 }
 
 function setupMenuAndIpc() {
@@ -522,6 +1084,116 @@ function setupMenuAndIpc() {
       scheduleDisplayReconcile(150);
     }
     return { ok: true, snapshot: emitDisplaysChanged() };
+  });
+  ipcMain.handle('gloryflow:get-local-ai-config', async (event) => {
+    if (!isFromMainWindow(event)) return defaultLocalAiConfig();
+    return loadLocalAiConfig();
+  });
+  ipcMain.handle('gloryflow:select-local-ai-path', async (event, payload) => {
+    if (!isFromMainWindow(event)) return { ok: false, error: 'Unauthorized' };
+    const tool = payload?.tool;
+    const mode = payload?.mode === 'folder' ? 'folder' : 'file';
+    if (!isValidTool(tool)) return { ok: false, error: 'Invalid tool.' };
+    const filters =
+      tool === 'ollama'
+        ? [
+            { name: 'Ollama & Model Files', extensions: ['gguf', 'exe', 'zip', 'bin', 'modelfile'] },
+            { name: 'All Files', extensions: ['*'] },
+          ]
+        : [
+            {
+              name: 'Stable Diffusion / Forge Files',
+              extensions: ['safetensors', 'ckpt', 'pt', 'pth', 'zip', '7z', 'bat', 'exe'],
+            },
+            { name: 'All Files', extensions: ['*'] },
+          ];
+    const result = await dialog.showOpenDialog(mainWindow || undefined, {
+      title:
+        mode === 'folder'
+          ? tool === 'ollama'
+            ? 'Select Ollama Folder'
+            : 'Select Stable Diffusion / Forge Folder'
+          : tool === 'ollama'
+          ? 'Select Ollama Installer, Executable, or .gguf Model'
+          : 'Select Stable Diffusion Archive, Launcher, or Model',
+      properties: mode === 'folder' ? ['openDirectory'] : ['openFile', 'multiSelections'],
+      filters: mode === 'folder' ? undefined : filters,
+    });
+    if (result.canceled || !result.filePaths?.length) {
+      return { ok: false, canceled: true, paths: [] };
+    }
+    return { ok: true, paths: result.filePaths };
+  });
+  ipcMain.handle('gloryflow:import-local-ai-path', async (event, payload) => {
+    if (!isFromMainWindow(event)) return { ok: false, error: 'Unauthorized' };
+    return importLocalAiPath(payload?.tool, payload?.filePath);
+  });
+  ipcMain.handle('gloryflow:launch-local-ai', async (event, payload) => {
+    if (!isFromMainWindow(event)) return { ok: false, error: 'Unauthorized' };
+    return launchLocalAi(payload?.tool);
+  });
+  ipcMain.handle('gloryflow:open-local-ai-folder', async (event, payload) => {
+    if (!isFromMainWindow(event)) return { ok: false, error: 'Unauthorized' };
+    const tool = payload?.tool;
+    if (!isValidTool(tool)) return { ok: false, error: 'Invalid tool.' };
+    const dir = getManagedLocalAiDir(tool);
+    fs.mkdirSync(dir, { recursive: true });
+    const errMsg = await shell.openPath(dir);
+    return { ok: !errMsg, path: dir, error: errMsg || undefined };
+  });
+  ipcMain.handle('gloryflow:save-local-ai-config', async (event, patch) => {
+    if (!isFromMainWindow(event)) return { ok: false, error: 'Unauthorized' };
+    const cfg = loadLocalAiConfig();
+    if (patch?.ollamaUrl) {
+      const v = validateLoopbackUrl(patch.ollamaUrl);
+      if (!v) return { ok: false, error: 'Ollama URL must be a local address.' };
+      cfg.ollamaUrl = v;
+    }
+    if (patch?.sdUrl) {
+      const v = validateLoopbackUrl(patch.sdUrl);
+      if (!v) return { ok: false, error: 'Stable Diffusion URL must be a local address.' };
+      cfg.sdUrl = v;
+    }
+    if (patch?.comfyUiUrl) {
+      const v = validateLoopbackUrl(patch.comfyUiUrl);
+      if (!v) return { ok: false, error: 'ComfyUI URL must be a local address.' };
+      cfg.comfyUiUrl = v;
+    }
+    if (patch && typeof patch.ollamaModel === 'string') {
+      const m = patch.ollamaModel.trim();
+      if (m && (!OLLAMA_MODEL_RE.test(m) || m.includes('..'))) {
+        return { ok: false, error: 'Invalid Ollama model name.' };
+      }
+      cfg.ollamaModel = m;
+    }
+    saveLocalAiConfig(cfg);
+    return { ok: true, config: cfg };
+  });
+  ipcMain.handle('gloryflow:remove-local-ai-model', async (event, payload) => {
+    if (!isFromMainWindow(event)) return { ok: false, error: 'Unauthorized' };
+    const tool = payload?.tool;
+    const rawPath = payload?.filePath;
+    if (!isValidTool(tool) || typeof rawPath !== 'string' || !rawPath.trim()) {
+      return { ok: false, error: 'Invalid request.' };
+    }
+    const resolved = path.resolve(rawPath);
+    const cfg = loadLocalAiConfig();
+    if (tool === 'ollama') {
+      cfg.importedOllamaModels = cfg.importedOllamaModels.filter((m) => path.resolve(m.filePath) !== resolved);
+    } else {
+      cfg.importedSdModels = cfg.importedSdModels.filter((m) => path.resolve(m.filePath) !== resolved);
+    }
+    // Only delete from disk if strictly inside GLORYFLOW AI's managed local-ai folder
+    const managedRoot = path.resolve(app.getPath('userData'), 'local-ai');
+    if (resolved.startsWith(managedRoot + path.sep) && fs.existsSync(resolved)) {
+      try {
+        fs.unlinkSync(resolved);
+      } catch {
+        // ignore deletion failure
+      }
+    }
+    saveLocalAiConfig(cfg);
+    return { ok: true, config: cfg };
   });
 
   const template = [

@@ -114,6 +114,7 @@ export interface PersistedStoreData {
   customSongs: SongRecord[];
   customVerses: BibleVerseRecord[];
   autonomyDefaultVersion?: number;
+  voiceCueRulesVersion?: number;
 }
 
 const DATA_DIR = process.env.GLORYFLOW_DATA_DIR
@@ -154,6 +155,8 @@ export function createInitialStoreData(): PersistedStoreData {
       autonomyMode: 'assisted',
       engineMode: 'cloud_priority',
       targetProjectionLanguage: 'English',
+      primaryTranslation: 'KJV',
+      secondaryTranslation: 'WEB',
       dualTranslationEnabled: false,
       blackout: false,
       clearTextOnly: false,
@@ -314,6 +317,7 @@ export function createInitialStoreData(): PersistedStoreData {
     customSongs: [],
     customVerses: [],
     autonomyDefaultVersion: 2,
+    voiceCueRulesVersion: 2,
   };
 }
 
@@ -339,6 +343,16 @@ export function loadPersistedStore(): PersistedStoreData {
             ? parsed.voiceCueRules
             : cloneDefaultVoiceCueRules(),
       };
+      if ((parsed.voiceCueRulesVersion ?? 1) < 2) {
+        const defaults = cloneDefaultVoiceCueRules();
+        const existingIds = new Set(merged.voiceCueRules.map((r) => r.id));
+        const toAdd = defaults.filter((d) => !existingIds.has(d.id));
+        if (toAdd.length > 0) {
+          merged.voiceCueRules = [...merged.voiceCueRules, ...toAdd];
+        }
+        merged.voiceCueRulesVersion = 2;
+        savePersistedStore(merged);
+      }
       if ((parsed.autonomyDefaultVersion ?? 0) < 2) {
         merged.serviceState = {
           ...merged.serviceState,
