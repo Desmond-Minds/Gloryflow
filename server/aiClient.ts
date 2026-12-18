@@ -11,9 +11,11 @@ const ALLOWED_ENV_KEYS = new Set([
   'DEEPGRAM_API_KEY',
   'ASSEMBLYAI_API_KEY',
   'AZURE_SPEECH_KEY',
+  'AZURE_SPEECH_REGION',
   'OLLAMA_URL',
   'OLLAMA_MODEL',
   'LOCAL_SD_URL',
+  'COMFYUI_URL',
   'GLORYFLOW_WHISPER_LANG',
 ]);
 
@@ -102,20 +104,41 @@ export function isHuggingFaceConfigured(): boolean {
   return Boolean(process.env.HUGGINGFACE_API_KEY && process.env.HUGGINGFACE_API_KEY.trim().length > 0);
 }
 
+export function isOpenAIConfigured(): boolean {
+  return Boolean(process.env.OPENAI_API_KEY && process.env.OPENAI_API_KEY.trim().length > 0);
+}
+
+export function isDeepgramConfigured(): boolean {
+  return Boolean(process.env.DEEPGRAM_API_KEY && process.env.DEEPGRAM_API_KEY.trim().length > 0);
+}
+
+export function isAssemblyAIConfigured(): boolean {
+  return Boolean(process.env.ASSEMBLYAI_API_KEY && process.env.ASSEMBLYAI_API_KEY.trim().length > 0);
+}
+
+export function isAzureConfigured(): boolean {
+  return Boolean(
+    process.env.AZURE_SPEECH_KEY &&
+      process.env.AZURE_SPEECH_KEY.trim().length > 0 &&
+      process.env.AZURE_SPEECH_REGION &&
+      process.env.AZURE_SPEECH_REGION.trim().length > 0
+  );
+}
+
 export function createProviderRegistry(): ProviderModelOption[] {
   const hasGemini = isGeminiConfigured();
   const hasHuggingFace = isHuggingFaceConfigured();
-  const hasOpenAI = Boolean(process.env.OPENAI_API_KEY);
-  const hasDeepgram = Boolean(process.env.DEEPGRAM_API_KEY);
-  const hasAssembly = Boolean(process.env.ASSEMBLYAI_API_KEY);
-  const hasAzure = Boolean(process.env.AZURE_SPEECH_KEY);
+  const hasOpenAI = isOpenAIConfigured();
+  const hasDeepgram = isDeepgramConfigured();
+  const hasAssembly = isAssemblyAIConfigured();
+  const hasAzure = isAzureConfigured();
 
   return [
     {
       id: 'gemini-4-hydrogen',
       provider: 'Google AI',
       modelId: 'gemini-4-hydrogen',
-      label: 'Gemini 4 Hydrogen (Reasoning & Structured Director)',
+      label: 'Gemini 4 Hydrogen (Reasoning, Recap & SVG Backdrop)',
       categories: ['scripture_reasoning', 'sermon_intelligence', 'worship_alignment', 'visual_composition'],
       requiresOnline: true,
       configured: hasGemini,
@@ -125,7 +148,7 @@ export function createProviderRegistry(): ProviderModelOption[] {
       id: 'gemini-3.5-flash-lite',
       provider: 'Google AI',
       modelId: 'gemini-3.5-flash-lite',
-      label: 'Gemini 3.5 Flash Lite (Economy High-Speed)',
+      label: 'Gemini 3.5 Flash Lite (Fast Economy)',
       categories: ['scripture_reasoning', 'sermon_intelligence', 'worship_alignment'],
       requiresOnline: true,
       configured: hasGemini,
@@ -145,7 +168,7 @@ export function createProviderRegistry(): ProviderModelOption[] {
       id: 'gemini-3.5-transcribe',
       provider: 'Google AI',
       modelId: 'gemini-3.5-transcribe',
-      label: 'Gemini 3.5 Transcribe (Audio File / Clip STT)',
+      label: 'Gemini 3.5 Transcribe (Audio Clip STT)',
       categories: ['transcription', 'live_audio'],
       requiresOnline: true,
       configured: hasGemini,
@@ -162,31 +185,61 @@ export function createProviderRegistry(): ProviderModelOption[] {
       latencyClass: 'ultra-low',
     },
     {
+      id: 'openai-gpt-4o-mini',
+      provider: 'OpenAI',
+      modelId: 'gpt-4o-mini',
+      label: 'OpenAI GPT-4o Mini (Fast Summarizer & Reasoning)',
+      categories: ['sermon_intelligence', 'scripture_reasoning', 'worship_alignment'],
+      requiresOnline: true,
+      configured: hasOpenAI,
+      latencyClass: 'low',
+    },
+    {
+      id: 'openai-gpt-4o',
+      provider: 'OpenAI',
+      modelId: 'gpt-4o',
+      label: 'OpenAI GPT-4o (High-Accuracy Summarizer)',
+      categories: ['sermon_intelligence', 'scripture_reasoning'],
+      requiresOnline: true,
+      configured: hasOpenAI,
+      latencyClass: 'standard',
+    },
+    {
+      id: 'openai-whisper',
+      provider: 'OpenAI',
+      modelId: 'whisper-1',
+      label: 'OpenAI Whisper (Speech-to-Text)',
+      categories: ['live_audio', 'transcription'],
+      requiresOnline: true,
+      configured: hasOpenAI,
+      latencyClass: 'low',
+    },
+    {
+      id: 'openai-gpt-image',
+      provider: 'OpenAI',
+      modelId: 'gpt-image-1',
+      label: 'OpenAI GPT Image 1 (Stage Backgrounds)',
+      categories: ['visual_composition'],
+      requiresOnline: true,
+      configured: hasOpenAI,
+      latencyClass: 'standard',
+    },
+    {
       id: 'huggingface-open-source',
       provider: 'Hugging Face (Open Source)',
       modelId: 'FLUX.1-schnell + Qwen2.5',
-      label: 'Hugging Face Open-Source Images & Summarizer',
+      label: 'Hugging Face Open-Source (FLUX.1 & Qwen2.5)',
       categories: ['sermon_intelligence', 'visual_composition'],
       requiresOnline: true,
       configured: hasHuggingFace,
       latencyClass: 'low',
     },
     {
-      id: 'openai-realtime',
-      provider: 'OpenAI',
-      modelId: 'gpt-4o-realtime-preview',
-      label: 'OpenAI Realtime Audio & Transcription',
-      categories: ['live_audio', 'transcription', 'sermon_intelligence'],
-      requiresOnline: true,
-      configured: hasOpenAI,
-      latencyClass: 'ultra-low',
-    },
-    {
       id: 'deepgram-nova',
       provider: 'Deepgram',
       modelId: 'nova-3',
-      label: 'Deepgram Nova Streaming STT',
-      categories: ['transcription'],
+      label: 'Deepgram Nova-3 Streaming STT',
+      categories: ['live_audio', 'transcription'],
       requiresOnline: true,
       configured: hasDeepgram,
       latencyClass: 'ultra-low',
@@ -194,9 +247,9 @@ export function createProviderRegistry(): ProviderModelOption[] {
     {
       id: 'assemblyai-streaming',
       provider: 'AssemblyAI',
-      modelId: 'universal-streaming',
-      label: 'AssemblyAI Universal Streaming',
-      categories: ['transcription'],
+      modelId: 'universal-2',
+      label: 'AssemblyAI Universal STT',
+      categories: ['live_audio', 'transcription'],
       requiresOnline: true,
       configured: hasAssembly,
       latencyClass: 'low',
@@ -205,8 +258,8 @@ export function createProviderRegistry(): ProviderModelOption[] {
       id: 'azure-ai-speech',
       provider: 'Azure AI Speech',
       modelId: 'azure-speech-v2',
-      label: 'Azure AI Speech (Multilingual Church Profile)',
-      categories: ['transcription'],
+      label: 'Azure AI Speech (Key + Region)',
+      categories: ['live_audio', 'transcription'],
       requiresOnline: true,
       configured: hasAzure,
       latencyClass: 'low',
@@ -214,18 +267,38 @@ export function createProviderRegistry(): ProviderModelOption[] {
     {
       id: 'ollama-local-llm',
       provider: 'Open-Source Local (Ollama)',
-      modelId: 'llama3.2 / built-in-summarizer',
-      label: 'Local Ollama + Offline Sermon Summarizer',
+      modelId: 'ollama-local',
+      label: 'Local Ollama (Offline LLM)',
       categories: ['sermon_intelligence', 'scripture_reasoning'],
       requiresOnline: false,
       configured: true,
       latencyClass: 'low',
     },
     {
+      id: 'local-offline-extractive',
+      provider: 'Local Fallback',
+      modelId: 'offline-extractive',
+      label: 'Built-in Offline Extractive Summarizer',
+      categories: ['sermon_intelligence'],
+      requiresOnline: false,
+      configured: true,
+      latencyClass: 'ultra-low',
+    },
+    {
       id: 'local-sd-visual',
       provider: 'Open-Source Local (SD / SVG)',
-      modelId: 'sd-webui / sanctuary-svg',
-      label: 'Local Stable Diffusion / Offline Sanctuary Art',
+      modelId: 'sd-webui-forge',
+      label: 'Local Stable Diffusion Forge (Offline)',
+      categories: ['visual_composition'],
+      requiresOnline: false,
+      configured: true,
+      latencyClass: 'standard',
+    },
+    {
+      id: 'local-offline-svg',
+      provider: 'Open-Source Local (SD / SVG)',
+      modelId: 'sanctuary-svg',
+      label: 'Built-in Offline Sanctuary Art (SVG)',
       categories: ['visual_composition'],
       requiresOnline: false,
       configured: true,
@@ -235,8 +308,8 @@ export function createProviderRegistry(): ProviderModelOption[] {
       id: 'local-phonetic-dtw',
       provider: 'Local Fallback',
       modelId: 'gloryflow-phonetic-dtw-v2',
-      label: 'Local Phonetic DTW & Verified DB Matcher (Offline)',
-      categories: ['worship_alignment', 'scripture_reasoning', 'live_audio', 'transcription', 'sermon_intelligence', 'visual_composition'],
+      label: 'Offline Dual-Stage Whisper & Verified DB Matcher',
+      categories: ['worship_alignment', 'scripture_reasoning', 'live_audio', 'transcription'],
       requiresOnline: false,
       configured: true,
       latencyClass: 'ultra-low',
@@ -254,18 +327,12 @@ export function resolveModelForTask(
     if (category === 'visual_composition') return 'local-sd-visual';
     return 'local-phonetic-dtw';
   }
+  const preferred = selectedProviders[category];
+  if (preferred && preferred !== 'auto') {
+    return preferred;
+  }
   if (mode === 'economy' && (category === 'scripture_reasoning' || category === 'worship_alignment')) {
     return 'gemini-3.5-flash-lite';
-  }
-  const preferred = selectedProviders[category];
-  if (
-    preferred &&
-    (preferred.startsWith('gemini-') ||
-      preferred === 'huggingface-open-source' ||
-      preferred === 'ollama-local-llm' ||
-      preferred === 'local-sd-visual')
-  ) {
-    return preferred;
   }
   if (category === 'live_audio' || category === 'transcription') {
     return 'gemini-3.5-transcribe-live';

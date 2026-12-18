@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import {
   BookA,
   Cpu,
@@ -9,8 +9,11 @@ import {
   Palette,
   Plus,
   RefreshCw,
+  RotateCcw,
   Sparkles,
+  Upload,
 } from 'lucide-react';
+import { findThemeById } from '../../shared/slideUtils.ts';
 import type {
   AIEngineMode,
   AutonomyMode,
@@ -21,12 +24,14 @@ import type {
   ProviderModelOption,
   ServiceState,
   StageTypographySettings,
+  UploadedMediaItem,
   VisualTheme,
   VoiceCueRule,
 } from '../../shared/types.ts';
 import '../desktopBridge.ts';
 import { LocalAiUploadCard } from './LocalAiUploadCard.tsx';
 import { StageDisplaySettingsCard } from './StageDisplaySettingsCard.tsx';
+import { ThemeLibraryBrowser } from './ThemeLibraryBrowser.tsx';
 import { VoiceCueManager } from './VoiceCueManager.tsx';
 
 interface SettingsViewProps {
@@ -45,6 +50,16 @@ interface SettingsViewProps {
   onCloseStageWindow: () => void;
   onRefreshDisplays: () => void;
   onReloadEnv: () => Promise<{ ok: boolean; loadedFrom?: string | null }>;
+  onMediaUpdated?: (payload: {
+    visualThemes?: VisualTheme[];
+    uploadedMedia?: UploadedMediaItem[];
+    serviceState?: ServiceState;
+  }) => void;
+  onSetUniversalTheme?: (
+    themeId: string | null,
+    opts?: { manualOverride?: boolean; resumeAuto?: boolean }
+  ) => Promise<void>;
+  onSwitchToOffline?: () => void;
 }
 
 const CATEGORIES: Array<{ key: IntelligenceCategory; label: string }> = [
@@ -72,6 +87,9 @@ export function SettingsView({
   onCloseStageWindow,
   onRefreshDisplays,
   onReloadEnv,
+  onMediaUpdated,
+  onSetUniversalTheme,
+  onSwitchToOffline,
 }: SettingsViewProps) {
   const [term, setTerm] = useState('');
   const [hint, setHint] = useState('');
@@ -79,8 +97,17 @@ export function SettingsView({
   const [moodPrompt, setMoodPrompt] = useState(
     'Calm golden sunrise beams over deep midnight sanctuary stone'
   );
+  const [visualModelId, setVisualModelId] = useState<string>(
+    selectedProviders.visual_composition || 'auto'
+  );
   const [generatingVisual, setGeneratingVisual] = useState(false);
+  const [generatingMsgTheme, setGeneratingMsgTheme] = useState(false);
+  const [applyVisualToAll, setApplyVisualToAll] = useState(true);
+  const [uploadingTheme, setUploadingTheme] = useState(false);
   const [visualStatus, setVisualStatus] = useState<string | null>(null);
+  const [visualFailoverNote, setVisualFailoverNote] = useState<string | null>(null);
+  const [visualShowOfflineOffer, setVisualShowOfflineOffer] = useState(false);
+  const themeUploadRef = useRef<HTMLInputElement | null>(null);
   const [downloadingBundle, setDownloadingBundle] = useState(false);
   const [bundleStatus, setBundleStatus] = useState<string | null>(null);
   const [reloadingEnv, setReloadingEnv] = useState(false);
@@ -159,32 +186,181 @@ export function SettingsView({
     e.preventDefault();
     setGeneratingVisual(true);
     setVisualStatus(null);
+    setVisualFailoverNote(null);
+    setVisualShowOfflineOffer(false);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 55_000);
     try {
       const resp = await fetch('/api/ai/generate-visual', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ moodPrompt, stage: serviceState.currentStage }),
+        signal: controller.signal,
+        body: JSON.stringify({
+          moodPrompt,
+          stage: serviceState.currentStage,
+          modelId: visualModelId,
+          saveAsTheme: true,
+          applyToAll: applyVisualToAll,
+        }),
       });
       const data = (await resp.json()) as {
         svg?: string;
         providerUsed?: string;
+        failoverNote?: string;
+        allOnlineFailed?: boolean;
+        visualThemes?: VisualTheme[];
         serviceState?: ServiceState;
         error?: string;
       };
       if (!resp.ok) {
         setVisualStatus(data.error || 'Visual composition failed');
-      } else if (data.serviceState) {
-        await onProjectSlide(data.serviceState.previewSlide, 'preview');
+        if (data.allOnlineFailed && onSwitchToOffline) setVisualShowOfflineOffer(true);
+      } else {
+        if (data.failoverNote) setVisualFailoverNote(data.failoverNote);
+        if (data.visualThemes || data.serviceState) {
+          onMediaUpdated?.({
+            visualThemes: data.visualThemes,
+            serviceState: data.serviceState,
+          });
+        }
+        if (data.serviceState && !onMediaUpdated) {
+          await onProjectSlide(data.serviceState.previewSlide, 'preview');
+        }
+        const dest = applyVisualToAll ? 'and applied to all slides.' : 'and sent to Preview Stage.';
         setVisualStatus(
           data.providerUsed
-            ? `Backdrop applied (${data.providerUsed}).`
-            : 'Custom AI visual backdrop applied to Preview Stage.'
+            ? `Backdrop created (${data.providerUsed}) ${dest}`
+            : `Custom AI visual backdrop created ${dest}`
         );
       }
     } catch (err) {
-      setVisualStatus(err instanceof Error ? err.message : 'Failed to generate visual');
+      if ((err as { name?: string })?.name === 'AbortError') {
+        setVisualStatus('Visual composition timed out. Try another model or upload an image from PC.');
+      } else {
+        setVisualStatus(err instanceof Error ? err.message : 'Failed to generate visual');
+      }
     } finally {
+      clearTimeout(timer);
       setGeneratingVisual(false);
+    }
+  }
+
+  async function handleGenerateThemeFromMessage() {
+    if (generatingMsgTheme || generatingVisual) return;
+    setGeneratingMsgTheme(true);
+    setVisualStatus(null);
+    setVisualFailoverNote(null);
+    setVisualShowOfflineOffer(false);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 60_000);
+    try {
+      const resp = await fetch('/api/themes/generate-from-message', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
+        body: JSON.stringify({
+          modelId: visualModelId,
+          applyToAll: true,
+        }),
+      });
+      const data = (await resp.json()) as {
+        theme?: VisualTheme;
+        providerUsed?: string;
+        failoverNote?: string;
+        allOnlineFailed?: boolean;
+        visualThemes?: VisualTheme[];
+        serviceState?: ServiceState;
+        error?: string;
+      };
+      if (!resp.ok) {
+        setVisualStatus(data.error || 'Could not generate theme from message.');
+        if (data.allOnlineFailed && onSwitchToOffline) setVisualShowOfflineOffer(true);
+        return;
+      }
+      if (data.failoverNote) setVisualFailoverNote(data.failoverNote);
+      onMediaUpdated?.({
+        visualThemes: data.visualThemes,
+        serviceState: data.serviceState,
+      });
+      const label = data.theme?.name ? `"${data.theme.name}"` : 'New theme';
+      setVisualStatus(
+        data.providerUsed
+          ? `Theme ${label} generated (${data.providerUsed}) and applied to all slides.`
+          : `Theme ${label} generated and applied to all slides.`
+      );
+    } catch (err) {
+      if ((err as { name?: string })?.name === 'AbortError') {
+        setVisualStatus('Theme generation timed out. Try again or pick an existing theme.');
+      } else {
+        setVisualStatus(err instanceof Error ? err.message : 'Could not generate theme from message.');
+      }
+    } finally {
+      clearTimeout(timer);
+      setGeneratingMsgTheme(false);
+    }
+  }
+
+  async function handleUploadThemeFromPc(file: File) {
+    setUploadingTheme(true);
+    setVisualStatus(null);
+    setVisualFailoverNote(null);
+    setVisualShowOfflineOffer(false);
+    try {
+      const params = new URLSearchParams({
+        category: 'background',
+        addAsTheme: '1',
+        filename: file.name,
+      });
+      const resp = await fetch(`/api/media/upload?${params.toString()}`, {
+        method: 'POST',
+        headers: { 'Content-Type': file.type || 'application/octet-stream' },
+        body: file,
+      });
+      const json = (await resp.json()) as {
+        theme?: VisualTheme | null;
+        visualThemes?: VisualTheme[];
+        uploadedMedia?: UploadedMediaItem[];
+        serviceState?: ServiceState;
+        error?: string;
+      };
+      if (!resp.ok) {
+        setVisualStatus(
+          json.error || 'Upload failed. Use PNG, JPG, WebP, GIF (up to 15 MB), or MP4/WebM (up to 45 MB).'
+        );
+        return;
+      }
+      onMediaUpdated?.({
+        visualThemes: json.visualThemes,
+        uploadedMedia: json.uploadedMedia,
+        serviceState: json.serviceState,
+      });
+      if (json.theme) {
+        setVisualStatus(`Uploaded "${json.theme.name}" and added to themes.`);
+      }
+    } catch (err) {
+      setVisualStatus(err instanceof Error ? err.message : 'Upload failed');
+    } finally {
+      setUploadingTheme(false);
+    }
+  }
+
+  async function handleDeleteCustomTheme(id: string) {
+    try {
+      const resp = await fetch(`/api/themes/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      const json = (await resp.json()) as {
+        visualThemes?: VisualTheme[];
+        uploadedMedia?: UploadedMediaItem[];
+        serviceState?: ServiceState;
+      };
+      if (resp.ok) {
+        onMediaUpdated?.({
+          visualThemes: json.visualThemes,
+          uploadedMedia: json.uploadedMedia,
+          serviceState: json.serviceState,
+        });
+      }
+    } catch {
+      // ignore
     }
   }
 
@@ -410,8 +586,15 @@ export function SettingsView({
                     }
                     className="sm:w-72 bg-[#0B0D11] border border-white/10 rounded px-2.5 py-1.5 text-xs text-white"
                   >
+                    {serviceState.engineMode !== 'offline' &&
+                      (cat.key === 'live_audio' ||
+                        cat.key === 'transcription' ||
+                        cat.key === 'sermon_intelligence' ||
+                        cat.key === 'visual_composition') && (
+                        <option value="auto">Auto Online Failover</option>
+                      )}
                     {compatible.map((opt) => (
-                      <option key={opt.id} value={opt.id} disabled={!opt.configured && opt.requiresOnline}>
+                      <option key={opt.id} value={opt.id}>
                         {opt.provider} · {opt.modelId}
                         {!opt.configured && opt.requiresOnline ? ' (Key not set)' : ''}
                       </option>
@@ -479,78 +662,197 @@ export function SettingsView({
 
         {/* Intelligent Visual Theme Studio */}
         <section className="bg-[#12151D] border border-white/10 rounded-lg p-5 space-y-4">
-          <div className="flex items-center justify-between">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-sm font-semibold text-white inline-flex items-center gap-2">
               <Palette className="w-4 h-4 text-[#D4A853]" />
               Stage Visual Themes & AI Backdrop Composer
             </h3>
-            <button
-              type="button"
-              onClick={() => onOpenStageWindow()}
-              className="px-3 py-1.5 rounded bg-white/10 hover:bg-white/15 text-xs font-medium text-white inline-flex items-center gap-1.5"
-            >
-              <Monitor className="w-3.5 h-3.5" />
-              Launch Fullscreen Stage Display
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                ref={themeUploadRef}
+                type="file"
+                accept="image/png,image/jpeg,image/webp,image/gif,video/mp4,video/webm"
+                className="hidden"
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  e.target.value = '';
+                  if (f) void handleUploadThemeFromPc(f);
+                }}
+              />
+              <button
+                type="button"
+                disabled={uploadingTheme}
+                onClick={() => themeUploadRef.current?.click()}
+                className="px-3 py-1.5 rounded bg-white/10 hover:bg-white/15 border border-white/10 text-xs font-medium text-white inline-flex items-center gap-1.5 disabled:opacity-60"
+              >
+                <Upload className="w-3.5 h-3.5 text-[#D4A853]" />
+                {uploadingTheme ? 'Uploading…' : 'Upload Image / GIF / Video'}
+              </button>
+              <button
+                type="button"
+                onClick={() => onOpenStageWindow()}
+                className="px-3 py-1.5 rounded bg-white/10 hover:bg-white/15 text-xs font-medium text-white inline-flex items-center gap-1.5"
+              >
+                <Monitor className="w-3.5 h-3.5" />
+                Launch Fullscreen Stage Display
+              </button>
+            </div>
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-            {themes.map((t) => {
-              const isActive = serviceState.liveSlide.themeId === t.id;
-              return (
-                <button
-                  key={t.id}
-                  type="button"
-                  onClick={() =>
-                    onProjectSlide(
-                      { ...serviceState.liveSlide, themeId: t.id, customSvgBackdrop: undefined },
-                      'live'
-                    )
-                  }
-                  className={`group text-left rounded-md overflow-hidden border transition-colors ${
-                    isActive ? 'border-[#D4A853]' : 'border-white/10 hover:border-white/30'
-                  }`}
-                >
-                  <div
-                    className="h-20 relative bg-[#080A0F]"
-                    style={{ background: t.gradientCss }}
-                  >
-                    {t.imageUrl && (
-                      <img
-                        src={t.imageUrl}
-                        alt={t.name}
-                        referrerPolicy="no-referrer"
-                        className="w-full h-full object-cover opacity-85"
-                      />
-                    )}
+          {/* Universal Sermon Theme Controls */}
+          {(() => {
+            const activeUniversal = serviceState.universalThemeId
+              ? findThemeById(serviceState.universalThemeId, themes) || null
+              : null;
+            return (
+              <div className="bg-[#0B0D11] border border-[#D4A853]/30 rounded-md p-3 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={generatingMsgTheme || generatingVisual}
+                      onClick={() => void handleGenerateThemeFromMessage()}
+                      className="px-3 py-1.5 rounded bg-[#D4A853] hover:bg-[#e1b96b] text-[#0B0D11] text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap disabled:opacity-60"
+                    >
+                      <Sparkles className="w-3.5 h-3.5" />
+                      {generatingMsgTheme ? 'Generating from Message…' : 'Generate Theme from Message'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void onUpdateSettings({ autoThemeEnabled: !serviceState.autoThemeEnabled })
+                      }
+                      className={`px-2.5 py-1.5 rounded text-xs font-semibold border whitespace-nowrap ${
+                        serviceState.autoThemeEnabled
+                          ? 'bg-emerald-600/20 border-emerald-500/40 text-emerald-300'
+                          : 'bg-[#12151D] border-white/15 text-neutral-300 hover:text-white'
+                      }`}
+                    >
+                      Auto-Theme: {serviceState.autoThemeEnabled ? 'ON' : 'OFF'}
+                    </button>
                   </div>
-                  <div className="p-2 bg-[#0B0D11]">
-                    <p className="text-xs font-medium text-white truncate">{t.name}</p>
-                    <p className="text-[11px] text-neutral-400 truncate">{t.stageAffinity}</p>
-                  </div>
-                </button>
-              );
-            })}
-          </div>
 
-          <form onSubmit={handleGenerateVisual} className="flex gap-2 pt-2 border-t border-white/8">
+                  {activeUniversal && (
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                      <span className="px-1.5 py-0.5 rounded bg-[#D4A853]/15 border border-[#D4A853]/40 text-[#D4A853] font-semibold">
+                        Active: {activeUniversal.name} ({activeUniversal.tone === 'light' ? 'Light' : 'Dark'})
+                      </span>
+                      {serviceState.universalThemeManualOverride && onSetUniversalTheme && (
+                        <button
+                          type="button"
+                          onClick={() => void onSetUniversalTheme(null, { resumeAuto: true })}
+                          className="px-2 py-1 rounded bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/40 text-emerald-200 font-medium whitespace-nowrap"
+                        >
+                          Resume Auto-Theme
+                        </button>
+                      )}
+                      {onSetUniversalTheme && (
+                        <button
+                          type="button"
+                          onClick={() => void onSetUniversalTheme(null)}
+                          className="px-2 py-1 rounded bg-white/10 hover:bg-white/15 border border-white/10 text-neutral-200 inline-flex items-center gap-1 whitespace-nowrap"
+                        >
+                          <RotateCcw className="w-3 h-3" />
+                          Reset to Default
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+                {serviceState.lastAutoThemePrompt && (
+                  <p className="text-[11px] text-neutral-400 truncate" title={serviceState.lastAutoThemePrompt}>
+                    Prompt from message: “{serviceState.lastAutoThemePrompt}”
+                  </p>
+                )}
+              </div>
+            );
+          })()}
+
+          <ThemeLibraryBrowser
+            themes={themes}
+            activeUniversalThemeId={serviceState.universalThemeId ?? null}
+            selectedPreviewThemeId={serviceState.previewSlide?.themeId ?? serviceState.liveSlide.themeId}
+            motionSpeed={serviceState.backgroundMotionSpeed ?? 1}
+            motionPaused={Boolean(serviceState.backgroundMotionPaused)}
+            onSetUniversalTheme={(themeId) => {
+              if (onSetUniversalTheme) {
+                void onSetUniversalTheme(themeId, themeId ? { manualOverride: true } : undefined);
+              } else if (themeId) {
+                void onProjectSlide(
+                  { ...serviceState.liveSlide, themeId, customSvgBackdrop: undefined },
+                  'live'
+                );
+              }
+            }}
+            onUpdateMotion={(patch) => void onUpdateSettings(patch)}
+            onUploadFile={handleUploadThemeFromPc}
+            uploading={uploadingTheme}
+            onDeleteCustomTheme={(t) => void handleDeleteCustomTheme(t.id)}
+            compact
+          />
+
+          <form onSubmit={handleGenerateVisual} className="flex flex-wrap items-center gap-2 pt-2 border-t border-white/8">
             <input
               type="text"
               value={moodPrompt}
               onChange={(e) => setMoodPrompt(e.target.value)}
-              placeholder="Describe stage visual mood for Gemini Visual Composer…"
-              className="flex-1 min-w-0 bg-[#0B0D11] border border-white/10 rounded px-3 py-1.5 text-xs text-white"
+              placeholder="Describe stage visual mood…"
+              className="flex-1 min-w-[200px] bg-[#0B0D11] border border-white/10 rounded px-3 py-1.5 text-xs text-white"
             />
+            <select
+              aria-label="Backdrop Model"
+              value={visualModelId}
+              onChange={(e) => setVisualModelId(e.target.value)}
+              className="bg-[#0B0D11] border border-white/10 rounded px-2.5 py-1.5 text-xs text-neutral-200 max-w-[220px]"
+            >
+              <option value="auto">Auto Online Failover</option>
+              {providers
+                .filter((p) => p.categories.includes('visual_composition'))
+                .map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.label}
+                    {p.requiresOnline && !p.configured ? ' (Key not set)' : ''}
+                  </option>
+                ))}
+            </select>
+            <label className="inline-flex items-center gap-1.5 text-[11px] text-neutral-300 cursor-pointer whitespace-nowrap">
+              <input
+                type="checkbox"
+                checked={applyVisualToAll}
+                onChange={(e) => setApplyVisualToAll(e.target.checked)}
+                className="accent-[#D4A853]"
+              />
+              Apply to all slides
+            </label>
             <button
               type="submit"
-              disabled={generatingVisual}
-              className="px-3.5 py-1.5 rounded bg-[#D4A853] text-[#0B0D11] text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap"
+              disabled={generatingVisual || generatingMsgTheme}
+              className="px-3.5 py-1.5 rounded bg-[#D4A853] text-[#0B0D11] text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap disabled:opacity-60"
             >
               <Sparkles className="w-3.5 h-3.5" />
               {generatingVisual ? 'Composing…' : 'Compose Backdrop'}
             </button>
           </form>
-          {visualStatus && <p className="text-xs text-[#D4A853]">{visualStatus}</p>}
+          {visualFailoverNote && <p className="text-xs text-amber-300">{visualFailoverNote}</p>}
+          {visualStatus && (
+            <div className="flex flex-wrap items-center gap-2 text-xs text-[#D4A853]">
+              <span>{visualStatus}</span>
+              {visualShowOfflineOffer && onSwitchToOffline && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setVisualShowOfflineOffer(false);
+                    setVisualStatus(null);
+                    setVisualModelId('local-offline-svg');
+                    onSwitchToOffline();
+                  }}
+                  className="px-2.5 py-1 rounded bg-[#D4A853] text-[#0B0D11] text-[11px] font-semibold"
+                >
+                  Switch to Offline Mode
+                </button>
+              )}
+            </div>
+          )}
         </section>
       </div>
 

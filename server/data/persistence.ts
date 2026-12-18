@@ -5,6 +5,8 @@ import type {
   BibleVerseRecord,
   DictionaryEntry,
   IntelligenceCategory,
+  ListeningMode,
+  PreparedSlide,
   ProjectionSlide,
   ScheduleItem,
   SermonState,
@@ -12,9 +14,11 @@ import type {
   SongRecord,
   StageTypographySettings,
   TranscriptEntry,
+  UploadedMediaItem,
   VisualTheme,
   VoiceCueRule,
 } from '../../shared/types.ts';
+import { findCatalogThemeById } from '../../shared/themeCatalog.ts';
 import { cloneDefaultVoiceCueRules } from '../voiceCueEngine.ts';
 
 export const DEFAULT_STAGE_TYPOGRAPHY: StageTypographySettings = {
@@ -39,6 +43,9 @@ export const VISUAL_THEMES: VisualTheme[] = [
     id: 'theme-worship',
     name: 'Sanctuary Light',
     stageAffinity: 'Slow worship',
+    mediaKind: 'image',
+    category: 'Featured',
+    tone: 'dark',
     imageUrl: '/src/assets/images/stage_bg_worship_1797347453722.jpg',
     gradientCss: 'radial-gradient(ellipse at 30% 20%, #1c3154 0%, #0b101b 68%, #07090f 100%)',
     scrimOpacity: 0.74,
@@ -50,6 +57,9 @@ export const VISUAL_THEMES: VisualTheme[] = [
     id: 'theme-praise',
     name: 'Celebration Gold',
     stageAffinity: 'High-energy praise',
+    mediaKind: 'image',
+    category: 'Featured',
+    tone: 'dark',
     imageUrl: '/src/assets/images/stage_bg_praise_1797347453986.jpg',
     gradientCss: 'radial-gradient(ellipse at 50% 15%, #422610 0%, #160c09 65%, #090708 100%)',
     scrimOpacity: 0.62,
@@ -61,6 +71,9 @@ export const VISUAL_THEMES: VisualTheme[] = [
     id: 'theme-scripture',
     name: 'Sacred Parchment',
     stageAffinity: 'Scripture reading',
+    mediaKind: 'image',
+    category: 'Featured',
+    tone: 'dark',
     imageUrl: '/src/assets/images/stage_bg_scripture_1797347452108.jpg',
     gradientCss: 'radial-gradient(ellipse at 50% 45%, #2a2117 0%, #14100b 70%, #0a0806 100%)',
     scrimOpacity: 0.56,
@@ -72,6 +85,9 @@ export const VISUAL_THEMES: VisualTheme[] = [
     id: 'theme-sermon',
     name: 'Editorial Slate',
     stageAffinity: 'Main sermon',
+    mediaKind: 'image',
+    category: 'Featured',
+    tone: 'dark',
     imageUrl: '/src/assets/images/stage_bg_sermon_1797347453323.jpg',
     gradientCss: 'radial-gradient(ellipse at 25% 20%, #242b35 0%, #101319 68%, #080a0d 100%)',
     scrimOpacity: 0.68,
@@ -83,6 +99,9 @@ export const VISUAL_THEMES: VisualTheme[] = [
     id: 'theme-altar',
     name: 'Candlelit Altar',
     stageAffinity: 'Altar call',
+    mediaKind: 'image',
+    category: 'Featured',
+    tone: 'dark',
     imageUrl: '/src/assets/images/stage_bg_altar_1797347455156.jpg',
     gradientCss: 'radial-gradient(ellipse at 50% 70%, #2c1e12 0%, #0d101b 62%, #06070c 100%)',
     scrimOpacity: 0.68,
@@ -94,6 +113,9 @@ export const VISUAL_THEMES: VisualTheme[] = [
     id: 'theme-broadcast-clean',
     name: 'Broadcast Obsidian',
     stageAffinity: 'Announcements',
+    mediaKind: 'image',
+    category: 'Featured',
+    tone: 'dark',
     gradientCss: 'linear-gradient(155deg, #151923 0%, #0c0f15 55%, #07090d 100%)',
     scrimOpacity: 0.25,
     textColor: '#F8FAFC',
@@ -113,14 +135,28 @@ export interface PersistedStoreData {
   transcripts: TranscriptEntry[];
   customSongs: SongRecord[];
   customVerses: BibleVerseRecord[];
+  customThemes: VisualTheme[];
+  preparedSlides: PreparedSlide[];
+  uploadedMedia: UploadedMediaItem[];
   autonomyDefaultVersion?: number;
   voiceCueRulesVersion?: number;
 }
 
-const DATA_DIR = process.env.GLORYFLOW_DATA_DIR
+export const DATA_DIR = process.env.GLORYFLOW_DATA_DIR
   ? path.resolve(process.env.GLORYFLOW_DATA_DIR)
   : path.resolve(process.cwd(), 'data');
 const STORE_PATH = path.join(DATA_DIR, 'gloryflow-store.json');
+
+export function getAllVisualThemes(store: PersistedStoreData): VisualTheme[] {
+  const custom = Array.isArray(store.customThemes) ? store.customThemes : [];
+  return [...VISUAL_THEMES, ...custom];
+}
+
+export function themeExists(store: PersistedStoreData, themeId: string | null | undefined): boolean {
+  if (!themeId) return false;
+  if (getAllVisualThemes(store).some((t) => t.id === themeId)) return true;
+  return Boolean(findCatalogThemeById(themeId));
+}
 
 function createWelcomeSlide(): ProjectionSlide {
   return {
@@ -144,6 +180,7 @@ export function createInitialStoreData(): PersistedStoreData {
   return {
     serviceState: {
       churchName: 'Grace Covenant Sanctuary',
+      churchLogoUrl: null,
       serviceTitle: 'Sunday Celebration Service',
       currentStage: 'Pre-service preparation',
       previousStage: 'Pre-service preparation',
@@ -166,6 +203,33 @@ export function createInitialStoreData(): PersistedStoreData {
       autoStepNavInAssisted: false,
       stageTypography: { ...DEFAULT_STAGE_TYPOGRAPHY },
       lastDisplayedScripture: null,
+      activeScriptureAnchor: null,
+      autoDetectTranslation: true,
+      lastAutoTranslationNote: null,
+      universalThemeId: null,
+      autoThemeEnabled: true,
+      universalThemeManualOverride: false,
+      lastAutoThemePrompt: null,
+      lastAutoThemeAt: null,
+      backgroundMotionSpeed: 1.0,
+      backgroundMotionPaused: false,
+      activeListeningMode: 'auto',
+      autoModeSwitchingEnabled: true,
+      sermonModeManual: 'auto',
+      sermonModeActive: false,
+      autoModeReason: null,
+      autoModeSwitchedAt: null,
+      singingDetected: false,
+      autoKeyPointBroadcastEnabled: true,
+      keyPointBroadcastIntervalMin: 5,
+      keyPointBroadcastTarget: 'live',
+      lastKeyPointBroadcastAt: null,
+      nextKeyPointBroadcastAt: null,
+      showLiveTranscriptionOnStage: false,
+      liveTranscriptionPosition: 'bottom',
+      autoBroadcastAnnouncements: true,
+      announcementBroadcastIntervalMin: 12,
+      lastAnnouncementBroadcastAt: null,
       lyricSync: {
         songId: null,
         songTitle: null,
@@ -316,6 +380,9 @@ export function createInitialStoreData(): PersistedStoreData {
     transcripts: [],
     customSongs: [],
     customVerses: [],
+    customThemes: [],
+    preparedSlides: [],
+    uploadedMedia: [],
     autonomyDefaultVersion: 2,
     voiceCueRulesVersion: 2,
   };
@@ -342,7 +409,80 @@ export function loadPersistedStore(): PersistedStoreData {
           Array.isArray(parsed.voiceCueRules) && parsed.voiceCueRules.length > 0
             ? parsed.voiceCueRules
             : cloneDefaultVoiceCueRules(),
+        customThemes: Array.isArray(parsed.customThemes) ? parsed.customThemes : [],
+        preparedSlides: Array.isArray(parsed.preparedSlides) ? parsed.preparedSlides : [],
+        uploadedMedia: Array.isArray(parsed.uploadedMedia) ? parsed.uploadedMedia : [],
       };
+      merged.serviceState.autoThemeEnabled =
+        typeof parsed.serviceState?.autoThemeEnabled === 'boolean'
+          ? parsed.serviceState.autoThemeEnabled
+          : true;
+      merged.serviceState.universalThemeManualOverride = Boolean(
+        parsed.serviceState?.universalThemeManualOverride
+      );
+      const rawSpeed = Number(parsed.serviceState?.backgroundMotionSpeed);
+      merged.serviceState.backgroundMotionSpeed = Number.isFinite(rawSpeed)
+        ? Math.min(2.5, Math.max(0.25, Math.round(rawSpeed * 20) / 20))
+        : 1.0;
+      merged.serviceState.backgroundMotionPaused = Boolean(parsed.serviceState?.backgroundMotionPaused);
+      const validModes: ListeningMode[] = ['auto', 'sermon', 'prayer', 'song', 'hymn', 'announcements'];
+      const rawMode = parsed.serviceState?.activeListeningMode;
+      merged.serviceState.activeListeningMode =
+        rawMode && validModes.includes(rawMode) ? rawMode : 'auto';
+      merged.serviceState.autoModeSwitchingEnabled =
+        typeof parsed.serviceState?.autoModeSwitchingEnabled === 'boolean'
+          ? parsed.serviceState.autoModeSwitchingEnabled
+          : true;
+      const rawSermonOverride = parsed.serviceState?.sermonModeManual;
+      merged.serviceState.sermonModeManual =
+        rawSermonOverride === 'on' || rawSermonOverride === 'off' ? rawSermonOverride : 'auto';
+      merged.serviceState.autoDetectTranslation =
+        typeof parsed.serviceState?.autoDetectTranslation === 'boolean'
+          ? parsed.serviceState.autoDetectTranslation
+          : true;
+      merged.serviceState.activeScriptureAnchor =
+        parsed.serviceState?.activeScriptureAnchor ?? null;
+      merged.serviceState.lastAutoTranslationNote =
+        typeof parsed.serviceState?.lastAutoTranslationNote === 'string'
+          ? parsed.serviceState.lastAutoTranslationNote
+          : null;
+      merged.serviceState.singingDetected = false;
+      if (
+        merged.serviceState.activeListeningMode === 'song' &&
+        merged.serviceState.autoModeReason === 'Melodic singing detected'
+      ) {
+        merged.serviceState.activeListeningMode = 'auto';
+        merged.serviceState.autoModeReason = 'Automatic service detection';
+      }
+      merged.serviceState.autoKeyPointBroadcastEnabled =
+        typeof parsed.serviceState?.autoKeyPointBroadcastEnabled === 'boolean'
+          ? parsed.serviceState.autoKeyPointBroadcastEnabled
+          : true;
+      const rawKpInt = Number(parsed.serviceState?.keyPointBroadcastIntervalMin);
+      merged.serviceState.keyPointBroadcastIntervalMin = Number.isFinite(rawKpInt)
+        ? Math.min(10, Math.max(1, Math.round(rawKpInt)))
+        : 5;
+      merged.serviceState.keyPointBroadcastTarget =
+        parsed.serviceState?.keyPointBroadcastTarget === 'suggestion' ? 'suggestion' : 'live';
+      merged.serviceState.showLiveTranscriptionOnStage = Boolean(
+        parsed.serviceState?.showLiveTranscriptionOnStage
+      );
+      merged.serviceState.liveTranscriptionPosition =
+        parsed.serviceState?.liveTranscriptionPosition === 'top' ? 'top' : 'bottom';
+      merged.serviceState.autoBroadcastAnnouncements =
+        typeof parsed.serviceState?.autoBroadcastAnnouncements === 'boolean'
+          ? parsed.serviceState.autoBroadcastAnnouncements
+          : true;
+      const rawAnnInt = Number(parsed.serviceState?.announcementBroadcastIntervalMin);
+      merged.serviceState.announcementBroadcastIntervalMin = Number.isFinite(rawAnnInt)
+        ? Math.min(30, Math.max(5, Math.round(rawAnnInt)))
+        : 12;
+      if (merged.serviceState.universalThemeId) {
+        if (!themeExists(merged, merged.serviceState.universalThemeId)) {
+          merged.serviceState.universalThemeId = null;
+          merged.serviceState.universalThemeManualOverride = false;
+        }
+      }
       if ((parsed.voiceCueRulesVersion ?? 1) < 2) {
         const defaults = cloneDefaultVoiceCueRules();
         const existingIds = new Set(merged.voiceCueRules.map((r) => r.id));

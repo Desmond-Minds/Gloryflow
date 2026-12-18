@@ -461,8 +461,13 @@ function isActionCompatibleWithContext(
     if (action === 'scripture_restore_last' || action === 'scripture_prev_passage') {
       return hasLastScripture || context === 'scripture';
     }
-    if (action === 'scripture_prev_verse') {
-      return context === 'scripture' || hasLastScripture;
+    if (
+      action === 'scripture_next_verse' ||
+      action === 'scripture_prev_verse' ||
+      action === 'scripture_next_chapter' ||
+      action === 'scripture_prev_chapter'
+    ) {
+      return context === 'scripture' || (hasLastScripture && context !== 'hymn');
     }
     return context === 'scripture';
   }
@@ -539,9 +544,16 @@ export function matchVoiceCueRule(
       }
     }
 
-    // When non-scripture is live, don't let bare "back" / "go back" randomly restore scripture;
-    // require explicit domain cue like "back to verse" / "back to the scripture".
-    if (rule.action === 'scripture_prev_verse' && context !== 'scripture' && !hasDomainNoun) {
+    // When non-scripture is live, don't let bare "next" / "back" / "go back" hijack slides;
+    // require explicit domain cue like "next verse" / "back to verse" / "next chapter".
+    if (
+      (rule.action === 'scripture_prev_verse' ||
+        rule.action === 'scripture_next_verse' ||
+        rule.action === 'scripture_next_chapter' ||
+        rule.action === 'scripture_prev_chapter') &&
+      context !== 'scripture' &&
+      !hasDomainNoun
+    ) {
       continue;
     }
 

@@ -1,6 +1,8 @@
 import fs from 'fs';
 import path from 'path';
 import type {
+  AnnouncementItem,
+  ListeningMode,
   LocalAiTool,
   LocalAiUploadedFile,
   SermonState,
@@ -367,7 +369,11 @@ const THEME_KEYWORDS: Array<{ theme: string; words: string[] }> = [
   { theme: 'Walking in Obedience & Purpose', words: ['obedience', 'purpose', 'calling', 'serve', 'love', 'righteous', 'kingdom'] },
 ];
 
-function clampHexPalette(moodPrompt: string, stage?: ServiceStage): {
+function clampHexPalette(
+  moodPrompt: string,
+  stage?: ServiceStage,
+  tone: 'dark' | 'light' = 'dark'
+): {
   bgTop: string;
   bgBottom: string;
   glowPrimary: string;
@@ -382,6 +388,47 @@ function clampHexPalette(moodPrompt: string, stage?: ServiceStage): {
   else if (/cross|altar|candle|grace|blood|sacrifice|prayer/.test(q)) motif = 'cross';
   else if (/river|ocean|water|wave|flow|peace|still|rain|spirit/.test(q)) motif = 'waves';
   else if (/night|star|sky|heaven|cosmos|midnight|glory/.test(q)) motif = 'stars';
+
+  if (tone === 'light') {
+    if (/emerald|green|forest|pasture|garden|olive|rest|peace|healing/.test(q)) {
+      return {
+        bgTop: '#f2f8f5',
+        bgBottom: '#dcece4',
+        glowPrimary: '#6ee7b7',
+        glowSecondary: '#fde68a',
+        accent: '#047857',
+        motif,
+      };
+    }
+    if (/purple|royal|stained|cathedral|majesty|king|grace/.test(q)) {
+      return {
+        bgTop: '#f6f3fb',
+        bgBottom: '#e5dcf4',
+        glowPrimary: '#c4b5fd',
+        glowSecondary: '#fde68a',
+        accent: '#6d28d9',
+        motif,
+      };
+    }
+    if (/river|ocean|water|sky|heaven|blue|spirit/.test(q)) {
+      return {
+        bgTop: '#f0f6fc',
+        bgBottom: '#dbe8f6',
+        glowPrimary: '#93c5fd',
+        glowSecondary: '#fde68a',
+        accent: '#1d4ed8',
+        motif,
+      };
+    }
+    return {
+      bgTop: '#fcf8ef',
+      bgBottom: '#efe3c8',
+      glowPrimary: '#fcd34d',
+      glowSecondary: '#fdba74',
+      accent: '#92400e',
+      motif,
+    };
+  }
 
   if (/fire|revival|praise|celebration|crimson|amber|gold/.test(q)) {
     return {
@@ -434,8 +481,12 @@ function clampHexPalette(moodPrompt: string, stage?: ServiceStage): {
   };
 }
 
-export function generateOfflineSanctuarySvg(moodPrompt: string, stage?: ServiceStage): string {
-  const p = clampHexPalette(moodPrompt, stage);
+export function generateOfflineSanctuarySvg(
+  moodPrompt: string,
+  stage?: ServiceStage,
+  tone: 'dark' | 'light' = 'dark'
+): string {
+  const p = clampHexPalette(moodPrompt, stage, tone);
   // Deterministic subtle seed offset from prompt so different prompts yield distinct compositions
   let hash = 0;
   for (let i = 0; i < moodPrompt.length; i++) {
@@ -562,17 +613,17 @@ export async function tryHuggingFaceImage(
           Authorization: `Bearer ${hfToken}`,
           'Content-Type': 'application/json',
         },
-        signal: AbortSignal.timeout(20000),
+        signal: AbortSignal.timeout(28000),
         body: JSON.stringify({
           inputs: `Atmospheric dark church worship presentation backdrop, ${moodPrompt}, stage mood: ${stage || 'Slow worship'}, deep shadows in center for white lyrics readability, zero text, cinematic lighting`,
         }),
       }
     );
     if (!resp.ok) return null;
-    const contentType = resp.headers.get('content-type') || 'image/png';
-    if (!contentType.startsWith('image/')) return null;
+    const rawType = (resp.headers.get('content-type') || 'image/png').split(';')[0].trim().toLowerCase();
+    if (!['image/png', 'image/jpeg', 'image/jpg', 'image/webp'].includes(rawType)) return null;
     const buf = Buffer.from(await resp.arrayBuffer());
-    return `data:${contentType};base64,${buf.toString('base64')}`;
+    return `data:${rawType};base64,${buf.toString('base64')}`;
   } catch {
     return null;
   }
@@ -594,23 +645,24 @@ export async function tryLocalOllamaSummary(
     if (!model) return null;
 
     const spokenLines = transcripts
-      .filter((t) => t.channel === 'Pastor' || t.channel === 'Master sound mixer')
-      .slice(-30)
+      .filter((t) => t.channel === 'Pastor' || t.channel === 'Master sound mixer' || transcripts.length <= 8)
+      .slice(-80)
       .map((t) => t.text)
-      .join('\n');
+      .join('\n')
+      .slice(-9000);
 
     const prompt = `Summarize this church sermon in valid JSON with keys: centralMessage (string), closingMessage (string), majorPoints (array of 3-5 short strings), socialCaption (string).
 Title: ${sermon.title}
 Speaker: ${sermon.speaker}
 Theme: ${sermon.centralTheme}
-Quotes: ${sermon.quotes.map((q) => q.text).join(' | ')}
+Quotes: ${sermon.quotes.slice(0, 12).map((q) => q.text).join(' | ')}
 Transcripts:
 ${spokenLines}`;
 
     const chatResp = await fetch(`${ollamaUrl}/api/chat`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      signal: AbortSignal.timeout(15000),
+      signal: AbortSignal.timeout(38000),
       body: JSON.stringify({
         model,
         stream: false,
@@ -621,12 +673,13 @@ ${spokenLines}`;
     if (!chatResp.ok) return null;
     const chatData = (await chatResp.json()) as { message?: { content?: string } };
     const raw = chatData.message?.content || '{}';
-    const parsed = JSON.parse(raw) as Partial<SermonRecapOutput>;
+    const jsonMatch = raw.match(/\{[\s\S]*\}/);
+    const parsed = JSON.parse(jsonMatch ? jsonMatch[0] : raw) as Partial<SermonRecapOutput>;
     if (!parsed.centralMessage || !Array.isArray(parsed.majorPoints)) return null;
     return {
       centralMessage: parsed.centralMessage,
       closingMessage: parsed.closingMessage || sermon.centralTheme,
-      majorPoints: parsed.majorPoints.slice(0, 5),
+      majorPoints: parsed.majorPoints.map((p) => String(p).trim()).filter(Boolean).slice(0, 5),
       socialCaption:
         parsed.socialCaption ||
         `${sermon.title} — ${parsed.centralMessage}`,
@@ -645,10 +698,11 @@ export async function tryHuggingFaceSummary(
   if (!hfToken) return null;
 
   const spokenLines = transcripts
-    .filter((t) => t.channel === 'Pastor' || t.channel === 'Master sound mixer')
-    .slice(-30)
+    .filter((t) => t.channel === 'Pastor' || t.channel === 'Master sound mixer' || transcripts.length <= 8)
+    .slice(-80)
     .map((t) => t.text)
-    .join('\n');
+    .join('\n')
+    .slice(-10000);
 
   try {
     const resp = await fetch('https://router.huggingface.co/v1/chat/completions', {
@@ -657,7 +711,7 @@ export async function tryHuggingFaceSummary(
         Authorization: `Bearer ${hfToken}`,
         'Content-Type': 'application/json',
       },
-      signal: AbortSignal.timeout(15000),
+      signal: AbortSignal.timeout(20000),
       body: JSON.stringify({
         model: 'Qwen/Qwen2.5-72B-Instruct',
         messages: [
@@ -668,7 +722,7 @@ export async function tryHuggingFaceSummary(
           },
           {
             role: 'user',
-            content: `Title: ${sermon.title}\nSpeaker: ${sermon.speaker}\nTheme: ${sermon.centralTheme}\nQuotes: ${sermon.quotes.map((q) => q.text).join(' | ')}\nTranscript:\n${spokenLines}`,
+            content: `Title: ${sermon.title}\nSpeaker: ${sermon.speaker}\nTheme: ${sermon.centralTheme}\nQuotes: ${sermon.quotes.slice(0, 12).map((q) => q.text).join(' | ')}\nTranscript:\n${spokenLines}`,
           },
         ],
         max_tokens: 450,
@@ -809,7 +863,7 @@ export function buildOfflineExtractiveSummary(
 export interface DetectedLiveKeyPoint {
   text: string;
   label: string;
-  contentType: 'verbatim' | 'key_point';
+  contentType: 'verbatim' | 'key_point' | 'punchline';
   confidence: number;
   isNumberedPoint: boolean;
 }
@@ -824,21 +878,100 @@ const ORDINAL_TO_NUM: Record<string, string> = {
   seven: '7', seventh: '7',
 };
 
-function cleanPointSentence(raw: string): string {
-  let s = raw
+const DANGLING_END_WORDS = new Set([
+  'and', 'or', 'but', 'so', 'because', 'if', 'when', 'while', 'that', 'which', 'who',
+  'whom', 'whose', 'where', 'with', 'without', 'for', 'from', 'to', 'of', 'in', 'on',
+  'at', 'by', 'into', 'onto', 'upon', 'about', 'like', 'as', 'than', 'the', 'a', 'an',
+  'this', 'these', 'those', 'my', 'your', 'his', 'her', 'its', 'our', 'their', 'is',
+  'are', 'was', 'were', 'be', 'been', 'being', 'will', 'would', 'shall', 'should',
+  'can', 'could', 'may', 'might', 'must', 'not', 'no', 'very', 'just', 'also', 'then',
+  'however', 'therefore', 'although', 'though', 'unless', 'until', 'since', 'before',
+  'after', 'between', 'through', 'during', 'under', 'over',
+]);
+
+const FINITE_VERB_RE =
+  /\b(?:is|are|was|were|am|be|been|has|have|had|do|does|did|will|would|shall|should|can|could|may|might|must|cannot|won't|don't|doesn't|didn't|can't|isn't|aren't|wasn't|weren't|haven't|hasn't|makes|make|made|gives|give|gave|takes|take|took|brings|bring|brought|turns|turn|turned|opens|open|opened|closes|close|closed|begins|begin|began|starts|start|started|grows|grow|grew|keeps|keep|kept|holds|hold|held|builds|build|built|breaks|break|broke|heals|heal|healed|saves|save|saved|leads|lead|led|shows|show|showed|moves|move|moved|calls|call|called|sends|send|sent|knows|know|knew|sees|see|saw|hears|hear|heard|loves|love|loved|walks|walk|walked|stands|stand|stood|lives|live|lived|comes|come|came|goes|go|went|means|mean|meant|needs|need|needed|wants|want|wanted|works|work|worked|prays|pray|prayed|trusts|trust|trusted|obeys|obey|obeyed|waits|wait|waited|speaks|speak|spoke|forgives|forgive|forgave|requires|require|produces|produce|prepares|prepare|protects|protect|provides|provide|restores|restore|renews|renew|rewards|reward|honors|honour|shapes|determines|determines|sustains|carries|carries|lifts|releases|unlocks|proves|changes|transforms|overcomes|conquers|defeats|anchors|guides|directs|teaches|reminds|declares|promises|delivers|strengthens|establishes|multiplies|blesses|bless|remembers|answers|listens|understands|reveals|flows|rises|falls|endures|remains|prevails|triumphs|matters|begins|matters|surrender|believe|believes|receive|receives|choose|chooses|never|always|let|remember|never|forget|stop|stay|choose|guard|seek|follow|refuse|embrace|step|rise|hold|learn|allow|underestimate|yields|yield|costs|cost|demands|demand|flows|shines|creates|writes|founds|reigns|rules|sits|waits|runs|wins|loses|bears|plants|reaps|sows|plants|gathers|scatters|finds|wins)\b/i;
+
+const STAGE_DIRECTION_RE =
+  /^(?:open\s+your\s+bibles?|turn\s+(?:with\s+me\s+)?to|flip\s+to|go\s+to|let'?s\s+(?:read|turn|open|stand|sit|clap|welcome)|please\s+(?:sit|stand|be\s+seated|open|turn|put\s+it|display|project|go\s+to)|next\s+verse|previous\s+verse|go\s+back|media\s+(?:please|give\s+us)|give\s+(?:me|us)\s+(?:the\s+)?(?:next|scripture|niv|kjv|nlt|amp)|say\s+amen|tell\s+your\s+neighbo?r|look\s+at\s+your\s+neighbo?r|are\s+you\s+(?:with\s+me|ready|hearing\s+me|listening)|can\s+you\s+hear\s+me|am\s+i\s+speaking|somebody\s+(?:shout|say))\b/i;
+
+/**
+ * Strips spoken fillers, repeated stutters, and trailing dangling words, then applies
+ * crisp sentence capitalization and terminal punctuation.
+ */
+export function polishGrammaticalSentence(raw: string): string {
+  let s = (raw || '')
     .trim()
-    .replace(/^[\s,.;:\-–—"'“”]+/, '')
-    .replace(/^(?:that|and|so|because|church|brethren|beloved|listen|friends|everyone)[,:\s]+/i, '')
+    .replace(/^[\s,.;:\-–—"'“”•·]+/, '')
+    .replace(/\b(?:uh+|um+|er+|ah+|hmm+|you\s+know|i\s+mean|sort\s+of|kind\s+of|like\s+i\s+said)\b[,\s]*/gi, ' ')
+    .replace(/\b(the|a|an|to|of|in|on|that|and|is|are|it|we|you|god|he)\s+\1\b/gi, '$1')
+    .replace(/^(?:so|and|but|because|now|well|okay|ok|alright|that|church|brethren|beloved|listen|friends|everyone|please|actually|basically|look|see|hallelujah|amen|praise\s+(?:the\s+lord|god))[,:\s]+/i, '')
     .replace(/\s+/g, ' ')
     .replace(/[\s,;:]+$/, '')
     .trim();
+
+  // Strip up to 2 dangling leading conjunctions after filler removal
+  for (let i = 0; i < 2; i++) {
+    const next = s.replace(/^(?:and|but|so|or|that|because|well|now|church|beloved|listen)[,:\s]+/i, '').trim();
+    if (next === s) break;
+    s = next;
+  }
+
+  // Trim trailing unfinished fragments like "...and" or "...because"
+  const endPunct = /[.!]$/.test(s) ? s.slice(-1) : '';
+  const bodyWords = s.replace(/[.!?,;:\-–—]+$/, '').trim().split(/\s+/).filter(Boolean);
+  while (bodyWords.length > 0 && DANGLING_END_WORDS.has(bodyWords[bodyWords.length - 1].toLowerCase().replace(/[^a-z']/g, ''))) {
+    bodyWords.pop();
+  }
+  s = bodyWords.join(' ').replace(/[\s,;:]+$/, '').trim();
   if (!s) return '';
+
+  // Fix standalone lowercase pronoun "i"
+  s = s.replace(/\bi\b/g, 'I').replace(/\bi'([a-z]+)/g, "I'$1");
   s = s.charAt(0).toUpperCase() + s.slice(1);
-  if (!/[.!?]$/.test(s)) s += '.';
+  if (!/[.!?]$/.test(s)) {
+    s += endPunct === '!' ? '!' : '.';
+  }
   return s;
 }
 
-function isNearDuplicateText(candidate: string, existingTexts: string[]): boolean {
+/**
+ * Ensures a key point or punchline is a meaningful, standalone, grammatically complete sentence
+ * (not a question, filler fragment, dangling clause, or projection stage direction).
+ */
+export function isGrammaticallyCompleteSentence(sentence: string): boolean {
+  const s = (sentence || '').trim();
+  if (s.length < 24 || s.length > 220) return false;
+  if (s.endsWith('?')) return false;
+  if (!/[.!]$/.test(s)) return false;
+  if (STAGE_DIRECTION_RE.test(s)) return false;
+
+  const words = s.replace(/[.!?,;:"'“”()]+/g, ' ').trim().split(/\s+/).filter(Boolean);
+  if (words.length < 5 || words.length > 28) return false;
+
+  const lastWord = words[words.length - 1].toLowerCase();
+  if (DANGLING_END_WORDS.has(lastWord)) return false;
+
+  // Reject dangling single-clause subordinate fragments without a main clause
+  if (/^(?:because|although|though|unless|until|whereas|if\s+only|even\s+though|since)\b/i.test(s) && words.length < 9 && !s.includes(',')) {
+    return false;
+  }
+
+  // Must contain a recognizable finite verb (or imperative/modal verb)
+  if (!FINITE_VERB_RE.test(s)) return false;
+
+  // Require at least 3 meaningful non-stopword content tokens
+  const contentWords = words.filter((w) => w.length > 2 && !STOP_WORDS.has(w.toLowerCase()));
+  if (contentWords.length < 3) return false;
+
+  return true;
+}
+
+function cleanPointSentence(raw: string): string {
+  return polishGrammaticalSentence(raw);
+}
+
+export function isNearDuplicateText(candidate: string, existingTexts: string[]): boolean {
   const norm = (str: string) =>
     new Set(
       str
@@ -885,30 +1018,42 @@ export function detectLiveSermonKeyPoint(
     return null;
   }
 
-  // 1. Explicit verbatim quote cue ("write this down:", "quote this:", "hear this:")
+  const isPunchlineShape = (text: string): boolean =>
+    /\bnot\s+(?:just\s+|only\s+|because\s+)?[^,.]{3,45}[,;:\s]+(?:but|it\s+is|it'?s)\b/i.test(text) ||
+    /\b(?:never|don'?t|do\s+not)\s+(?:trade|let|confuse|mistake|measure|allow)\b/i.test(text) ||
+    /\b(?:your\s+\w+\s+is\s+not\s+your\s+\w+|before\s+god\s+\w+.*he\s+\w+|when\s+you\s+\w+.*god\s+\w+)\b/i.test(text);
+
+  // 1. Explicit verbatim quote / punchline cue ("write this down:", "quote this:", "hear this:")
   const verbatimMatch = raw.match(
-    /\b(?:write\s+this\s+down|pen\s+this\s+down|put\s+this\s+down|quote\s+this|tweet\s+this|hear\s+this)[:\s,-]+(.{15,190})/i
+    /\b(?:write\s+this\s+down|pen\s+this\s+down|put\s+this\s+down|quote\s+this|tweet\s+this|hear\s+this)[:\s,-]+(.{15,210})/i
   );
   if (verbatimMatch) {
     const text = cleanPointSentence(verbatimMatch[1]);
-    if (text.length >= 16 && !isNearDuplicateText(text, existingTexts)) {
-      return { text, label: 'Verbatim Quote', contentType: 'verbatim', confidence: 0.94, isNumberedPoint: false };
+    if (isGrammaticallyCompleteSentence(text) && !isNearDuplicateText(text, existingTexts)) {
+      const punch = isPunchlineShape(text) || /\b(?:quote\s+this|tweet\s+this)\b/i.test(verbatimMatch[0]);
+      return {
+        text,
+        label: punch ? 'Punchline' : 'Verbatim Quote',
+        contentType: punch ? 'punchline' : 'verbatim',
+        confidence: 0.94,
+        isNumberedPoint: false,
+      };
     }
   }
 
   // 2. Explicit numbered point ("Point number one: ...", "First point: ...", "Number 2: ...")
   const numPointMatch =
     raw.match(
-      /\b(?:point\s+(?:number\s+)?|number\s+)(one|two|three|four|five|six|seven|\d)\s*(?:is\b)?[:.,\s-]+(.{12,185})/i
+      /\b(?:point\s+(?:number\s+)?|number\s+)(one|two|three|four|five|six|seven|\d)\s*(?:is\b)?[:.,\s-]+(.{12,205})/i
     ) ||
     raw.match(
-      /\b(?:the\s+)?(first|second|third|fourth|fifth|sixth|seventh|next|final|last)\s+(?:key\s+)?(?:point|lesson|truth|principle|thing|step|secret|key)(?:\s+is)?[:.,\s-]+(.{12,185})/i
+      /\b(?:the\s+)?(first|second|third|fourth|fifth|sixth|seventh|next|final|last)\s+(?:key\s+)?(?:point|lesson|truth|principle|thing|step|secret|key)(?:\s+is)?[:.,\s-]+(.{12,205})/i
     );
   if (numPointMatch) {
     const rawOrd = numPointMatch[1].toLowerCase();
     const num = ORDINAL_TO_NUM[rawOrd] || (/^\d+$/.test(rawOrd) ? rawOrd : '');
     const text = cleanPointSentence(numPointMatch[2]);
-    if (text.length >= 14 && text.split(/\s+/).length >= 3 && !isNearDuplicateText(text, existingTexts)) {
+    if (isGrammaticallyCompleteSentence(text) && !isNearDuplicateText(text, existingTexts)) {
       return {
         text,
         label: num ? `Key Point ${num}` : 'Key Point',
@@ -921,46 +1066,395 @@ export function detectLiveSermonKeyPoint(
 
   // 3. Explicit emphasis / takeaway marker ("Remember this:", "Take note:", "The truth is:")
   const markedMatch = raw.match(
-    /\b(?:key\s+point|take\s*away|take\s+note|note\s+this|remember\s+this|never\s+forget|understand\s+this|hear\s+me\s+(?:well|clearly|today|church)|listen\s+to\s+this|the\s+(?:main\s+|core\s+|big\s+)?(?:point|truth|lesson|message)\s+is|here\s+is\s+the\s+truth|what\s+you\s+must\s+know\s+is)[:.,\s-]+(.{14,185})/i
+    /\b(?:key\s+point|take\s*away|take\s+note|note\s+this|remember\s+this|never\s+forget|understand\s+this|hear\s+me\s+(?:well|clearly|today|church)|listen\s+to\s+this|the\s+(?:main\s+|core\s+|big\s+)?(?:point|truth|lesson|message)\s+is|here\s+is\s+the\s+truth|what\s+you\s+must\s+know\s+is)[:.,\s-]+(.{14,205})/i
   );
   if (markedMatch) {
     const text = cleanPointSentence(markedMatch[1]);
-    if (text.length >= 16 && text.split(/\s+/).length >= 3 && !isNearDuplicateText(text, existingTexts)) {
+    if (isGrammaticallyCompleteSentence(text) && !isNearDuplicateText(text, existingTexts)) {
+      const punch = isPunchlineShape(text);
       return {
         text,
-        label: 'Key Point',
-        contentType: 'key_point',
+        label: punch ? 'Punchline' : 'Key Point',
+        contentType: punch ? 'punchline' : 'key_point',
         confidence: 0.89,
         isNumberedPoint: false,
       };
     }
   }
 
-  // 4. Heuristic crisp declarative sermon aphorism (cooldown-gated by caller to prevent spam)
+  // 4. Heuristic crisp declarative sermon aphorism / punchline (cooldown-gated by caller to prevent spam)
   if (!allowHeuristic || raw.endsWith('?')) return null;
   const sentences = raw
     .split(/(?<=[.!])\s+/)
     .map((s) => s.trim())
-    .filter((s) => s.length >= 30 && s.length <= 165 && !s.endsWith('?'));
+    .filter((s) => s.length >= 28 && s.length <= 190 && !s.endsWith('?'));
 
   const aphorismRegex =
     /\b(?:(?:true\s+|your\s+)?(?:faith|grace|prayer|obedience|worship|love|purpose|peace|joy|humility|forgiveness|trust|patience|wisdom|holiness|courage|service|mercy)\s+(?:is\s+not|is|means|does\s+not|doesn'?t|will\s+not|will|cannot|can'?t|requires|begins|starts|grows|opens|turns|never|always)|god\s+(?:never|always|does\s+not|doesn'?t|will\s+not|won'?t|is\s+not|isn'?t|can\s+turn|turns|uses|rewards|honors|works\s+in|sees\s+your|knows\s+your|prepares)|when\s+you\s+(?:pray|trust|obey|wait|worship|forgive|walk\s+in|step\s+out|surrender|seek)|(?:don'?t|do\s+not|never)\s+(?:let\s+your|give\s+up|allow\s+your|lose\s+(?:your\s+)?(?:faith|hope|peace)|doubt\s+in|underestimate|stop\s+praying)|your\s+(?:season|delay|trial|test|storm|pain|valley|waiting|wilderness|obedience|attitude|faith|past|struggle)\s+(?:is\s+not|does\s+not|cannot|will\s+not|determines|prepares|produces|shapes|leads))\b/i;
 
   for (const sent of sentences) {
-    const wordCount = sent.split(/\s+/).length;
-    if (wordCount < 6 || wordCount > 24) continue;
-    if (aphorismRegex.test(sent)) {
+    if (aphorismRegex.test(sent) || isPunchlineShape(sent)) {
       const text = cleanPointSentence(sent);
-      if (text.length >= 28 && !isNearDuplicateText(text, existingTexts)) {
+      if (isGrammaticallyCompleteSentence(text) && !isNearDuplicateText(text, existingTexts)) {
+        const punch = isPunchlineShape(text);
         return {
           text,
-          label: 'Key Point',
-          contentType: 'key_point',
+          label: punch ? 'Punchline' : 'Key Point',
+          contentType: punch ? 'punchline' : 'key_point',
           confidence: 0.82,
           isNumberedPoint: false,
         };
       }
     }
+  }
+
+  return null;
+}
+
+const SPEAKER_TITLES =
+  '(?:Pastor|Pst\\.?|Reverend|Rev\\.?|Bishop|Archbishop|Apostle|Prophet|Prophetess|Evangelist|Evang\\.?|Minister|Min\\.?|Deacon|Deaconess|Elder|Doctor|Dr\\.?|Professor|Prof\\.?|Brother|Bro\\.?|Sister|Sis\\.?|Father|Fr\\.?|Canon|Venerable|Ven\\.?|Overseer|General\\s+Overseer|Daddy|Mummy)';
+
+const SPEAKER_REJECT_WORDS = new Set([
+  'glad', 'happy', 'blessed', 'here', 'grateful', 'thankful', 'honored', 'honoured',
+  'excited', 'pleased', 'privileged', 'ready', 'going', 'speaking', 'preaching',
+  'teaching', 'standing', 'telling', 'saying', 'reading', 'praying', 'not', 'very',
+  'so', 'truly', 'really', 'just', 'still', 'also', 'always', 'never', 'only',
+  'written', 'called', 'known', 'in', 'the', 'a', 'an', 'of', 'for', 'to', 'with',
+  'from', 'on', 'at', 'by', 'this', 'that', 'your', 'my', 'our', 'his', 'her',
+  'today', 'tonight', 'morning', 'evening', 'god', 'jesus', 'christ', 'lord', 'alpha',
+  'omega', 'healed', 'free', 'saved', 'forgiven', 'strong', 'victorious', 'alive',
+  'sorry', 'sure', 'talking', 'sharing', 'bringing', 'convinced', 'persuaded',
+  'reminded', 'encouraged', 'humbled', 'overwhelmed', 'delighted', 'thrilled',
+  'welcome', 'good', 'fine', 'well', 'well', 'about', 'back', 'now', 'done',
+]);
+
+function normalizePersonName(raw: string): string | null {
+  const cleaned = raw
+    .replace(/\b(?:and|who|from|of|today|tonight|this|here|to|for|as|with|in|at|the|is|am|are|will|shall|was|please|church|brethren|everyone|hallelujah|amen)\b.*$/i, '')
+    .replace(/[^A-Za-z.\-'\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned || cleaned.length < 3 || cleaned.length > 52) return null;
+  const parts = cleaned.split(/\s+/).filter(Boolean);
+  if (parts.length < 1 || parts.length > 5) return null;
+
+  const titleRe = new RegExp(`^${SPEAKER_TITLES}$`, 'i');
+  const hasTitle = titleRe.test(parts[0]);
+  // Without a ministry title, require at least First + Last name to prevent false positives
+  const nameTokens = parts.filter((p) => !titleRe.test(p) && p.toLowerCase() !== 'dr.' && p.toLowerCase() !== 'dr');
+  if (nameTokens.length < (hasTitle ? 1 : 2)) return null;
+  if (nameTokens.length > 3) nameTokens.length = 3;
+
+  for (const tok of nameTokens) {
+    const low = tok.toLowerCase().replace(/[^a-z]/g, '');
+    if (low.length < 2 || SPEAKER_REJECT_WORDS.has(low)) return null;
+  }
+
+  const titleTokens = parts.slice(0, parts.length - nameTokens.length).slice(0, 2);
+  const formatted = [...titleTokens, ...nameTokens]
+    .map((w) => {
+      const stripped = w.replace(/\.$/, '');
+      const titled = stripped.charAt(0).toUpperCase() + stripped.slice(1).toLowerCase();
+      return w.endsWith('.') ? `${titled}.` : titled;
+    })
+    .join(' ');
+  return formatted.length >= 4 ? formatted : null;
+}
+
+/**
+ * Extracts a speaker's name when they introduce themselves or are explicitly introduced
+ * during a live church transcript. Rejects common non-name statements ("I am glad",
+ * "my name is written in the book of life").
+ */
+export function extractSpeakerNameFromTranscript(text: string): string | null {
+  const raw = (text || '').trim();
+  if (raw.length < 10 || raw.length > 600) return null;
+  if (/\bmy\s+name\s+is\s+(?:written|in\s+the\s+book|recorded|engraved)\b/i.test(raw)) return null;
+
+  const patterns: RegExp[] = [
+    new RegExp(`\\bmy\\s+name\\s+is\\s+(${SPEAKER_TITLES}?(?:\\s+${SPEAKER_TITLES})?\\s*[A-Za-z][A-Za-z.'\\-]*(?:\\s+[A-Za-z][A-Za-z.'\\-]*){0,3})`, 'i'),
+    new RegExp(`\\bi(?:'m|\\s+am)\\s+(${SPEAKER_TITLES}(?:\\s+${SPEAKER_TITLES})?\\s+[A-Za-z][A-Za-z.'\\-]*(?:\\s+[A-Za-z][A-Za-z.'\\-]*){0,2})`, 'i'),
+    new RegExp(`\\b(?:our\\s+(?:guest\\s+)?(?:speaker|preacher|minister|pastor)\\s+(?:today|tonight|this\\s+\\w+)?\\s*is|(?:let'?s|please|help\\s+me|join\\s+me\\s+(?:in\\s+|to\\s+))?welcome\\s+(?:to\\s+the\\s+(?:pulpit|altar|stage)\\s+)?)\\s*(${SPEAKER_TITLES}(?:\\s+${SPEAKER_TITLES})?\\s+[A-Za-z][A-Za-z.'\\-]*(?:\\s+[A-Za-z][A-Za-z.'\\-]*){0,2})`, 'i'),
+    new RegExp(`\\b(?:for\\s+those\\s+who\\s+don'?t\\s+know\\s+me,?\\s+)?(?:i'?m|i\\s+am|this\\s+is)\\s+(${SPEAKER_TITLES}\\s+[A-Za-z][A-Za-z.'\\-]*(?:\\s+[A-Za-z][A-Za-z.'\\-]*){0,2})`, 'i'),
+    /\b(?:call\s+me|you\s+can\s+call\s+me)\s+(Pastor|Bishop|Rev\.?|Reverend|Apostle|Minister|Brother|Sister|Dr\.?)\s+([A-Za-z][A-Za-z.'\-]*(?:\s+[A-Za-z][A-Za-z.'\-]*)?)/i,
+  ];
+
+  for (const re of patterns) {
+    const m = raw.match(re);
+    if (!m) continue;
+    const candidate = m[2] ? `${m[1]} ${m[2]}` : m[1];
+    if (!candidate) continue;
+    const normalized = normalizePersonName(candidate);
+    if (normalized) return normalized;
+  }
+  return null;
+}
+
+/**
+ * Extracts an explicit church/ministry name only when stated via "welcome to <Name> Church/..."
+ */
+export function extractChurchNameFromTranscript(text: string): string | null {
+  const raw = (text || '').trim();
+  if (raw.length < 14 || raw.length > 500) return null;
+  const m = raw.match(
+    /\bwelcome\s+(?:you\s+)?(?:all\s+)?to\s+([A-Za-z0-9&'\s]{3,48}?\s+(?:Church|Chapel|Ministry|Ministries|Cathedral|Assembly|Assemblies|Tabernacle|Sanctuary|Fellowship|Center|Centre|Parish|House|Mission)(?:\s+International)?)\b/i
+  );
+  if (!m?.[1]) return null;
+  const cleaned = m[1].replace(/\s+/g, ' ').trim();
+  if (cleaned.length < 8 || /^(?:this|our|the|a)\s+(?:church|chapel|sanctuary|house)$/i.test(cleaned)) {
+    return null;
+  }
+  return cleaned
+    .split(/\s+/)
+    .map((w) => (w.toLowerCase() === 'of' || w.toLowerCase() === 'and' || w.toLowerCase() === 'the' ? w.toLowerCase() : w.charAt(0).toUpperCase() + w.slice(1)))
+    .join(' ');
+}
+
+const ANNOUNCEMENT_TRIGGER_RE =
+  /\b(?:announcement|announcements|take\s+note\s+of\s+(?:the\s+following|these)|please\s+be\s+reminded|this\s+is\s+to\s+(?:inform|remind|announce)|kindly\s+note|don'?t\s+forget\s+(?:that\s+)?(?:our|the|about)|remember\s+(?:that\s+)?(?:our|the)\s+(?:weekly|midweek|youth|choir|women|men|prayer|bible|workers|fasting|vigil|crusade|conference|convention|retreat|outreach|meeting|rehearsal|service|fellowship)|(?:holds?|will\s+(?:hold|take\s+place|be\s+held)|is\s+(?:coming\s+up|scheduled|happening|taking\s+place))\s+(?:this|next|on|every|tomorrow|today)|registration\s+(?:is\s+open|closes|ends|deadline)|all\s+(?:members|workers|choir|choristers|youths?|men|women|ushers|elders|deacons|parents|leaders|first[\s-]timers?|guests?)\s+(?:are\s+(?:expected|invited|requested|reminded)|should\s+(?:please\s+)?(?:wait|meet|gather|attend|register|stay|report)))\b/i;
+
+const DAY_OR_DATE_RE =
+  /\b((?:this|next|every)\s+(?:Sunday|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday)|tomorrow|today(?:\s+after\s+service)?|(?:Sunday|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday)(?:\s+(?:morning|afternoon|evening|night))?|(?:January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)\.?\s+\d{1,2}(?:st|nd|rd|th)?(?:\s*,?\s*\d{4})?|\d{1,2}(?:st|nd|rd|th)?\s+(?:of\s+)?(?:January|February|March|April|May|June|July|August|September|October|November|December))\b/i;
+
+const TIME_RE =
+  /\b(\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?|o'?clock)(?:\s*(?:to|–|-)\s*\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?))?(?:\s+prompt)?|immediately\s+(?:after|following)\s+(?:the\s+)?(?:service|benediction|worship))\b/i;
+
+const VENUE_RE =
+  /\b(?:at\s+the|in\s+the|venue(?:\s+is)?[:\s]+(?:the\s+)?)([A-Za-z0-9'&\-\s]{3,42}?(?:Sanctuary|Auditorium|Hall|Chapel|Gallery|Room|Grounds?|Field|Center|Centre|Park|Lounge|Arena|Court|Basement|Pavilion|Building|Livestream|Zoom|Online))\b/i;
+
+/**
+ * Deterministic offline extractor for church announcements spoken during live listening.
+ * Returns null if the utterance does not read like an announcement or duplicates an existing one.
+ */
+export function extractAnnouncementFromText(
+  text: string,
+  existingTitles: string[]
+): Omit<AnnouncementItem, 'id' | 'status' | 'createdAt'> | null {
+  const raw = (text || '').trim();
+  if (raw.length < 24 || raw.length > 520) return null;
+
+  const hasTrigger = ANNOUNCEMENT_TRIGGER_RE.test(raw);
+  const dayMatch = raw.match(DAY_OR_DATE_RE);
+  const timeMatch = raw.match(TIME_RE);
+  const venueMatch = raw.match(VENUE_RE);
+
+  // Require either an explicit announcement cue OR at least two scheduling signals (day + time/venue)
+  if (!hasTrigger && !(dayMatch && (timeMatch || venueMatch))) return null;
+  // Avoid mistaking a sermon Bible quote or prayer for an announcement
+  if (/\b(?:in\s+jesus'?\s+name|heavenly\s+father|let\s+us\s+pray|chapter\s+\d+\s+verse)\b/i.test(raw)) {
+    return null;
+  }
+
+  const stripped = raw
+    .replace(/^(?:(?:quick|special|important|church)\s+)?announcements?[:.,\-\s]+/i, '')
+    .replace(/^(?:please\s+(?:take\s+note|be\s+reminded|note)|this\s+is\s+to\s+(?:inform|remind|announce)\s+(?:everyone\s+|us\s+)?|kindly\s+note|remember|don'?t\s+forget)(?:\s+that)?[:.,\s]+/i, '')
+    .trim();
+  if (stripped.length < 16) return null;
+
+  // Build concise, clean title from event subject
+  let title = '';
+  const subjectMatch = stripped.match(
+    /^([A-Za-z0-9&'\-\s]{4,56}?)\s+(?:holds?|will\s+(?:hold|take\s+place|be\s+held|meet|begin|start)|is\s+(?:holding|coming\s+up|scheduled|happening|taking\s+place)|takes\s+place|comes\s+up|starts?|begins?|every|this|next|on\s+(?:Sunday|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday))/i
+  );
+  if (subjectMatch?.[1]) {
+    title = subjectMatch[1].replace(/^(?:our|the|a|an|that)\s+/i, '').trim();
+  }
+  if (!title || title.length < 4) {
+    title = stripped.split(/[.,;:]/)[0].split(/\s+/).slice(0, 7).join(' ').trim();
+  }
+  title = title
+    .replace(/\s+/g, ' ')
+    .slice(0, 64)
+    .split(/\s+/)
+    .map((w) => (/^(?:and|of|the|for|in|at|to|with|&)$/i.test(w) ? w.toLowerCase() : w.charAt(0).toUpperCase() + w.slice(1)))
+    .join(' ');
+  if (title.length > 0) title = title.charAt(0).toUpperCase() + title.slice(1);
+  if (title.length < 4) title = 'Church Announcement';
+
+  if (isNearDuplicateText(title, existingTitles) || isNearDuplicateText(stripped, existingTitles)) {
+    return null;
+  }
+
+  let targetGroup = 'All Members & Guests';
+  if (/\b(?:youths?|young\s+adults?|teens?|teenagers?)\b/i.test(raw)) targetGroup = 'Youth & Young Adults';
+  else if (/\b(?:choir|choristers?|worship\s+team|singers?)\b/i.test(raw)) targetGroup = 'Choir & Worship Team';
+  else if (/\b(?:women|sisters?|mothers?|ladies)\b/i.test(raw)) targetGroup = 'Women Fellowship';
+  else if (/\b(?:men'?s?|brothers?|fathers?)\b/i.test(raw)) targetGroup = 'Men Fellowship';
+  else if (/\b(?:workers?|ushers?|ministers?|leaders?|deacons?|elders?|media)\b/i.test(raw)) targetGroup = 'Church Workers & Leaders';
+  else if (/\b(?:children|kids|sunday\s+school)\b/i.test(raw)) targetGroup = 'Children & Parents';
+  else if (/\b(?:first[\s-]timers?|new\s+comers?|guests?|visitors?)\b/i.test(raw)) targetGroup = 'First-Timers & Guests';
+
+  const dateText = dayMatch ? dayMatch[1].replace(/\s+/g, ' ').trim() : 'Upcoming';
+  const timeText = timeMatch ? timeMatch[1].replace(/\s+/g, ' ').trim().toUpperCase().replace(/A\.?M\.?/, 'AM').replace(/P\.?M\.?/, 'PM') : 'See Details';
+  const venue = venueMatch ? venueMatch[1].replace(/\s+/g, ' ').trim() : 'Main Sanctuary';
+
+  const summary = polishGrammaticalSentence(stripped);
+  if (summary.length < 18) return null;
+
+  return {
+    title,
+    dateText,
+    timeText,
+    venue,
+    organizer: 'Church Office',
+    targetGroup,
+    summary,
+    rawTranscript: raw.slice(0, 360),
+  };
+}
+
+export interface DetectedListeningMode {
+  mode: ListeningMode;
+  stage: ServiceStage;
+  confidence: number;
+  reason: string;
+}
+
+/**
+ * Classifies live church speech into operational listening modes:
+ * hymn (explicit hymnal cues only), prayer, song, announcements, or sermon.
+ */
+export function detectListeningModeFromText(
+  text: string,
+  _currentMode: ListeningMode,
+  explicitHymnal: boolean
+): DetectedListeningMode | null {
+  const raw = (text || '').trim();
+  if (raw.length < 4) return null;
+
+  // 1. Explicit hymnal cue always wins immediately
+  if (explicitHymnal) {
+    return {
+      mode: 'hymn',
+      stage: 'Congregational hymns',
+      confidence: 0.96,
+      reason: 'Explicit hymnal cue spoken',
+    };
+  }
+
+  const bibleBooksList =
+    '(?:genesis|exodus|leviticus|numbers|deuteronomy|joshua|judges|ruth|(?:(?:1|2|first|second)\\s+)?(?:samuel|kings|chronicles)|ezra|nehemiah|esther|job|psalms?|proverbs|ecclesiastes|isaiah|jeremiah|lamentations|ezekiel|daniel|hosea|joel|amos|obadiah|jonah|micah|nahum|habakkuk|zephaniah|haggai|zechariah|malachi|matthew|mark|luke|john|acts|romans|(?:(?:1|2|first|second)\\s+)?corinthians|galatians|ephesians|philippians|colossians|(?:(?:1|2|first|second)\\s+)?(?:thessalonians|timothy)|titus|philemon|hebrews|james|(?:(?:1|2|first|second)\\s+)?peter|(?:(?:1|2|3|first|second|third)\\s+)?john|jude|revelation)';
+  const hasSpokenScriptureRef = new RegExp(
+    `\\b${bibleBooksList}\\s+(?:chapter\\s+(?:number\\s+)?(?:\\d{1,3}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty)|\\d{1,3}\\s*(?::\\s*\\d{1,3}|verse\\s+(?:\\d{1,3}|one|two|three|four|five|six|seven|eight|nine|ten)))\\b`,
+    'i'
+  ).test(raw);
+
+  // 2. Prayer cues (avoid triggering prayer when a soft phrase leads directly into a scripture reading)
+  const hasStrongPrayerCue =
+    /\b(?:bow\s+(?:down\s+)?your\s+heads?|close\s+your\s+eyes|in\s+jesus'?\s+(?:mighty\s+|precious\s+|matchless\s+)?name(?:\s+we\s+pray)?|heavenly\s+father|almighty\s+(?:god|father)|everlasting\s+father|father\s+in\s+the\s+name\s+of\s+jesus|receive\s+the\s+benediction|may\s+the\s+grace\s+of\s+our\s+lord)\b/i.test(
+      raw
+    );
+  const hasPrayerCue =
+    hasStrongPrayerCue ||
+    (!hasSpokenScriptureRef &&
+      /\b(?:let\s+us\s+pray|let'?s\s+pray|shall\s+we\s+pray|lift\s+(?:up\s+)?your\s+(?:voice|hands)\s+(?:and\s+pray|in\s+prayer|to\s+(?:pray|heaven))|begin\s+to\s+pray|open\s+your\s+mouth\s+and\s+pray|lord\s+we\s+(?:pray|thank\s+you|ask\s+you|declare|decree|commit)|we\s+decree\s+and\s+declare|say\s+after\s+me[,:\s]+(?:father|lord))\b/i.test(
+        raw
+      ));
+  if (hasPrayerCue) {
+    const isOpening = /\b(?:opening\s+prayer|commit\s+this\s+service|as\s+we\s+begin)\b/i.test(raw);
+    const isBenediction = /\b(?:benediction|may\s+the\s+grace\s+of\s+our\s+lord)\b/i.test(raw);
+    return {
+      mode: 'prayer',
+      stage: isBenediction ? 'Benediction' : isOpening ? 'Opening prayer' : 'Intercessory prayer',
+      confidence: 0.93,
+      reason: 'Prayer phrase detected',
+    };
+  }
+
+  // 3. Spoken worship / praise song lead-in cues (non-hymn)
+  if (
+    /\b(?:let'?s\s+(?:sing|worship|praise\s+him\s+with|lift\s+(?:up\s+)?a\s+song)|sing\s+(?:with\s+me|this\s+song|along|unto\s+the\s+lord|hallelujah\s+together)|choir\s+(?:please\s+)?(?:lead\s+us|minister|take\s+us|give\s+us\s+a\s+song)|from\s+the\s+chorus|take\s+the\s+chorus|one\s+more\s+time\s+sing|praise\s+and\s+worship\s+team|welcome\s+the\s+choir|time\s+(?:for|of)\s+(?:high\s+)?(?:praise|worship))\b/i.test(
+      raw
+    )
+  ) {
+    const isPraise = /\b(?:praise|dance|rejoice|celebrate|clap|jump)\b/i.test(raw);
+    return {
+      mode: 'song',
+      stage: isPraise ? 'High-energy praise' : 'Slow worship',
+      confidence: 0.88,
+      reason: 'Worship song cue detected',
+    };
+  }
+
+  // 4. Announcements cue
+  if (
+    /\b(?:time\s+for\s+(?:our\s+)?announcements?|(?:listen|pay\s+attention)\s+to\s+the\s+(?:following\s+)?announcements?|here\s+are\s+(?:our|the|today'?s)\s+announcements?|family\s+announcements?|church\s+announcements?|take\s+the\s+following\s+announcements?|^announcements?[:.,\s])/i.test(
+      raw
+    )
+  ) {
+    return {
+      mode: 'announcements',
+      stage: 'Announcements',
+      confidence: 0.9,
+      reason: 'Announcements cue detected',
+    };
+  }
+
+  // 4b. Sermon exit / offering / altar call / closing cues (leaves Sermon Mode when in Auto)
+  if (
+    /\b(?:time\s+(?:for|to\s+take|to\s+give)\s+(?:our\s+|the\s+)?(?:offering|tithes?)|bring\s+(?:your|our)\s+tithes?\s+and\s+offerings?|let'?s?\s+(?:give|take|collect)\s+(?:our\s+|the\s+)?offering|lift\s+(?:up\s+)?your\s+(?:offering|tithes?))\b/i.test(
+      raw
+    )
+  ) {
+    return {
+      mode: 'auto',
+      stage: 'Offering',
+      confidence: 0.9,
+      reason: 'Offering cue detected',
+    };
+  }
+  if (
+    /\b(?:altar\s+call|give\s+your\s+life\s+to\s+(?:christ|jesus)|come\s+forward\s+(?:to\s+the\s+altar|for\s+prayer|to\s+receive\s+christ)|if\s+you\s+want\s+to\s+give\s+your\s+life\s+to\s+(?:christ|jesus))\b/i.test(
+      raw
+    )
+  ) {
+    return {
+      mode: 'prayer',
+      stage: 'Altar call',
+      confidence: 0.91,
+      reason: 'Altar call cue detected',
+    };
+  }
+  if (
+    /\b(?:end\s+of\s+(?:my|the|today'?s)\s+(?:sermon|message|teaching)|that\s+(?:brings|is)\s+(?:us\s+to\s+)?the\s+end\s+of\s+(?:my|the|today'?s)\s+(?:sermon|message)|close\s+your\s+bibles?\b|thank\s+you\s+for\s+listening(?:\s+god\s+bless\s+you)?)\b/i.test(
+      raw
+    )
+  ) {
+    return {
+      mode: 'auto',
+      stage: 'Closing',
+      confidence: 0.88,
+      reason: 'Sermon conclusion cue detected',
+    };
+  }
+
+  // 5a. Scripture reading cues (explicitly treated as Sermon Mode active)
+  if (
+    /\b(?:scripture\s+reading|read(?:ing)?\s+(?:from\s+)?the\s+scriptures?|our\s+(?:bible|scripture)\s+reading|(?:first|second|third|old\s+testament|new\s+testament|epistle|gospel|responsive|congregational)\s+(?:bible\s+|scripture\s+)?reading|take\s+our\s+reading\s+from|today'?s\s+(?:bible\s+|scripture\s+)?reading\s+(?:is|comes)|stand\s+(?:up\s+)?for\s+the\s+reading\s+of|hear\s+the\s+word\s+of\s+the\s+lord|let'?s?\s+read\s+(?:from\s+)?the\s+(?:word|bible|scriptures?)|let\s+us\s+read\s+(?:from\s+)?(?:the\s+(?:word|bible|scriptures?)|together))\b/i.test(
+      raw
+    )
+  ) {
+    return {
+      mode: 'sermon',
+      stage: 'Scripture reading',
+      confidence: 0.92,
+      reason: 'Scripture reading cue detected',
+    };
+  }
+
+  // 5b. Sermon start / active preaching / scripture teaching cues
+  if (
+    hasSpokenScriptureRef ||
+    /\b(?:(?:title|topic|theme)\s+of\s+(?:my|our|today'?s)\s+(?:message|sermon|teaching|word)|i\s+(?:want|am\s+here)\s+to\s+(?:preach|teach|share\s+(?:on|the\s+word|about)|speak\s+on)|open\s+your\s+bibles?\s+(?:with\s+me\s+)?to|turn\s+(?:your\s+bibles?\s+)?(?:with\s+me\s+)?to|let'?s?\s+(?:read\s+from|go\s+to\s+the\s+(?:word|book\s+of))|our\s+(?:bible\s+)?(?:text|reading)\s+(?:today|tonight|is\s+taken\s+from)|the\s+word\s+of\s+god\s+(?:says|for\s+today)|point\s+(?:number\s+)?(?:one|two|three|four|five|\d)|(?:first|second|third)\s+(?:key\s+)?point|write\s+this\s+down|in\s+my\s+sermon|today'?s\s+(?:message|sermon)|welcome\s+(?:to\s+the\s+pulpit|our\s+speaker)|the\s+book\s+of\s+(?:genesis|exodus|leviticus|numbers|deuteronomy|joshua|judges|ruth|samuel|kings|chronicles|ezra|nehemiah|esther|job|psalms?|proverbs|ecclesiastes|isaiah|jeremiah|ezekiel|daniel|hosea|joel|amos|obadiah|jonah|micah|nahum|habakkuk|zephaniah|haggai|zechariah|malachi|matthew|mark|luke|john|acts|romans|corinthians|galatians|ephesians|philippians|colossians|thessalonians|timothy|titus|philemon|hebrews|james|peter|jude|revelation))\b/i.test(
+      raw
+    )
+  ) {
+    return {
+      mode: 'sermon',
+      stage: 'Main sermon',
+      confidence: 0.9,
+      reason: 'Sermon / Scripture teaching cue detected',
+    };
   }
 
   return null;

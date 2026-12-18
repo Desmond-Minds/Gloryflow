@@ -1,0 +1,49 @@
+GLORYFLOW AI — Bundled Offline Bible Attributions
+=================================================
+
+All 37 bundled offline Bible translations stored in `data/offline-bibles/*.json.gz`
+are strictly Public Domain or freely redistributable under Creative Commons
+Attribution / ShareAlike (CC-BY-SA 4.0) licenses. Proprietary copyrighted modern
+editions (e.g., NIV, ESV, NKJV, NLT, AMP, NASB, MSG, CSB, RSV) are NOT bundled
+and may only be imported by a church using its own licensed file.
+
+Public Domain Translations (29):
+- KJV: King James Version (1769)
+- AKJV: American King James Version
+- UKJV: Updated King James Version
+- MKJV: Modern King James Version
+- ASV: American Standard Version (1901)
+- BBE: Bible in Basic English
+- BSB: Berean Standard Bible (CC0 / Public Domain)
+- MSB: Majority Standard Bible (Public Domain)
+- WEB: World English Bible (Public Domain, eBible.org)
+- WEBBE: World English Bible British Edition (Public Domain, eBible.org)
+- WEBU: World English Bible Updated (Public Domain, eBible.org)
+- WMB: World Messianic Bible (Public Domain, eBible.org)
+- YLT: Young's Literal Translation
+- DBY: Darby Translation
+- RV: English Revised Version (1885)
+- DRA: Douay-Rheims 1899 American Edition
+- CPDV: Catholic Public Domain Version
+- NHEB: New Heart English Bible
+- OEB: Open English Bible (CC0)
+- Geneva1599: 1599 Geneva Bible
+- Webster: Webster 1833 Bible
+- LITV: Green's Literal Translation
+- ACV: A Conservative Version
+- Jubilee2000: Jubilee Bible 2000
+- French: Bible Darby Française
+- FrenchLSG: French Louis Segond (1910)
+- Spanish: Reina Valera (1909)
+- German: Schlachter (1951)
+- Portuguese: World Portuguese Bible (eBible.org)
+
+Creative Commons Attribution-ShareAlike 4.0 (CC-BY-SA 4.0) Translations (8):
+- FBV: Free Bible Version — Copyright © 2018 Dr. Jonathan Gallagher (CC-BY-SA 4.0).
+- LSV: Literal Standard Version — Covenant Press (CC-BY-SA 4.0).
+- ULB: Unlocked Literal Bible — unfoldingWord / Door43 (CC-BY-SA 4.0).
+- T4T: Translation for Translators — Copyright © 2008–2017 Ellis W. Deibler, Jr. (CC-BY-SA 4.0).
+- Yoruba: Biblica® Open Yoruba Contemporary Bible™ — Copyright © 2009, 2017 Biblica, Inc.® (CC-BY-SA 4.0).
+- Hausa: Biblica® Open Hausa Contemporary Bible™ — Copyright © 2009, 2020 Biblica, Inc.® (CC-BY-SA 4.0).
+- Igbo: Biblica® Open Igbo Contemporary Bible™ — Copyright © 2020 Biblica, Inc.® (CC-BY-SA 4.0).
+- Swahili: Biblica® Open Kiswahili Contemporary Version™ — Copyright © 1984, 1989, 2009, 2015 Biblica, Inc.® (CC-BY-SA 4.0).

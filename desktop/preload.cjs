@@ -35,4 +35,12 @@ contextBridge.exposeInMainWorld('gloryflowDesktop', {
   saveLocalAiConfig: (patch) => ipcRenderer.invoke('gloryflow:save-local-ai-config', patch || {}),
   removeLocalAiModel: (tool, filePath) =>
     ipcRenderer.invoke('gloryflow:remove-local-ai-model', { tool, filePath }),
+  startOsSpeech: () => ipcRenderer.invoke('gloryflow:os-speech-start'),
+  stopOsSpeech: () => ipcRenderer.invoke('gloryflow:os-speech-stop'),
+  onOsSpeechEvent: (callback) => {
+    if (typeof callback !== 'function') return () => {};
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on('gloryflow:os-speech-event', listener);
+    return () => ipcRenderer.removeListener('gloryflow:os-speech-event', listener);
+  },
 });

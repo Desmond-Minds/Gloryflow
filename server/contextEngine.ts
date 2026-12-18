@@ -7,9 +7,16 @@ import type {
   SongRecord,
   SongSection,
 } from '../shared/types.ts';
+import { findCatalogThemeById } from '../shared/themeCatalog.ts';
 import { bibleStore } from './data/bibleStore.ts';
 import { songStore } from './data/hymnAndSongStore.ts';
-import { VISUAL_THEMES, type PersistedStoreData, savePersistedStore } from './data/persistence.ts';
+import {
+  getAllVisualThemes,
+  type PersistedStoreData,
+  savePersistedStore,
+  themeExists,
+  VISUAL_THEMES,
+} from './data/persistence.ts';
 
 const STAGE_THEME_MAP: Partial<Record<ServiceStage, string>> = {
   'Pre-service preparation': 'theme-worship',
@@ -48,6 +55,24 @@ const NEXT_STAGE_MAP: Partial<Record<ServiceStage, ServiceStage>> = {
   Announcements: 'Benediction',
   Benediction: 'Closing',
 };
+
+export const SERMON_ACTIVE_STAGES = new Set<ServiceStage>([
+  'Main sermon',
+  'Sermon introduction',
+  'Teaching session',
+  'Scripture reading',
+]);
+
+export function computeSermonModeActive(s: ServiceState): boolean {
+  if (s.sermonModeManual === 'on') return true;
+  if (s.sermonModeManual === 'off') return false;
+  const mode = s.activeListeningMode || 'auto';
+  if (mode === 'sermon') return true;
+  if (mode === 'prayer' || mode === 'song' || mode === 'hymn' || mode === 'announcements') {
+    return false;
+  }
+  return SERMON_ACTIVE_STAGES.has(s.currentStage);
+}
 
 export function themeIdForStage(stage: ServiceStage): string {
   return STAGE_THEME_MAP[stage] || 'theme-sermon';
@@ -159,6 +184,7 @@ export class ServiceContextEngine {
   private store: PersistedStoreData;
   private pendingStageCandidate: { stage: ServiceStage; hits: number } | null = null;
   private lastSlideChangeMs = 0;
+  private lastManualStepMs = 0;
   private scriptureHistory: ScriptureRefSnapshot[] = [];
 
   constructor(store: PersistedStoreData) {
@@ -170,6 +196,7 @@ export class ServiceContextEngine {
     if (store.customVerses?.length) {
       bibleStore.loadCustomVerses(store.customVerses);
     }
+    this.store.serviceState.sermonModeActive = computeSermonModeActive(this.store.serviceState);
   }
 
   getStore(): PersistedStoreData {
@@ -181,7 +208,16 @@ export class ServiceContextEngine {
   }
 
   getState(): ServiceState {
+    this.store.serviceState.sermonModeActive = computeSermonModeActive(this.store.serviceState);
     return this.store.serviceState;
+  }
+
+  markManualScriptureStep() {
+    this.lastManualStepMs = Date.now();
+  }
+
+  isInManualStepGuard(windowMs = 2800): boolean {
+    return Date.now() - this.lastManualStepMs < windowMs;
   }
 
   getScriptureHistory(): ScriptureRefSnapshot[] {
@@ -219,16 +255,21 @@ export class ServiceContextEngine {
       timestamp: new Date().toISOString(),
     };
     this.store.serviceState.lastDisplayedScripture = snap;
-    const last = this.scriptureHistory[this.scriptureHistory.length - 1];
-    if (
-      !last ||
-      last.book !== snap.book ||
-      last.chapter !== snap.chapter ||
-      last.verse !== snap.verse
-    ) {
-      this.scriptureHistory.push(snap);
-      if (this.scriptureHistory.length > 20) {
-        this.scriptureHistory = this.scriptureHistory.slice(-20);
+    // Only explicit references, direct verbatim quotations, or manual picks establish the navigation anchor.
+    // Paraphrased matches detected or projected in between must never hijack verse stepping.
+    if (slide.scriptureMatchKind !== 'paraphrase') {
+      this.store.serviceState.activeScriptureAnchor = snap;
+      const last = this.scriptureHistory[this.scriptureHistory.length - 1];
+      if (
+        !last ||
+        last.book !== snap.book ||
+        last.chapter !== snap.chapter ||
+        last.verse !== snap.verse
+      ) {
+        this.scriptureHistory.push(snap);
+        if (this.scriptureHistory.length > 20) {
+          this.scriptureHistory = this.scriptureHistory.slice(-20);
+        }
       }
     }
   }
@@ -254,6 +295,7 @@ export class ServiceContextEngine {
       s.probableNextStage = NEXT_STAGE_MAP[stage] || 'Closing';
       s.stageConfidence = confidence;
       this.pendingStageCandidate = null;
+      s.sermonModeActive = computeSermonModeActive(s);
       return;
     }
 
@@ -266,14 +308,71 @@ export class ServiceContextEngine {
         s.probableNextStage = NEXT_STAGE_MAP[stage] || 'Closing';
         s.stageConfidence = confidence;
         this.pendingStageCandidate = null;
+        s.sermonModeActive = computeSermonModeActive(s);
       }
     } else {
       this.pendingStageCandidate = { stage, hits: 1 };
     }
   }
 
-  applySlideToPreviewOrLive(slide: ProjectionSlide, forceLive = false): { projectedLive: boolean } {
+  resolveEffectiveThemeId(slide: Pick<ProjectionSlide, 'type' | 'themeId'>): string {
+    if (slide.type === 'prepared') return slide.themeId;
+    const uid = this.store.serviceState.universalThemeId;
+    if (uid && themeExists(this.store, uid)) {
+      return uid;
+    }
+    return slide.themeId;
+  }
+
+  private withUniversalTheme(slide: ProjectionSlide): ProjectionSlide {
+    const effective = this.resolveEffectiveThemeId(slide);
+    if (effective === slide.themeId) return slide;
+    return { ...slide, themeId: effective };
+  }
+
+  setUniversalTheme(themeId: string | null, manualOverride: boolean) {
     const s = this.store.serviceState;
+    if (themeId) {
+      if (!themeExists(this.store, themeId)) return;
+      s.universalThemeId = themeId;
+      s.universalThemeManualOverride = Boolean(manualOverride);
+      if (s.liveSlide.type !== 'prepared') {
+        s.liveSlide = { ...s.liveSlide, themeId, customSvgBackdrop: undefined };
+      }
+      if (s.previewSlide.type !== 'prepared') {
+        s.previewSlide = { ...s.previewSlide, themeId, customSvgBackdrop: undefined };
+      }
+      s.queuedSuggestions = s.queuedSuggestions.map((item) =>
+        item.type === 'prepared' ? item : { ...item, themeId }
+      );
+    } else {
+      s.universalThemeId = null;
+      s.universalThemeManualOverride = false;
+      const defaultFor = (sl: ProjectionSlide): string => {
+        if (sl.type === 'scripture') return 'theme-scripture';
+        if (sl.type === 'key_point' || sl.type === 'quotation' || sl.type === 'sermon_recap') {
+          return 'theme-sermon';
+        }
+        if (sl.type === 'announcement') return 'theme-broadcast-clean';
+        return themeIdForStage(s.currentStage);
+      };
+      if (s.liveSlide.type !== 'prepared') {
+        s.liveSlide = { ...s.liveSlide, themeId: defaultFor(s.liveSlide), customSvgBackdrop: undefined };
+      }
+      if (s.previewSlide.type !== 'prepared') {
+        s.previewSlide = {
+          ...s.previewSlide,
+          themeId: defaultFor(s.previewSlide),
+          customSvgBackdrop: undefined,
+        };
+      }
+    }
+    this.persist();
+  }
+
+  applySlideToPreviewOrLive(rawSlide: ProjectionSlide, forceLive = false): { projectedLive: boolean } {
+    const s = this.store.serviceState;
+    const slide = this.withUniversalTheme(rawSlide);
     s.previewSlide = slide;
 
     const now = Date.now();
@@ -281,7 +380,8 @@ export class ServiceContextEngine {
     const isProtectedStage =
       s.currentStage === 'Altar call' ||
       s.currentStage === 'Intercessory prayer' ||
-      s.currentStage === 'Opening prayer';
+      s.currentStage === 'Opening prayer' ||
+      s.activeListeningMode === 'prayer';
 
     if (forceLive) {
       s.liveSlide = slide;
@@ -292,6 +392,15 @@ export class ServiceContextEngine {
     }
 
     if (s.autonomyMode === 'autonomous') {
+      // Structural guard: paraphrases may never auto-project unless Sermon Mode is active and similarity >= 80%
+      if (slide.type === 'scripture' && slide.scriptureMatchKind === 'paraphrase') {
+        const sim = slide.similarityScore ?? slide.confidence ?? 0;
+        if (!computeSermonModeActive(s) || sim < 0.8) {
+          this.enqueueSuggestion(slide);
+          this.persist();
+          return { projectedLive: false };
+        }
+      }
       // Respect faithful quotation & prayer timing guards
       if (slide.type === 'quotation' && !s.autoProjectVerbatimQuotes) {
         this.enqueueSuggestion(slide);
@@ -337,7 +446,8 @@ export class ServiceContextEngine {
     return { projectedLive: false };
   }
 
-  enqueueSuggestion(slide: ProjectionSlide) {
+  enqueueSuggestion(rawSlide: ProjectionSlide) {
+    const slide = this.withUniversalTheme(rawSlide);
     const q = this.store.serviceState.queuedSuggestions;
     const isTextNote = slide.type === 'key_point' || slide.type === 'quotation';
     const filtered = isTextNote
@@ -353,13 +463,19 @@ export class ServiceContextEngine {
   }
 
   promotePreviewToLive() {
-    this.store.serviceState.liveSlide = { ...this.store.serviceState.previewSlide };
+    this.store.serviceState.liveSlide = this.withUniversalTheme({
+      ...this.store.serviceState.previewSlide,
+    });
     this.recordLiveScripture(this.store.serviceState.liveSlide);
     this.lastSlideChangeMs = Date.now();
     this.persist();
   }
 
   getThemeById(themeId: string) {
-    return VISUAL_THEMES.find((t) => t.id === themeId) || VISUAL_THEMES[0];
+    return (
+      getAllVisualThemes(this.store).find((t) => t.id === themeId) ||
+      findCatalogThemeById(themeId) ||
+      VISUAL_THEMES[0]
+    );
   }
 }

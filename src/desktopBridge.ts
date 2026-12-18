@@ -38,6 +38,11 @@ export interface GloryflowDesktopBridge {
     patch: Partial<Pick<DesktopLocalAiConfig, 'ollamaUrl' | 'ollamaModel' | 'sdUrl' | 'comfyUiUrl'>>
   ) => Promise<LocalAiActionResult>;
   removeLocalAiModel?: (tool: LocalAiTool, filePath: string) => Promise<LocalAiActionResult>;
+  startOsSpeech?: () => Promise<{ ok: boolean; error?: string }>;
+  stopOsSpeech?: () => Promise<{ ok: boolean }>;
+  onOsSpeechEvent?: (
+    cb: (event: { type: 'connected' | 'interim' | 'final' | 'error'; text?: string; message?: string; recognizer?: string }) => void
+  ) => () => void;
 }
 
 declare global {

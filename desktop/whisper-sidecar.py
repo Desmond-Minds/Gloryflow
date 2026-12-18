@@ -14,11 +14,12 @@ Architecture:
 import asyncio
 import base64
 from concurrent.futures import ThreadPoolExecutor
+import gc
 import json
 import os
 import threading
 import time
-from typing import Optional
+from typing import Optional, Set
 import uuid
 import numpy as np
 import websockets
@@ -37,8 +38,8 @@ DEVICE = "cuda" if USE_CUDA else "cpu"
 COMPUTE_TYPE = "float16" if DEVICE == "cuda" else "int8"
 
 TOTAL_CPUS = os.cpu_count() or 4
-FAST_THREADS = max(2, min(4, TOTAL_CPUS // 2 or 2))
-ACCURATE_THREADS = max(2, min(6, TOTAL_CPUS - 1 or 2))
+FAST_THREADS = max(1, min(3, TOTAL_CPUS // 2 or 1))
+ACCURATE_THREADS = max(1, min(4, TOTAL_CPUS // 2 or 2))
 
 ACCURATE_MODEL_PATH = os.environ.get("GLORYFLOW_WHISPER_MODEL_DIR", "large-v3-turbo")
 FAST_MODEL_PATH = os.environ.get("GLORYFLOW_WHISPER_FAST_MODEL_DIR", "base")
@@ -111,7 +112,10 @@ SILENCE_COMMIT_SEC = 0.34
 MIN_INTERIM_SEC = 0.42
 INTERIM_INTERVAL_SEC = 0.22
 MAX_UTTERANCE_SEC = 4.2
+MAX_BUFFER_BYTES = int(BYTES_PER_SEC * (MAX_UTTERANCE_SEC + 1.0))
 TAIL_OVERLAP_BYTES = int(BYTES_PER_SEC * 0.24)
+FAST_TIMEOUT_SEC = 12.0
+ACCURATE_TIMEOUT_SEC = 25.0
 
 
 def transcribe_sync(
@@ -164,6 +168,9 @@ async def handle_audio_stream(websocket):
     session_prompt = BASE_CHURCH_PROMPT
     session_lang = DEFAULT_LANG
     pending_refinements = 0
+    refinement_tasks: Set[asyncio.Task] = set()
+    last_fast_ms = 0.0
+    max_pending_refinements = 2 if DEVICE == "cuda" else 1
 
     async def reader_loop():
         nonlocal speech_active, last_speech_at, closed, session_prompt, session_lang
@@ -173,7 +180,16 @@ async def handle_audio_stream(websocket):
                     payload = json.loads(raw)
                 except Exception:
                     continue
-                if payload.get("type") == "config":
+                if not isinstance(payload, dict):
+                    continue
+                msg_type = payload.get("type")
+                if msg_type == "ping":
+                    try:
+                        await websocket.send(json.dumps({"type": "pong", "ts": int(time.time() * 1000)}))
+                    except Exception:
+                        break
+                    continue
+                if msg_type == "config":
                     terms = payload.get("dictionary")
                     if isinstance(terms, list) and terms:
                         joined = ", ".join(str(t).strip() for t in terms[:60] if str(t).strip())
@@ -182,9 +198,17 @@ async def handle_audio_stream(websocket):
                     if isinstance(lang_override, str) and lang_override.strip():
                         session_lang = lang_override.strip()
                     continue
-                if "audio" not in payload:
+                audio_b64 = payload.get("audio")
+                if not isinstance(audio_b64, str) or not audio_b64:
                     continue
-                pcm_bytes = base64.b64decode(payload["audio"])
+                try:
+                    pcm_bytes = base64.b64decode(audio_b64, validate=False)
+                except Exception:
+                    continue
+                if len(pcm_bytes) < 2 or len(pcm_bytes) % 2 != 0:
+                    pcm_bytes = pcm_bytes[: len(pcm_bytes) - (len(pcm_bytes) % 2)]
+                    if not pcm_bytes:
+                        continue
                 samples = np.frombuffer(pcm_bytes, dtype=np.int16).astype(np.float32) / 32768.0
                 rms = float(np.sqrt(np.mean(samples * samples))) if samples.size else 0.0
                 now = time.monotonic()
@@ -201,8 +225,13 @@ async def handle_audio_stream(websocket):
                         max_preroll = int(BYTES_PER_SEC * 0.22)
                         if len(pcm_buffer) > max_preroll:
                             del pcm_buffer[:-max_preroll]
+                    # Hard cap prevents unbounded backlog growth during temporary CPU spikes
+                    if len(pcm_buffer) > MAX_BUFFER_BYTES:
+                        del pcm_buffer[:-MAX_BUFFER_BYTES]
         except websockets.ConnectionClosed:
             pass
+        except Exception as exc:
+            print(f"[GLORYFLOW Whisper] Reader error: {exc}", flush=True)
         finally:
             closed = True
 
@@ -218,19 +247,25 @@ async def handle_audio_stream(websocket):
         target = accurate_model
         if target is None or target is fast_model or closed:
             return
-        if pending_refinements >= 2:
+        if pending_refinements >= max_pending_refinements:
             # Drop stale refinement when CPU is saturated so live latency stays sub-second
+            return
+        if DEVICE == "cpu" and last_fast_ms > 900.0:
+            # CPU is busy keeping up with fast draft pass; skip refinement for this chunk
             return
         pending_refinements += 1
         try:
-            refined = await loop.run_in_executor(
-                accurate_executor,
-                transcribe_sync,
-                target,
-                audio_np,
-                prompt_snap,
-                lang_snap,
-                True,
+            refined = await asyncio.wait_for(
+                loop.run_in_executor(
+                    accurate_executor,
+                    transcribe_sync,
+                    target,
+                    audio_np,
+                    prompt_snap,
+                    lang_snap,
+                    True,
+                ),
+                timeout=ACCURATE_TIMEOUT_SEC,
             )
             if (
                 refined
@@ -248,7 +283,9 @@ async def handle_audio_stream(websocket):
                         }
                     )
                 )
-        except websockets.ConnectionClosed:
+        except asyncio.TimeoutError:
+            print("[GLORYFLOW Whisper] Accurate refinement timed out; skipping chunk.", flush=True)
+        except (websockets.ConnectionClosed, asyncio.CancelledError):
             pass
         except Exception:
             pass
@@ -256,10 +293,13 @@ async def handle_audio_stream(websocket):
             pending_refinements = max(0, pending_refinements - 1)
 
     async def inference_loop():
-        nonlocal pcm_buffer, speech_active
+        nonlocal pcm_buffer, speech_active, last_fast_ms
         loop = asyncio.get_running_loop()
         last_interim_sent = ""
         last_infer_at = 0.0
+        last_gc_at = time.monotonic()
+        utterance_count = 0
+        consecutive_timeouts = 0
 
         while not closed:
             await asyncio.sleep(0.05)
@@ -268,6 +308,11 @@ async def handle_audio_stream(websocket):
                 continue
 
             now = time.monotonic()
+            if utterance_count >= 500 or (now - last_gc_at) > 600.0:
+                gc.collect()
+                utterance_count = 0
+                last_gc_at = now
+
             async with state_lock:
                 buf_len = len(pcm_buffer)
                 active = speech_active
@@ -302,6 +347,7 @@ async def handle_audio_stream(websocket):
             prompt_snap = session_prompt
             lang_snap = session_lang
 
+            t0 = time.monotonic()
             try:
                 # On CUDA GPU, accurate large-v3-turbo finalizes in ~120ms directly;
                 # on CPU, commit immediately via fast model and refine asynchronously with accurate model.
@@ -310,20 +356,47 @@ async def handle_audio_stream(websocket):
                 )
                 model_for_pass = accurate_model if use_direct_accurate else active_fast
                 exec_for_pass = accurate_executor if use_direct_accurate else fast_executor
-                text = await loop.run_in_executor(
-                    exec_for_pass,
-                    transcribe_sync,
-                    model_for_pass,
-                    audio_np,
-                    prompt_snap,
-                    lang_snap,
-                    use_direct_accurate,
+                timeout_s = ACCURATE_TIMEOUT_SEC if use_direct_accurate else FAST_TIMEOUT_SEC
+                text = await asyncio.wait_for(
+                    loop.run_in_executor(
+                        exec_for_pass,
+                        transcribe_sync,
+                        model_for_pass,
+                        audio_np,
+                        prompt_snap,
+                        lang_snap,
+                        use_direct_accurate,
+                    ),
+                    timeout=timeout_s,
                 )
+                elapsed_ms = (time.monotonic() - t0) * 1000.0
+                if not use_direct_accurate:
+                    last_fast_ms = elapsed_ms
+                consecutive_timeouts = 0
+            except asyncio.TimeoutError:
+                consecutive_timeouts += 1
+                print(
+                    f"[GLORYFLOW Whisper] Inference timed out ({consecutive_timeouts}x); flushing buffer.",
+                    flush=True,
+                )
+                async with state_lock:
+                    pcm_buffer.clear()
+                    speech_active = False
+                last_interim_sent = ""
+                try:
+                    await websocket.send(json.dumps({"type": "heartbeat", "status": "recovered"}))
+                except Exception:
+                    break
+                if consecutive_timeouts >= 3:
+                    # Exit cleanly so Electron's auto-restart respawns a fresh worker
+                    print("[GLORYFLOW Whisper] Repeated timeouts; restarting sidecar process.", flush=True)
+                    os._exit(1)
+                continue
             except Exception as exc:
                 try:
                     await websocket.send(json.dumps({"type": "error", "message": str(exc)}))
                 except Exception:
-                    pass
+                    break
                 continue
 
             if not text:
@@ -333,27 +406,47 @@ async def handle_audio_stream(websocket):
 
             try:
                 if should_commit:
+                    utterance_count += 1
                     last_interim_sent = ""
                     ref_id = f"ref-{uuid.uuid4().hex[:10]}"
                     await websocket.send(
                         json.dumps({"type": "final", "text": text, "refinementId": ref_id})
                     )
                     if not use_direct_accurate and accurate_model is not None and accurate_model is not active_fast:
-                        asyncio.create_task(
+                        task = asyncio.create_task(
                             run_refinement(loop, audio_np, ref_id, text, prompt_snap, lang_snap)
                         )
+                        refinement_tasks.add(task)
+                        task.add_done_callback(refinement_tasks.discard)
                 elif text != last_interim_sent:
                     last_interim_sent = text
                     await websocket.send(json.dumps({"type": "interim", "text": text}))
             except websockets.ConnectionClosed:
                 break
 
-    await asyncio.gather(reader_loop(), inference_loop())
+    try:
+        await asyncio.gather(reader_loop(), inference_loop())
+    finally:
+        closed = True
+        for t in list(refinement_tasks):
+            t.cancel()
+        refinement_tasks.clear()
 
 
 async def main():
-    async with websockets.serve(handle_audio_stream, "127.0.0.1", 8765):
-        print("[GLORYFLOW Whisper] Dual-stage streaming server listening on ws://127.0.0.1:8765")
+    async with websockets.serve(
+        handle_audio_stream,
+        "127.0.0.1",
+        8765,
+        ping_interval=15,
+        ping_timeout=45,
+        close_timeout=5,
+        max_size=4 * 1024 * 1024,
+    ):
+        print(
+            "[GLORYFLOW Whisper] Dual-stage streaming server listening on ws://127.0.0.1:8765",
+            flush=True,
+        )
         await asyncio.Future()
 
 

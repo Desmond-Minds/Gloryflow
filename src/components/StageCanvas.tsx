@@ -1,9 +1,11 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { isAnimatedTheme, isSafeMediaUrl } from '../../shared/slideUtils.ts';
 import type {
   ProjectionSlide,
   StageTypographySettings,
   VisualTheme,
 } from '../../shared/types.ts';
+import { ThemeBackdrop } from './ThemeBackdropRenderer.tsx';
 
 export const DEFAULT_STAGE_TYPOGRAPHY: StageTypographySettings = {
   fontSizeMode: 'auto',
@@ -31,11 +33,28 @@ interface StageCanvasProps {
   lowerThirdMode?: boolean;
   isPreview?: boolean;
   isStageOutput?: boolean;
+  motionSpeed?: number;
+  motionPaused?: boolean;
+  showLiveCaption?: boolean;
+  liveCaptionText?: string | null;
+  liveCaptionPosition?: 'bottom' | 'top';
+  liveCaptionIsInterim?: boolean;
   className?: string;
 }
 
 function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
+}
+
+function isHexDark(hex?: string): boolean {
+  if (!hex) return false;
+  const m = hex.trim().match(/^#([0-9a-f]{3}|[0-9a-f]{6})$/i);
+  if (!m) return false;
+  const raw = m[1];
+  const r = parseInt(raw.length === 3 ? raw[0] + raw[0] : raw.slice(0, 2), 16) / 255;
+  const g = parseInt(raw.length === 3 ? raw[1] + raw[1] : raw.slice(2, 4), 16) / 255;
+  const b = parseInt(raw.length === 3 ? raw[2] + raw[2] : raw.slice(4, 6), 16) / 255;
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b < 0.42;
 }
 
 export function StageCanvas({
@@ -47,6 +66,12 @@ export function StageCanvas({
   lowerThirdMode = false,
   isPreview = false,
   isStageOutput = false,
+  motionSpeed = 1,
+  motionPaused = false,
+  showLiveCaption = false,
+  liveCaptionText = null,
+  liveCaptionPosition = 'bottom',
+  liveCaptionIsInterim = false,
   className = '',
 }: StageCanvasProps) {
   const typo: StageTypographySettings = {
@@ -101,6 +126,7 @@ export function StageCanvas({
   }, []);
 
   const displayBody = slide.type === 'quotation' ? `“${slide.body}”` : slide.body;
+  const hasVisibleCaption = Boolean(showLiveCaption && liveCaptionText?.trim() && !blackout);
 
   // EasyWorship-style bold auto-fit: binary search the largest crisp size that fills the stage box without clipping
   useLayoutEffect(() => {
@@ -168,11 +194,17 @@ export function StageCanvas({
     typo.referenceScale,
     typo.showTopHeader,
     fitVersion,
+    hasVisibleCaption,
+    liveCaptionPosition,
   ]);
 
+  const isLightTheme = theme.tone === 'light' || (!theme.tone && isHexDark(theme.textColor));
+  const textColorResolved = theme.textColor || (isLightTheme ? '#0F172A' : '#F8FAFC');
+  const accentColorResolved = theme.accentColor || (isLightTheme ? '#92400E' : '#F0C76E');
+
   const outerShapeClass = isStageOutput
-    ? 'relative w-full h-full overflow-hidden select-none bg-[#080A0F]'
-    : 'relative aspect-video w-full overflow-hidden select-none bg-[#080A0F]';
+    ? `relative w-full h-full overflow-hidden select-none ${isLightTheme ? 'bg-[#F5F2EB]' : 'bg-[#080A0F]'}`
+    : `relative aspect-video w-full overflow-hidden select-none ${isLightTheme ? 'bg-[#F5F2EB]' : 'bg-[#080A0F]'}`;
 
   if (blackout) {
     return (
@@ -204,6 +236,10 @@ export function StageCanvas({
   const shadowValue =
     typo.textShadow === 'none'
       ? 'none'
+      : isLightTheme
+      ? typo.textShadow === 'soft'
+        ? `0 ${Math.max(1, Math.round(2 * scale))}px ${Math.max(3, Math.round(10 * scale))}px rgba(255,255,255,0.65)`
+        : `0 ${Math.max(1, Math.round(2 * scale))}px ${Math.max(4, Math.round(14 * scale))}px rgba(255,255,255,0.9), 0 0 ${Math.max(2, Math.round(4 * scale))}px rgba(255,255,255,0.85)`
       : typo.textShadow === 'soft'
       ? `0 ${Math.max(1, Math.round(3 * scale))}px ${Math.max(4, Math.round(14 * scale))}px rgba(0,0,0,0.65)`
       : `0 ${Math.max(1, Math.round(4 * scale))}px ${Math.max(6, Math.round(22 * scale))}px rgba(0,0,0,0.92), 0 ${Math.max(1, Math.round(2 * scale))}px ${Math.max(2, Math.round(6 * scale))}px rgba(0,0,0,0.95)`;
@@ -217,6 +253,328 @@ export function StageCanvas({
   const bottomCuePx = Math.max(8, Math.round(24 * scale));
   const alignClass = typo.textAlign === 'left' ? 'items-start text-left' : 'items-center text-center';
   const scrimBoost = typo.textShadow === 'strong' ? 0.2 : 0.14;
+  const animatedBg = !slide.customSvgBackdrop && isAnimatedTheme(theme);
+
+  const trimmedCaption =
+    showLiveCaption && liveCaptionText && !blackout
+      ? liveCaptionText.replace(/\s+/g, ' ').trim()
+      : '';
+  const visibleCaption =
+    trimmedCaption.length > 175
+      ? `…${trimmedCaption.slice(-172).replace(/^\S*\s+/, '')}`
+      : trimmedCaption;
+  const captionOverlay = visibleCaption ? (
+    <div
+      className={`pointer-events-none absolute inset-x-0 z-30 flex justify-center ${
+        liveCaptionPosition === 'top' ? 'top-0' : 'bottom-0'
+      }`}
+      style={{
+        padding: `${Math.max(5, Math.round(24 * scale))}px ${Math.max(8, Math.round(56 * scale))}px`,
+      }}
+    >
+      <div
+        className={`max-w-[92%] rounded-md border backdrop-blur-md text-center shadow-lg ${
+          isLightTheme
+            ? 'bg-slate-950/82 border-slate-900/30 text-white'
+            : 'bg-black/82 border-white/18 text-white'
+        }`}
+        style={{
+          padding: `${Math.max(3, Math.round(12 * scale))}px ${Math.max(8, Math.round(28 * scale))}px`,
+        }}
+      >
+        <p
+          className={`font-semibold leading-snug line-clamp-2 ${
+            liveCaptionIsInterim ? 'text-amber-100/95' : 'text-white'
+          }`}
+          style={{
+            fontSize: `${Math.max(8, Math.round(34 * scale))}px`,
+            textShadow: '0 1px 4px rgba(0,0,0,0.9)',
+          }}
+        >
+          {visibleCaption}
+        </p>
+      </div>
+    </div>
+  ) : null;
+
+  // Custom prepared slide layout (WYSIWYG across Slides Studio, Preview, Live, and fullscreen HDMI Stage)
+  const layout = slide.customLayout;
+  if (layout) {
+    const isPlainPhoto = layout.template === 'photo' && layout.photoMode === 'plain';
+    const isPortrait = layout.template === 'pastor_quote' && Boolean(layout.portraitUrl);
+    const fontClass =
+      layout.fontFamily === 'serif'
+        ? 'font-stage-serif'
+        : layout.fontFamily === 'display'
+        ? 'font-display'
+        : layout.fontFamily === 'mono'
+        ? 'font-mono-tabular'
+        : '';
+    const customWeightClass =
+      layout.fontWeight === 'extrabold'
+        ? 'font-extrabold'
+        : layout.fontWeight === 'semibold'
+        ? 'font-semibold'
+        : 'font-bold';
+    const customAlign =
+      layout.textAlign === 'left'
+        ? 'items-start text-left'
+        : layout.textAlign === 'right'
+        ? 'items-end text-right'
+        : 'items-center text-center';
+    const textColor = layout.textColor || theme.textColor || '#F8FAFC';
+    const accentColor = layout.accentColor || theme.accentColor || '#D4A853';
+    const titlePx = Math.max(11, Math.round(clamp(layout.titleSizePx ?? 74, 24, 160) * scale));
+    const bodyPx = Math.max(9, Math.round(clamp(layout.bodySizePx ?? 40, 18, 120) * scale));
+    const kickerPx = Math.max(8, Math.round(28 * scale));
+    const footerPx = Math.max(8, Math.round(28 * scale));
+    const logoH =
+      layout.logoSize === 'lg'
+        ? Math.max(22, Math.round(112 * scale))
+        : layout.logoSize === 'sm'
+        ? Math.max(12, Math.round(54 * scale))
+        : Math.max(16, Math.round(80 * scale));
+    const churchNamePx =
+      layout.logoSize === 'lg'
+        ? Math.max(10, Math.round(34 * scale))
+        : layout.logoSize === 'sm'
+        ? Math.max(7, Math.round(22 * scale))
+        : Math.max(9, Math.round(28 * scale));
+    const cornerPosClass =
+      layout.logoPosition === 'top-right'
+        ? 'top-[4%] right-[4%] flex-row-reverse text-right'
+        : layout.logoPosition === 'bottom-left'
+        ? 'bottom-[4%] left-[4%]'
+        : layout.logoPosition === 'bottom-right'
+        ? 'bottom-[4%] right-[4%] flex-row-reverse text-right'
+        : 'top-[4%] left-[4%]';
+    const safeLogoUrl = isSafeMediaUrl(layout.logoUrl) ? layout.logoUrl : undefined;
+    const safePortraitUrl = isSafeMediaUrl(layout.portraitUrl) ? layout.portraitUrl : undefined;
+    const showBrandBadge =
+      !clearTextOnly &&
+      !lowerThirdMode &&
+      ((layout.showLogo && Boolean(safeLogoUrl)) ||
+        (layout.showChurchName && Boolean(layout.churchNameText)));
+    const customBgSrc = isSafeMediaUrl(layout.backgroundImageUrl)
+      ? layout.backgroundImageUrl
+      : undefined;
+    const scrim = clamp(layout.scrimOpacity ?? (isPlainPhoto ? 0 : 0.6), 0, 0.92);
+    const customShadow = `0 ${Math.max(1, Math.round(3 * scale))}px ${Math.max(6, Math.round(18 * scale))}px rgba(0,0,0,0.88)`;
+    const overlayJustify =
+      layout.template === 'photo'
+        ? layout.overlayPosition === 'top'
+          ? 'justify-start'
+          : layout.overlayPosition === 'center'
+          ? 'justify-center'
+          : 'justify-end'
+        : 'justify-center';
+    return (
+      <div
+        ref={containerRef}
+        className={`${outerShapeClass} ${fontClass} ${className}`}
+        style={{ background: layout.backgroundColor || theme.gradientCss }}
+      >
+        {customBgSrc ? (
+          <img
+            src={customBgSrc}
+            alt={slide.title || 'Slide background'}
+            referrerPolicy="no-referrer"
+            className={`absolute inset-0 w-full h-full ${
+              layout.template === 'photo' && layout.photoFit === 'contain'
+                ? 'object-contain bg-black'
+                : 'object-cover'
+            }`}
+          />
+        ) : !layout.backgroundColor ? (
+          <ThemeBackdrop
+            theme={theme}
+            speed={motionSpeed}
+            paused={motionPaused}
+          />
+        ) : null}
+
+        {!isPlainPhoto && scrim > 0 && (
+          <div
+            className="absolute inset-0"
+            style={{
+              background:
+                layout.template === 'photo' && layout.overlayPosition === 'bottom'
+                  ? `linear-gradient(to top, rgba(4,6,12,${Math.min(0.95, scrim + 0.28)}) 0%, rgba(4,6,12,${scrim * 0.72}) 48%, rgba(4,6,12,${scrim * 0.15}) 100%)`
+                  : layout.template === 'photo' && layout.overlayPosition === 'top'
+                  ? `linear-gradient(to bottom, rgba(4,6,12,${Math.min(0.95, scrim + 0.28)}) 0%, rgba(4,6,12,${scrim * 0.72}) 48%, rgba(4,6,12,${scrim * 0.15}) 100%)`
+                  : `radial-gradient(circle at 50% 48%, rgba(4,6,12,${Math.min(0.94, scrim + 0.1)}) 0%, rgba(4,6,12,${scrim}) 100%)`,
+            }}
+          />
+        )}
+
+        {showBrandBadge && (
+          <div
+            className={`absolute z-20 flex items-center max-w-[60%] ${cornerPosClass}`}
+            style={{ gap: `${Math.max(5, Math.round(18 * scale))}px` }}
+          >
+            {layout.showLogo && safeLogoUrl && (
+              <img
+                src={safeLogoUrl}
+                alt="Church logo"
+                style={{ height: `${logoH}px`, maxWidth: `${logoH * 2.2}px` }}
+                className="object-contain shrink-0 drop-shadow-[0_2px_10px_rgba(0,0,0,0.75)]"
+              />
+            )}
+            {layout.showChurchName && layout.churchNameText && (
+              <span
+                className="font-bold tracking-wide text-white/95 truncate"
+                style={{ fontSize: `${churchNamePx}px`, textShadow: customShadow }}
+              >
+                {layout.churchNameText}
+              </span>
+            )}
+          </div>
+        )}
+
+        {!clearTextOnly && !isPlainPhoto && (
+          <div
+            className={`relative z-10 h-full w-full flex flex-col ${overlayJustify}`}
+            style={{
+              padding: `${Math.max(4, Math.round((showBrandBadge ? 96 : 64) * scale))}px ${Math.max(6, Math.round(92 * scale))}px`,
+            }}
+          >
+            {isPortrait && safePortraitUrl ? (
+              <div
+                className={`w-full h-full flex items-center ${
+                  layout.portraitSide === 'right' ? 'flex-row-reverse' : 'flex-row'
+                }`}
+                style={{ gap: `${Math.max(10, Math.round(72 * scale))}px` }}
+              >
+                <div
+                  className="w-[36%] h-[78%] shrink-0 overflow-hidden border border-white/20 bg-black/40 shadow-2xl"
+                  style={{ borderRadius: `${Math.max(6, Math.round(20 * scale))}px` }}
+                >
+                  <img
+                    src={safePortraitUrl}
+                    alt={layout.speakerName || 'Speaker portrait'}
+                    className={`w-full h-full ${
+                      layout.portraitFit === 'contain' ? 'object-contain' : 'object-cover object-top'
+                    }`}
+                  />
+                </div>
+                <div
+                  className={`flex-1 min-w-0 flex flex-col justify-center ${customAlign}`}
+                  style={{ gap: `${Math.max(4, Math.round(22 * scale))}px` }}
+                >
+                  {layout.kicker && (
+                    <p
+                      className="uppercase tracking-[0.16em] font-bold"
+                      style={{ fontSize: `${kickerPx}px`, color: accentColor, textShadow: customShadow }}
+                    >
+                      {layout.kicker}
+                    </p>
+                  )}
+                  {slide.title && (
+                    <h2
+                      className={`${customWeightClass} leading-[1.15] whitespace-pre-line break-words`}
+                      style={{ fontSize: `${titlePx}px`, color: textColor, textShadow: customShadow }}
+                    >
+                      {slide.title}
+                    </h2>
+                  )}
+                  {slide.body && (
+                    <p
+                      className="font-medium leading-snug whitespace-pre-line break-words opacity-92"
+                      style={{ fontSize: `${bodyPx}px`, color: textColor, textShadow: customShadow }}
+                    >
+                      {slide.body}
+                    </p>
+                  )}
+                  {(layout.speakerName || layout.speakerRole) && (
+                    <div
+                      className="border-t border-white/25"
+                      style={{
+                        marginTop: `${Math.max(4, Math.round(14 * scale))}px`,
+                        paddingTop: `${Math.max(4, Math.round(16 * scale))}px`,
+                      }}
+                    >
+                      {layout.speakerName && (
+                        <p
+                          className="font-extrabold tracking-wide"
+                          style={{
+                            fontSize: `${Math.max(10, Math.round(38 * scale))}px`,
+                            color: accentColor,
+                            textShadow: customShadow,
+                          }}
+                        >
+                          {layout.speakerName}
+                        </p>
+                      )}
+                      {layout.speakerRole && (
+                        <p
+                          className="text-white/80 font-medium"
+                          style={{
+                            fontSize: `${Math.max(8, Math.round(26 * scale))}px`,
+                            textShadow: customShadow,
+                          }}
+                        >
+                          {layout.speakerRole}
+                        </p>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>
+            ) : (
+              <div
+                className={`w-full flex flex-col ${customAlign}`}
+                style={{ gap: `${Math.max(4, Math.round(20 * scale))}px` }}
+              >
+                {layout.kicker && (
+                  <p
+                    className="uppercase tracking-[0.18em] font-bold"
+                    style={{ fontSize: `${kickerPx}px`, color: accentColor, textShadow: customShadow }}
+                  >
+                    {layout.kicker}
+                  </p>
+                )}
+                {slide.title && (
+                  <h2
+                    className={`w-full max-w-[94%] ${customWeightClass} leading-[1.12] whitespace-pre-line break-words`}
+                    style={{ fontSize: `${titlePx}px`, color: textColor, textShadow: customShadow }}
+                  >
+                    {slide.title}
+                  </h2>
+                )}
+                {slide.body && (
+                  <p
+                    className="w-full max-w-[88%] font-semibold leading-snug whitespace-pre-line break-words opacity-95"
+                    style={{ fontSize: `${bodyPx}px`, color: textColor, textShadow: customShadow }}
+                  >
+                    {slide.body}
+                  </p>
+                )}
+                {(layout.speakerName || layout.footer) && (
+                  <p
+                    className="font-bold tracking-wide"
+                    style={{
+                      marginTop: `${Math.max(4, Math.round(12 * scale))}px`,
+                      fontSize: `${footerPx}px`,
+                      color: accentColor,
+                      textShadow: customShadow,
+                    }}
+                  >
+                    {layout.speakerName
+                      ? layout.speakerRole
+                        ? `— ${layout.speakerName} · ${layout.speakerRole}`
+                        : `— ${layout.speakerName}`
+                      : layout.footer}
+                  </p>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+        {captionOverlay}
+      </div>
+    );
+  }
+
 
   return (
     <div
@@ -226,7 +584,8 @@ export function StageCanvas({
     >
       {/* Background visual image or custom AI-generated SVG composition */}
       {slide.customSvgBackdrop ? (
-        slide.customSvgBackdrop.startsWith('data:image/') ? (
+        slide.customSvgBackdrop.startsWith('data:image/') ||
+        slide.customSvgBackdrop.startsWith('/api/media/') ? (
           <img
             src={slide.customSvgBackdrop}
             alt={slide.title}
@@ -238,25 +597,38 @@ export function StageCanvas({
             dangerouslySetInnerHTML={{ __html: slide.customSvgBackdrop }}
           />
         )
-      ) : theme.imageUrl ? (
-        <img
-          src={theme.imageUrl}
-          alt={theme.name}
-          referrerPolicy="no-referrer"
-          className={`absolute inset-0 w-full h-full object-cover ${
-            theme.id === 'theme-worship' ? 'blur-[2px] scale-105' : ''
-          }`}
+      ) : (
+        <ThemeBackdrop
+          theme={theme}
+          speed={motionSpeed}
+          paused={motionPaused}
+          className={theme.id === 'theme-worship' ? 'blur-[2px] scale-105' : ''}
         />
-      ) : null}
+      )}
 
-      {/* Measured contrast scrim to guarantee high sanctuary readability over any frame */}
+      {/* Measured contrast scrim (lighter over motion/GIF/video so gentle animation glows through) */}
       <div
-        className="absolute inset-0"
+        className="absolute inset-0 pointer-events-none"
         style={{
-          background: `radial-gradient(circle at 50% 48%, rgba(4,6,12,${Math.min(
-            0.94,
-            theme.scrimOpacity + scrimBoost
-          )}) 0%, rgba(4,6,12,${Math.min(0.92, theme.scrimOpacity + 0.06)}) 100%)`,
+          background: isLightTheme
+            ? animatedBg
+              ? `radial-gradient(circle at 50% 48%, rgba(248,250,252,${Math.min(
+                  0.62,
+                  Math.max(0.24, theme.scrimOpacity)
+                )}) 0%, rgba(248,250,252,${Math.min(0.46, Math.max(0.16, theme.scrimOpacity * 0.72))}) 100%)`
+              : `radial-gradient(circle at 50% 48%, rgba(248,250,252,${Math.min(
+                  0.92,
+                  theme.scrimOpacity + scrimBoost * 0.55
+                )}) 0%, rgba(248,250,252,${Math.min(0.9, theme.scrimOpacity)}) 100%)`
+            : animatedBg
+            ? `radial-gradient(circle at 50% 48%, rgba(4,6,12,${Math.min(
+                0.5,
+                Math.max(0.2, theme.scrimOpacity + 0.08)
+              )}) 0%, rgba(4,6,12,${Math.min(0.42, Math.max(0.14, theme.scrimOpacity * 0.7))}) 100%)`
+            : `radial-gradient(circle at 50% 48%, rgba(4,6,12,${Math.min(
+                0.94,
+                theme.scrimOpacity + scrimBoost
+              )}) 0%, rgba(4,6,12,${Math.min(0.92, theme.scrimOpacity + 0.06)}) 100%)`,
         }}
       />
 
@@ -264,25 +636,41 @@ export function StageCanvas({
         <>
           {lowerThirdMode ? (
             <div
-              className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/95 via-black/82 to-transparent"
-              style={{ padding: `${Math.max(8, Math.round(36 * scale))}px ${padPct}%` }}
+              className={`absolute inset-x-0 bottom-0 bg-gradient-to-t ${
+                isLightTheme
+                  ? 'from-white/95 via-white/85 to-transparent'
+                  : 'from-black/95 via-black/82 to-transparent'
+              }`}
+              style={{
+                padding: `${Math.max(8, Math.round(36 * scale))}px ${padPct}% ${Math.max(
+                  8,
+                  Math.round((visibleCaption && liveCaptionPosition === 'bottom' ? 112 : 36) * scale)
+                )}px`,
+              }}
             >
               <div
-                className="w-full mx-auto border border-white/20 bg-black/80 backdrop-blur-md rounded-lg"
+                className={`w-full mx-auto border backdrop-blur-md rounded-lg ${
+                  isLightTheme
+                    ? 'border-slate-900/15 bg-white/88'
+                    : 'border-white/20 bg-black/80'
+                }`}
                 style={{
                   padding: `${Math.max(6, Math.round(24 * scale))}px ${Math.max(10, Math.round(38 * scale))}px`,
                 }}
               >
                 <div className="flex items-center justify-between gap-4 mb-1">
                   <span
-                    className="font-bold tracking-wide text-[#F0C76E] truncate"
-                    style={{ fontSize: `${Math.max(8, Math.round(30 * scale * refScale))}px` }}
+                    className="font-bold tracking-wide truncate"
+                    style={{
+                      fontSize: `${Math.max(8, Math.round(30 * scale * refScale))}px`,
+                      color: accentColorResolved,
+                    }}
                   >
                     {slide.subtitle || slide.title}
                   </span>
                   {slide.metadataLine && (
                     <span
-                      className="text-neutral-300 truncate"
+                      className={`truncate ${isLightTheme ? 'text-slate-700' : 'text-neutral-300'}`}
                       style={{ fontSize: `${Math.max(7, Math.round(24 * scale))}px` }}
                     >
                       {slide.metadataLine}
@@ -290,11 +678,12 @@ export function StageCanvas({
                   )}
                 </div>
                 <p
-                  className={`text-white leading-snug line-clamp-2 ${weightClass} ${
+                  className={`leading-snug line-clamp-2 ${weightClass} ${
                     useSerif ? 'font-stage-serif' : 'font-display'
                   } ${typo.textTransform === 'uppercase' ? 'uppercase' : ''}`}
                   style={{
                     fontSize: `${Math.max(10, Math.round(52 * scale * clamp(typo.fontSizeScale, 0.7, 1.5)))}px`,
+                    color: textColorResolved,
                     textShadow: shadowValue,
                   }}
                 >
@@ -310,7 +699,9 @@ export function StageCanvas({
               {/* Top subtle metadata / reference line */}
               {typo.showTopHeader ? (
                 <div
-                  className="flex items-center justify-between text-white/80 font-semibold tracking-wide shrink-0 gap-4"
+                  className={`flex items-center justify-between font-semibold tracking-wide shrink-0 gap-4 ${
+                    isLightTheme ? 'text-slate-900/80' : 'text-white/80'
+                  }`}
                   style={{
                     fontSize: `${topHeaderPx}px`,
                     textShadow: shadowValue,
@@ -331,16 +722,23 @@ export function StageCanvas({
                 ref={fitAreaRef}
                 className={`flex-1 min-h-0 w-full flex flex-col justify-center overflow-hidden ${alignClass}`}
                 style={{
-                  marginTop: `${Math.max(4, Math.round(16 * scale))}px`,
-                  marginBottom: `${Math.max(4, Math.round(16 * scale))}px`,
+                  marginTop: `${Math.max(
+                    4,
+                    Math.round((visibleCaption && liveCaptionPosition === 'top' ? 110 : 16) * scale)
+                  )}px`,
+                  marginBottom: `${Math.max(
+                    4,
+                    Math.round((visibleCaption && liveCaptionPosition === 'bottom' ? 110 : 16) * scale)
+                  )}px`,
                 }}
               >
                 {slide.type === 'announcement' && (
                   <p
-                    className="font-bold tracking-[0.14em] text-[#F0C76E] uppercase shrink-0"
+                    className="font-bold tracking-[0.14em] uppercase shrink-0"
                     style={{
                       fontSize: `${categoryPx}px`,
                       marginBottom: `${Math.max(4, Math.round(20 * scale))}px`,
+                      color: accentColorResolved,
                       textShadow: shadowValue,
                     }}
                   >
@@ -349,10 +747,11 @@ export function StageCanvas({
                 )}
                 {slide.type === 'key_point' && (
                   <p
-                    className="font-extrabold tracking-[0.14em] text-[#F0C76E] uppercase shrink-0"
+                    className="font-extrabold tracking-[0.14em] uppercase shrink-0"
                     style={{
                       fontSize: `${categoryPx}px`,
                       marginBottom: `${Math.max(4, Math.round(22 * scale))}px`,
+                      color: accentColorResolved,
                       textShadow: shadowValue,
                     }}
                   >
@@ -361,10 +760,11 @@ export function StageCanvas({
                 )}
                 {slide.type === 'sermon_recap' && (
                   <p
-                    className="font-bold tracking-[0.12em] text-[#F0C76E] uppercase shrink-0"
+                    className="font-bold tracking-[0.12em] uppercase shrink-0"
                     style={{
                       fontSize: `${categoryPx}px`,
                       marginBottom: `${Math.max(4, Math.round(20 * scale))}px`,
+                      color: accentColorResolved,
                       textShadow: shadowValue,
                     }}
                   >
@@ -373,10 +773,11 @@ export function StageCanvas({
                 )}
                 {slide.type === 'welcome' && (
                   <p
-                    className="font-extrabold tracking-tight text-[#F0C76E] shrink-0"
+                    className="font-extrabold tracking-tight shrink-0"
                     style={{
                       fontSize: `${Math.max(9, Math.round(52 * scale * refScale))}px`,
                       marginBottom: `${Math.max(4, Math.round(22 * scale))}px`,
+                      color: accentColorResolved,
                       textShadow: shadowValue,
                     }}
                   >
@@ -392,7 +793,7 @@ export function StageCanvas({
                   style={{
                     fontSize: `${fittedPx}px`,
                     lineHeight: clamp(typo.lineHeight ?? 1.18, 1.0, 1.65),
-                    color: theme.textColor,
+                    color: textColorResolved,
                     textShadow: shadowValue,
                   }}
                 >
@@ -401,9 +802,11 @@ export function StageCanvas({
 
                 {slide.secondaryBody && (
                   <div
-                    className={`border-t border-white/25 w-full max-w-[94%] text-white/92 font-semibold leading-snug shrink-0 ${
-                      typo.textAlign === 'left' ? 'text-left' : 'text-center'
-                    }`}
+                    className={`border-t w-full max-w-[94%] font-semibold leading-snug shrink-0 ${
+                      isLightTheme
+                        ? 'border-slate-900/25 text-slate-900/90'
+                        : 'border-white/25 text-white/92'
+                    } ${typo.textAlign === 'left' ? 'text-left' : 'text-center'}`}
                     style={{
                       marginTop: `${Math.max(6, Math.round(26 * scale))}px`,
                       paddingTop: `${Math.max(4, Math.round(18 * scale))}px`,
@@ -415,16 +818,21 @@ export function StageCanvas({
                   </div>
                 )}
 
-                {(slide.type === 'quotation' || slide.type === 'scripture') && (
+                {(slide.type === 'quotation' || slide.type === 'scripture' || (slide.type === 'key_point' && slide.subtitle)) && (
                   <p
-                    className="font-extrabold tracking-wide text-[#F0C76E] shrink-0"
+                    className="font-extrabold tracking-wide shrink-0"
                     style={{
                       marginTop: `${Math.max(6, Math.round(28 * scale))}px`,
-                      fontSize: `${refFooterPx}px`,
+                      fontSize: `${slide.type === 'key_point' ? Math.max(8, Math.round(34 * scale * refScale)) : refFooterPx}px`,
+                      color: accentColorResolved,
                       textShadow: shadowValue,
                     }}
                   >
-                    {slide.type === 'quotation' ? `— ${slide.title}` : slide.title}
+                    {slide.type === 'quotation'
+                      ? `— ${slide.title}`
+                      : slide.type === 'key_point'
+                      ? `— ${slide.subtitle}`
+                      : slide.title}
                   </p>
                 )}
               </div>
@@ -432,14 +840,22 @@ export function StageCanvas({
               {/* Bottom cue (preview shows predictive next line; live stage stays spotless) */}
               {isPreview && (slide.nextLinePreview || slide.verifiedSource) ? (
                 <div
-                  className="flex items-center justify-between text-white/60 shrink-0"
+                  className={`flex items-center justify-between shrink-0 ${
+                    isLightTheme ? 'text-slate-700' : 'text-white/60'
+                  }`}
                   style={{ fontSize: `${bottomCuePx}px` }}
                 >
-                  <span className="truncate text-[#F0C76E]/90">
+                  <span className="truncate opacity-90" style={{ color: accentColorResolved }}>
                     {slide.nextLinePreview ? `Next cue: ${slide.nextLinePreview}` : ''}
                   </span>
                   {slide.verifiedSource && (
-                    <span className="truncate ml-4 text-white/50">{slide.verifiedSource}</span>
+                    <span
+                      className={`truncate ml-4 ${
+                        isLightTheme ? 'text-slate-600' : 'text-white/50'
+                      }`}
+                    >
+                      {slide.verifiedSource}
+                    </span>
                   )}
                 </div>
               ) : (
@@ -449,6 +865,7 @@ export function StageCanvas({
           )}
         </>
       )}
+      {captionOverlay}
     </div>
   );
 }

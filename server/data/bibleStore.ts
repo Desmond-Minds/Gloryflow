@@ -201,49 +201,79 @@ const INITIAL_VERSES: BibleVerseRecord[] = [
   { translation: 'KJV', book: 'Revelation', chapter: 21, verse: 4, text: 'And God shall wipe away all tears from their eyes; and there shall be no more death, neither sorrow, nor crying, neither shall there be any more pain: for the former things are passed away.' },
 ];
 
+export const LICENSED_FALLBACK_MAP: Record<string, string> = {
+  NIV: 'BSB',
+  ESV: 'BSB',
+  NKJV: 'MKJV',
+  NLT: 'BSB',
+  AMP: 'T4T',
+  NASB: 'ASV',
+  RSV: 'ASV',
+  MSG: 'FBV',
+  CSB: 'BSB',
+  NET: 'WEB',
+  PIDGIN: 'BBE',
+};
+
 export const BIBLE_TRANSLATION_CATALOG: Array<{
   code: string;
   name: string;
   language: string;
   publicDomainApiSlug?: string;
 }> = [
+  // Core bundled English translations (Public Domain & CC-BY-SA 4.0)
   { code: 'KJV', name: 'King James Version (Full 66-Book Offline)', language: 'English', publicDomainApiSlug: 'kjv' },
+  { code: 'BSB', name: 'Berean Standard Bible (Full 66-Book Offline)', language: 'English' },
+  { code: 'WEB', name: 'World English Bible (Full 66-Book Offline)', language: 'English', publicDomainApiSlug: 'web' },
+  { code: 'WEBBE', name: 'World English Bible — British (Full 66-Book Offline)', language: 'English', publicDomainApiSlug: 'webbe' },
+  { code: 'WEBU', name: 'World English Bible Updated (Full 66-Book Offline)', language: 'English' },
+  { code: 'MSB', name: 'Majority Standard Bible (Full 66-Book Offline)', language: 'English' },
+  { code: 'FBV', name: 'Free Bible Version (Full 66-Book Offline · CC-BY-SA)', language: 'English' },
   { code: 'ASV', name: 'American Standard Version 1901 (Full 66-Book Offline)', language: 'English', publicDomainApiSlug: 'asv' },
   { code: 'BBE', name: 'Bible in Basic English (Full 66-Book Offline)', language: 'English', publicDomainApiSlug: 'bbe' },
-  { code: 'BSB', name: 'Berean Standard Bible (Full 66-Book Offline)', language: 'English' },
-  { code: 'YLT', name: "Young's Literal Translation (Full 66-Book Offline)", language: 'English', publicDomainApiSlug: 'ylt' },
-  { code: 'DBY', name: 'Darby Translation (Full 66-Book Offline)', language: 'English', publicDomainApiSlug: 'darby' },
-  { code: 'OEB', name: 'Open English Bible (Offline Pack)', language: 'English', publicDomainApiSlug: 'oeb-us' },
+  { code: 'MKJV', name: 'Modern King James Version (Full 66-Book Offline)', language: 'English' },
   { code: 'AKJV', name: 'American King James Version (Full 66-Book Offline)', language: 'English' },
   { code: 'UKJV', name: 'Updated King James Version (Full 66-Book Offline)', language: 'English' },
   { code: 'NHEB', name: 'New Heart English Bible (Full 66-Book Offline)', language: 'English' },
-  { code: 'Geneva1599', name: '1599 Geneva Bible (Full 66-Book Offline)', language: 'English' },
-  { code: 'Webster', name: 'Webster 1833 Bible (Full 66-Book Offline)', language: 'English' },
+  { code: 'LSV', name: 'Literal Standard Version (Full 66-Book Offline · CC-BY-SA)', language: 'English' },
+  { code: 'ULB', name: 'Unlocked Literal Bible (Full 66-Book Offline · CC-BY-SA)', language: 'English' },
+  { code: 'T4T', name: 'Translation 4 Translators (Full 66-Book Offline · CC-BY-SA)', language: 'English' },
+  { code: 'WMB', name: 'World Messianic Bible (Full 66-Book Offline)', language: 'English' },
+  { code: 'RV', name: 'English Revised Version 1885 (Full 66-Book Offline)', language: 'English' },
+  { code: 'YLT', name: "Young's Literal Translation (Full 66-Book Offline)", language: 'English', publicDomainApiSlug: 'ylt' },
+  { code: 'DBY', name: 'Darby Translation (Full 66-Book Offline)', language: 'English', publicDomainApiSlug: 'darby' },
   { code: 'LITV', name: "Green's Literal Translation (Full 66-Book Offline)", language: 'English' },
-  { code: 'MKJV', name: 'Modern King James Version (Full 66-Book Offline)', language: 'English' },
   { code: 'ACV', name: 'A Conservative Version (Full 66-Book Offline)', language: 'English' },
   { code: 'Jubilee2000', name: 'Jubilee Bible 2000 (Full 66-Book Offline)', language: 'English' },
+  { code: 'Webster', name: 'Webster 1833 Bible (Full 66-Book Offline)', language: 'English' },
+  { code: 'Geneva1599', name: '1599 Geneva Bible (Full 66-Book Offline)', language: 'English' },
+  { code: 'DRA', name: 'Douay-Rheims 1899 American (Full 66-Book Offline)', language: 'English' },
   { code: 'CPDV', name: 'Catholic Public Domain Version (Full Offline)', language: 'English' },
-  { code: 'WEB', name: 'World English Bible', language: 'English', publicDomainApiSlug: 'web' },
-  { code: 'WEBBE', name: 'World English Bible (British)', language: 'English', publicDomainApiSlug: 'webbe' },
-  { code: 'NIV', name: 'New International Version (Licensed Import / KJV Fallback)', language: 'English' },
-  { code: 'ESV', name: 'English Standard Version (Licensed Import / KJV Fallback)', language: 'English' },
-  { code: 'NKJV', name: 'New King James Version (Licensed Import / KJV Fallback)', language: 'English' },
-  { code: 'NLT', name: 'New Living Translation (Licensed Import / BSB Fallback)', language: 'English' },
-  { code: 'AMP', name: 'Amplified Bible (Licensed Import / KJV Fallback)', language: 'English' },
-  { code: 'NASB', name: 'New American Standard Bible (Licensed Import / ASV Fallback)', language: 'English' },
-  { code: 'RSV', name: 'Revised Standard Version (Licensed Import / ASV Fallback)', language: 'English' },
-  { code: 'MSG', name: 'The Message (Licensed Import / BBE Fallback)', language: 'English' },
-  { code: 'CSB', name: 'Christian Standard Bible (Licensed Import / BSB Fallback)', language: 'English' },
-  { code: 'NET', name: 'New English Translation (Licensed Import / BSB Fallback)', language: 'English' },
+  { code: 'OEB', name: 'Open English Bible (Offline Pack)', language: 'English', publicDomainApiSlug: 'oeb-us' },
+
+  // African & International bundled Bibles (Public Domain & CC-BY-SA 4.0)
+  { code: 'Yoruba', name: 'Bibeli Mimọ (Full 66-Book Offline · CC-BY-SA)', language: 'Yoruba' },
+  { code: 'Hausa', name: 'Littafi Mai Tsarki (Full 66-Book Offline · CC-BY-SA)', language: 'Hausa' },
+  { code: 'Igbo', name: 'Baịbụl Nsọ (Full 66-Book Offline · CC-BY-SA)', language: 'Igbo' },
+  { code: 'Swahili', name: 'Biblia Takatifu (Full 66-Book Offline · CC-BY-SA)', language: 'Swahili' },
+  { code: 'FrenchLSG', name: 'Louis Segond 1910 (Full 66-Book Offline)', language: 'French' },
   { code: 'French', name: 'Bible Darby Française (Full 66-Book Offline)', language: 'French' },
   { code: 'Spanish', name: 'Reina Valera 1909 (Full 66-Book Offline)', language: 'Spanish' },
+  { code: 'Portuguese', name: 'Almeida Livre (Full 66-Book Offline)', language: 'Portuguese' },
   { code: 'German', name: 'Schlachter 1951 (Full 66-Book Offline)', language: 'German' },
-  { code: 'Yoruba', name: 'Bibeli Mimọ (Yoruba)', language: 'Yoruba' },
-  { code: 'Hausa', name: 'Littafi Mai Tsarki (Hausa)', language: 'Hausa' },
-  { code: 'Igbo', name: 'Baịbụl Nsọ (Igbo)', language: 'Igbo' },
-  { code: 'Pidgin', name: 'Nigerian Pidgin Bible', language: 'Nigerian Pidgin' },
-  { code: 'Swahili', name: 'Biblia Takatifu (Swahili)', language: 'Swahili' },
+
+  // Optional publisher-licensed modern translations (bring your own file; automatic offline fallback)
+  { code: 'NIV', name: 'New International Version (Licensed — BSB Fallback)', language: 'English' },
+  { code: 'ESV', name: 'English Standard Version (Licensed — BSB Fallback)', language: 'English' },
+  { code: 'NKJV', name: 'New King James Version (Licensed — MKJV Fallback)', language: 'English' },
+  { code: 'NLT', name: 'New Living Translation (Licensed — BSB Fallback)', language: 'English' },
+  { code: 'AMP', name: 'Amplified Bible (Licensed — T4T Fallback)', language: 'English' },
+  { code: 'NASB', name: 'New American Standard Bible (Licensed — ASV Fallback)', language: 'English' },
+  { code: 'RSV', name: 'Revised Standard Version (Licensed — ASV Fallback)', language: 'English' },
+  { code: 'MSG', name: 'The Message (Licensed — FBV Fallback)', language: 'English' },
+  { code: 'CSB', name: 'Christian Standard Bible (Licensed — BSB Fallback)', language: 'English' },
+  { code: 'NET', name: 'New English Translation (Licensed — WEB Fallback)', language: 'English' },
+  { code: 'Pidgin', name: 'Nigerian Pidgin Bible (Licensed — BBE Fallback)', language: 'Nigerian Pidgin' },
 ];
 
 type OfflineBibleMap = Record<string, Record<string, Record<string, string>>>;
@@ -592,14 +622,128 @@ interface QuoteIndexEntry {
   verse: number;
   kjvLower: string;
   bsbLower: string;
+  variantsLower: string[];
   tokenSet: Set<string>;
   bigrams: Set<string>;
 }
 
 export interface BibleQuoteMatch extends BibleVerseRecord {
   score: number;
+  textualSimilarity: number;
   matchedKeywords: number;
   matchType: 'verbatim_quote' | 'paraphrase_quote';
+}
+
+export interface DetectedBibleTranslation {
+  translation: string;
+  confidence: number;
+  margin: number;
+}
+
+const DISTINCT_ENGLISH_DETECTION_PACKS = [
+  'KJV',
+  'BSB',
+  'WEB',
+  'FBV',
+  'ASV',
+  'BBE',
+  'MKJV',
+  'LSV',
+  'T4T',
+  'YLT',
+];
+
+const NON_ENGLISH_DETECTION_PACKS = [
+  'Yoruba',
+  'Hausa',
+  'Igbo',
+  'Swahili',
+  'FrenchLSG',
+  'Spanish',
+  'Portuguese',
+  'German',
+];
+
+const NON_ENGLISH_HINT_RE =
+  /[\u00c0-\u024f\u1e00-\u1eff]|\b(?:nitori|olorun|oluwa|jesu|chineke|chukwu|onyenwe|ubangiji|mungu|bwana|seigneur|dieu|dios|senor|deus|senhor|gott|herr|einen|porque|car\s+dieu)\b/i;
+
+function normalizeWordingWords(text: string): string[] {
+  const cleaned = text
+    .toLowerCase()
+    .replace(/[\u2018\u2019']/g, '')
+    .replace(/-/g, ' ')
+    .replace(/[^a-z0-9\u00c0-\u024f\u1e00-\u1eff\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return cleaned ? cleaned.split(' ') : [];
+}
+
+function multisetDice(a: string[], b: string[]): number {
+  if (a.length === 0 || b.length === 0) return 0;
+  const counts = new Map<string, number>();
+  for (let i = 0; i < a.length; i++) {
+    counts.set(a[i], (counts.get(a[i]) || 0) + 1);
+  }
+  let overlap = 0;
+  for (let i = 0; i < b.length; i++) {
+    const c = counts.get(b[i]) || 0;
+    if (c > 0) {
+      overlap++;
+      counts.set(b[i], c - 1);
+    }
+  }
+  return (2 * overlap) / (a.length + b.length);
+}
+
+function makeNgrams(words: string[], n: number): string[] {
+  const out: string[] = [];
+  for (let i = 0; i <= words.length - n; i++) {
+    out.push(words.slice(i, i + n).join(' '));
+  }
+  return out;
+}
+
+function computeWindowWordingScore(
+  spokenWords: string[],
+  verseWords: string[]
+): { combined: number; wordDice: number } {
+  if (spokenWords.length === 0 || verseWords.length === 0) {
+    return { combined: 0, wordDice: 0 };
+  }
+  const scorePair = (a: string[], b: string[]) => {
+    const wd = multisetDice(a, b);
+    const bd = a.length >= 2 && b.length >= 2 ? multisetDice(makeNgrams(a, 2), makeNgrams(b, 2)) : wd;
+    const td = a.length >= 3 && b.length >= 3 ? multisetDice(makeNgrams(a, 3), makeNgrams(b, 3)) : bd;
+    return { combined: wd * 0.4 + bd * 0.35 + td * 0.25, wordDice: wd };
+  };
+
+  const shorter = spokenWords.length <= verseWords.length ? spokenWords : verseWords;
+  const longer = spokenWords.length <= verseWords.length ? verseWords : spokenWords;
+  const winLen = shorter.length;
+  let best = scorePair(shorter, longer.slice(0, winLen));
+  const maxStart = Math.max(0, longer.length - winLen);
+  for (let start = 1; start <= maxStart; start++) {
+    const cur = scorePair(shorter, longer.slice(start, start + winLen));
+    if (cur.combined > best.combined) best = cur;
+  }
+  return best;
+}
+
+function computeOrderedStemRatio(queryStems: string[], verseStems: string[]): number {
+  if (queryStems.length === 0 || verseStems.length === 0) return 0;
+  let vIdx = 0;
+  let hits = 0;
+  for (let qIdx = 0; qIdx < queryStems.length && vIdx < verseStems.length; qIdx++) {
+    const target = queryStems[qIdx];
+    for (let k = vIdx; k < verseStems.length; k++) {
+      if (verseStems[k] === target) {
+        hits++;
+        vIdx = k + 1;
+        break;
+      }
+    }
+  }
+  return hits / queryStems.length;
 }
 
 export class VerifiedBibleStore {
@@ -676,6 +820,210 @@ export class VerifiedBibleStore {
     const seeded = Array.from(new Set(this.verses.map((v) => v.translation)));
     const catalogCodes = BIBLE_TRANSLATION_CATALOG.map((c) => c.code);
     return Array.from(new Set([...catalogCodes, ...seeded]));
+  }
+
+  isTranslationInstalled(code: string): boolean {
+    if (!code) return false;
+    const lower = code.trim().toLowerCase();
+    if (!lower) return false;
+    const packKey = Object.keys(this.offlinePackCounts).find((k) => k.toLowerCase() === lower);
+    if (packKey && (this.offlinePackCounts[packKey] || 0) >= 1000) return true;
+    let customCount = 0;
+    for (let i = INITIAL_VERSES.length; i < this.verses.length; i++) {
+      if (this.verses[i].translation.toLowerCase() === lower) {
+        customCount++;
+        if (customCount >= 5) return true;
+      }
+    }
+    return false;
+  }
+
+  private getInstalledUserImportedCodes(): string[] {
+    const counts = new Map<string, { code: string; n: number }>();
+    for (let i = INITIAL_VERSES.length; i < this.verses.length; i++) {
+      const code = this.verses[i].translation;
+      const key = code.toLowerCase();
+      const prev = counts.get(key);
+      if (prev) prev.n++;
+      else counts.set(key, { code, n: 1 });
+    }
+    const out: string[] = [];
+    for (const { code, n } of counts.values()) {
+      if (n >= 5) out.push(code);
+    }
+    return out;
+  }
+
+  private lookupExactInstalledVerseText(
+    book: string,
+    chapter: number,
+    verse: number,
+    code: string
+  ): string | null {
+    const packHit = this.lookupInOfflinePack(book, chapter, verse, code);
+    if (packHit?.text) return packHit.text;
+    const lowerCode = code.toLowerCase();
+    const lowerBook = book.toLowerCase();
+    for (let i = this.verses.length - 1; i >= INITIAL_VERSES.length; i--) {
+      const v = this.verses[i];
+      if (
+        v.translation.toLowerCase() === lowerCode &&
+        v.book.toLowerCase() === lowerBook &&
+        v.chapter === chapter &&
+        v.verse === verse
+      ) {
+        return v.text;
+      }
+    }
+    return null;
+  }
+
+  private stripSpokenRefAndPreamble(text: string): string {
+    return text
+      .replace(
+        /\b(?:open\s+your\s+bibles?\s+(?:with\s+me\s+)?to|turn\s+(?:your\s+bibles?\s+)?(?:with\s+me\s+)?to|let'?s?\s+(?:read\s+from|go\s+to)|our\s+text\s+is(?:\s+taken\s+from)?|the\s+bible\s+(?:says|tells\s+us|reads|declares)|scripture\s+(?:says|reads|declares)|as\s+it\s+is\s+written)\b/gi,
+        ' '
+      )
+      .replace(
+        /\b(?:(?:1|2|3|1st|2nd|3rd|first|second|third)\s+)?[a-z]+\s+(?:chapter\s+(?:(?:number|no\.?)\s+)?(?:\d{1,3}|[a-z]+)(?:\s*,?\s*(?:from\s+)?verses?\s+(?:(?:number|no\.?)\s+)?(?:\d{1,3}|[a-z]+))?|\d{1,3}\s*:\s*\d{1,3}(?:\s*-\s*\d{1,3})?)\b/gi,
+        ' '
+      )
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  /**
+   * Infers which installed Bible translation the speaker is reading or quoting from
+   * based on exact wording, even when no translation name is spoken.
+   * Never returns an unavailable/uninstalled translation.
+   */
+  detectTranslationFromWording(
+    spokenText: string,
+    book: string,
+    chapter: number,
+    verse: number,
+    currentTranslation: string
+  ): DetectedBibleTranslation | null {
+    const cleaned = this.stripSpokenRefAndPreamble(spokenText || '');
+    const spokenWords = normalizeWordingWords(cleaned);
+    if (spokenWords.length < 5) return null;
+
+    const candidates: string[] = [];
+    const seen = new Set<string>();
+    const addCandidate = (code: string) => {
+      const key = code.trim().toLowerCase();
+      if (!key || seen.has(key)) return;
+      if (!this.isTranslationInstalled(code)) return;
+      seen.add(key);
+      candidates.push(code);
+    };
+
+    if (currentTranslation) addCandidate(currentTranslation);
+    for (const imported of this.getInstalledUserImportedCodes()) addCandidate(imported);
+    for (const eng of DISTINCT_ENGLISH_DETECTION_PACKS) addCandidate(eng);
+    if (NON_ENGLISH_HINT_RE.test(cleaned)) {
+      for (const lang of NON_ENGLISH_DETECTION_PACKS) addCandidate(lang);
+    }
+    if (candidates.length === 0) return null;
+
+    // Baseline score for the currently active translation (or its active offline fallback text)
+    let currentScore = 0;
+    const currentLower = (currentTranslation || '').toLowerCase();
+    const currentFallbackRec =
+      currentTranslation && !this.isTranslationInstalled(currentTranslation)
+        ? this.lookupVerse(book, chapter, verse, currentTranslation)
+        : null;
+    if (currentFallbackRec?.text) {
+      currentScore = computeWindowWordingScore(
+        spokenWords,
+        normalizeWordingWords(currentFallbackRec.text)
+      ).combined;
+    }
+
+    let bestCode = '';
+    let bestScore = -1;
+    for (const code of candidates) {
+      const vText = this.lookupExactInstalledVerseText(book, chapter, verse, code);
+      if (!vText) continue;
+      const vWords = normalizeWordingWords(vText);
+      if (vWords.length < 3) continue;
+      const { combined } = computeWindowWordingScore(spokenWords, vWords);
+      if (code.toLowerCase() === currentLower) {
+        currentScore = combined;
+      }
+      if (combined > bestScore + 0.004) {
+        bestScore = combined;
+        bestCode = code;
+      }
+    }
+
+    if (!bestCode) return null;
+    if (bestCode.toLowerCase() === currentLower) return null;
+    const margin = bestScore - currentScore;
+    if (bestScore < 0.66 || margin < 0.1) return null;
+    return {
+      translation: bestCode,
+      confidence: Number(Math.min(0.99, bestScore).toFixed(2)),
+      margin: Number(margin.toFixed(2)),
+    };
+  }
+
+  /**
+   * Computes a normalized textual similarity (0..1) between spoken text and a specific Bible verse
+   * across KJV, BSB, WEB, FBV, and the preferred translation.
+   */
+  computeVerseSimilarity(
+    spokenText: string,
+    book: string,
+    chapter: number,
+    verse: number,
+    preferredTranslation = 'KJV'
+  ): number {
+    const cleaned = this.stripSpokenRefAndPreamble(spokenText || '')
+      .toLowerCase()
+      .replace(/[^a-z0-9\s]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const spokenWords = normalizeWordingWords(cleaned);
+    if (spokenWords.length < 3) return 0;
+
+    const queryConcepts: string[][] = [];
+    const seenPrimary = new Set<string>();
+    for (const w of spokenWords) {
+      const grp = expandTokenToConceptGroup(w);
+      if (grp.length > 0 && !seenPrimary.has(grp[0])) {
+        seenPrimary.add(grp[0]);
+        queryConcepts.push(grp);
+      }
+    }
+    const queryStems = queryConcepts.map((g) => g[0]);
+    const codes = Array.from(new Set([preferredTranslation, 'KJV', 'BSB', 'WEB', 'FBV']));
+    let best = 0;
+
+    for (const code of codes) {
+      const vText =
+        this.lookupExactInstalledVerseText(book, chapter, verse, code) ||
+        this.lookupVerse(book, chapter, verse, code)?.text;
+      if (!vText) continue;
+      const vNorm = vText.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
+      if (cleaned.length >= 16 && spokenWords.length >= 4 && vNorm.includes(cleaned)) {
+        return 0.96;
+      }
+      const vWords = normalizeWordingWords(vNorm);
+      const { wordDice } = computeWindowWordingScore(spokenWords, vWords);
+      const { tokens } = this.tokenizeForIndex(vNorm);
+      const vTokenSet = new Set(tokens);
+      let matched = 0;
+      for (const grp of queryConcepts) {
+        if (grp.some((t) => vTokenSet.has(t))) matched++;
+      }
+      const conceptCov = queryConcepts.length > 0 ? matched / queryConcepts.length : 0;
+      const vStems = vWords.map((w) => stemBibleToken(w)).filter((w) => w.length >= 3);
+      const orderRatio = computeOrderedStemRatio(queryStems, vStems);
+      const sim = conceptCov * 0.45 + orderRatio * 0.25 + wordDice * 0.3;
+      if (sim > best) best = sim;
+    }
+    return Number(Math.min(0.99, best).toFixed(2));
   }
 
   getTranslationCatalog(): Array<{
@@ -774,10 +1122,13 @@ export class VerifiedBibleStore {
       out = out.replace(new RegExp(`\\b${word}\\b`, 'g'), String(num));
     }
 
-    // Handle "chapter 3, from verse 16" or "chapter 3 verse 16"
-    out = out.replace(/\bchapters?\s+(\d{1,3})\s*,?\s*(?:from\s+)?verses?\s+(\d{1,3})/gi, '$1:$2');
-    out = out.replace(/\bchapters?\s+(\d{1,3})/gi, '$1:1');
-    out = out.replace(/\bverses?\s+(\d{1,3})/gi, ':$1');
+    // Handle "chapter 3, from verse 16", "chapter number one verse 28", or "chapter 3 verse 16"
+    out = out.replace(
+      /\bchapters?\s+(?:(?:number|no\.?)\s+)?(\d{1,3})\s*,?\s*(?:from\s+)?verses?\s+(?:(?:number|no\.?)\s+)?(\d{1,3})/gi,
+      '$1:$2'
+    );
+    out = out.replace(/\bchapters?\s+(?:(?:number|no\.?)\s+)?(\d{1,3})/gi, '$1:1');
+    out = out.replace(/\bverses?\s+(?:(?:number|no\.?)\s+)?(\d{1,3})/gi, ':$1');
     return out;
   }
 
@@ -840,9 +1191,8 @@ export class VerifiedBibleStore {
       return null;
     }
 
-    // For licensed translations without custom import, fallback locally to BSB/KJV with transparent label
-    const preferredFallbackCode =
-      ['NLT', 'MSG', 'CSB', 'NET'].includes(translation.toUpperCase()) ? 'BSB' : 'KJV';
+    // For licensed translations without custom import, fallback locally to closest installed Bible with transparent label
+    const preferredFallbackCode = LICENSED_FALLBACK_MAP[translation.toUpperCase()] || 'KJV';
     const bundledFallback =
       this.lookupInOfflinePack(canonicalBook, chapter, verse, preferredFallbackCode) ||
       this.lookupInOfflinePack(canonicalBook, chapter, verse, 'KJV');
@@ -893,9 +1243,9 @@ export class VerifiedBibleStore {
       (c) => c.code.toLowerCase() === translation.toLowerCase()
     );
 
-    // If it's a licensed unimported translation, return immediate local fallback from bundled BSB/KJV (<2ms)
+    // If it's a licensed unimported translation, return immediate local fallback from closest bundled Bible (<2ms)
     if (catalogEntry && !catalogEntry.publicDomainApiSlug && !this.offlinePackCounts[catalogEntry.code]) {
-      const fbCode = ['NLT', 'MSG', 'CSB', 'NET'].includes(catalogEntry.code) ? 'BSB' : 'KJV';
+      const fbCode = LICENSED_FALLBACK_MAP[catalogEntry.code.toUpperCase()] || 'KJV';
       const bundledFb =
         this.lookupInOfflinePack(canonicalBook, chapter, verse, fbCode) ||
         this.lookupInOfflinePack(canonicalBook, chapter, verse, 'KJV');
@@ -1095,9 +1445,11 @@ export class VerifiedBibleStore {
 
     const kjvPack = this.getOfflinePack('KJV');
     const bsbPack = this.getOfflinePack('BSB');
+    const webPack = this.getOfflinePack('WEB');
+    const fbvPack = this.getOfflinePack('FBV');
     const entryMap = new Map<string, QuoteIndexEntry>();
 
-    const ingestVerse = (book: string, chapter: number, verse: number, text: string, isBsb: boolean) => {
+    const ingestVerse = (book: string, chapter: number, verse: number, text: string, slot: 'kjv' | 'bsb' | 'other') => {
       const key = `${book}|${chapter}|${verse}`;
       let entry = entryMap.get(key);
       if (!entry) {
@@ -1107,44 +1459,55 @@ export class VerifiedBibleStore {
           verse,
           kjvLower: '',
           bsbLower: '',
+          variantsLower: [],
           tokenSet: new Set<string>(),
           bigrams: new Set<string>(),
         };
         entryMap.set(key, entry);
       }
       const normText = text.toLowerCase().replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
-      if (isBsb) entry.bsbLower = normText;
-      else if (!entry.kjvLower) entry.kjvLower = normText;
+      if (!normText) return;
+      if (slot === 'bsb') entry.bsbLower = normText;
+      else if (slot === 'kjv' && !entry.kjvLower) entry.kjvLower = normText;
+      if (!entry.variantsLower.includes(normText)) {
+        entry.variantsLower.push(normText);
+      }
 
       const { tokens, bigrams } = this.tokenizeForIndex(text);
       for (const t of tokens) entry.tokenSet.add(t);
       for (const b of bigrams) entry.bigrams.add(b);
     };
 
-    if (kjvPack) {
-      for (const [bName, chapters] of Object.entries(kjvPack)) {
+    const ingestPack = (pack: OfflineBibleMap | null, slot: 'kjv' | 'bsb' | 'other') => {
+      if (!pack) return;
+      for (const [bName, chapters] of Object.entries(pack)) {
         for (const [cNum, versesObj] of Object.entries(chapters)) {
           for (const [vNum, vText] of Object.entries(versesObj)) {
-            ingestVerse(bName, Number(cNum), Number(vNum), vText, false);
+            ingestVerse(bName, Number(cNum), Number(vNum), vText, slot);
           }
         }
       }
-    }
+    };
 
-    if (bsbPack) {
-      for (const [bName, chapters] of Object.entries(bsbPack)) {
-        for (const [cNum, versesObj] of Object.entries(chapters)) {
-          for (const [vNum, vText] of Object.entries(versesObj)) {
-            ingestVerse(bName, Number(cNum), Number(vNum), vText, true);
-          }
-        }
-      }
-    }
+    ingestPack(kjvPack, 'kjv');
+    ingestPack(bsbPack, 'bsb');
+    ingestPack(webPack, 'other');
+    ingestPack(fbvPack, 'other');
 
-    // Also include custom/seeded English verses
+    // Also include custom/seeded English verses (including user-imported licensed Bibles)
     for (const v of this.verses) {
-      if (['KJV', 'WEB', 'ASV', 'BBE', 'BSB', 'DBY', 'YLT'].includes(v.translation)) {
-        ingestVerse(v.book, v.chapter, v.verse, v.text, v.translation === 'BSB');
+      if (
+        ['KJV', 'WEB', 'ASV', 'BBE', 'BSB', 'DBY', 'YLT', 'FBV', 'MKJV', 'NIV', 'ESV', 'NKJV', 'NLT', 'AMP', 'NASB', 'CSB', 'NET', 'RSV', 'MSG'].includes(
+          v.translation.toUpperCase()
+        )
+      ) {
+        ingestVerse(
+          v.book,
+          v.chapter,
+          v.verse,
+          v.text,
+          v.translation === 'BSB' ? 'bsb' : v.translation === 'KJV' ? 'kjv' : 'other'
+        );
       }
     }
 
@@ -1246,10 +1609,12 @@ export class VerifiedBibleStore {
       verbatim: boolean;
     }> = [
       { pattern: /\bif\s+god\s+(?:be|is)\s+for\s+us\b/i, book: 'Romans', chapter: 8, verse: 31, score: 0.99, kw: 4, verbatim: true },
-      { pattern: /\b(?:do\s+not|don'?t)\s+be\s+anxious\s+(?:for|about)\s+(?:anything|nothing)\b|\bbe\s+anxious\s+for\s+nothing\b/i, book: 'Philippians', chapter: 4, verse: 6, score: 0.99, kw: 4, verbatim: true },
+      { pattern: /\bbe\s+anxious\s+for\s+nothing\b/i, book: 'Philippians', chapter: 4, verse: 6, score: 0.99, kw: 4, verbatim: true },
+      { pattern: /\b(?:do\s+not|don'?t)\s+be\s+anxious\s+(?:for|about)\s+(?:anything|nothing)\b/i, book: 'Philippians', chapter: 4, verse: 6, score: 0.87, kw: 4, verbatim: false },
       { pattern: /\bnot\s+by\s+might\s*,?\s*nor\s+by\s+power\b/i, book: 'Zechariah', chapter: 4, verse: 6, score: 0.99, kw: 4, verbatim: true },
-      { pattern: /\bthe\s+lord\s+is\s+my\s+shep(?:her|ar|er)d\b/i, book: 'Psalms', chapter: 23, verse: 1, score: 0.99, kw: 4, verbatim: true },
-      { pattern: /\bfor\s+god\s+so\s+loved\s+the\s+world\b|\bgod\s+loved\s+the\s+world\s+so\s+much\b/i, book: 'John', chapter: 3, verse: 16, score: 0.99, kw: 5, verbatim: true },
+      { pattern: /\bthe\s+lord\s+is\s+my\s+shep(?:her|ar|er)d\b|\bjehovah\s+is\s+my\s+shep(?:her|ar|er)d\b/i, book: 'Psalms', chapter: 23, verse: 1, score: 0.99, kw: 4, verbatim: true },
+      { pattern: /\bfor\s+god\s+so\s+loved\s+the\s+world\b/i, book: 'John', chapter: 3, verse: 16, score: 0.99, kw: 5, verbatim: true },
+      { pattern: /\bgod\s+loved\s+the\s+world\s+so\s+much\b/i, book: 'John', chapter: 3, verse: 16, score: 0.88, kw: 5, verbatim: false },
       { pattern: /\bi\s+can\s+do\s+(?:all\s+things|everything)\s+through\s+christ\b/i, book: 'Philippians', chapter: 4, verse: 13, score: 0.99, kw: 4, verbatim: true },
       { pattern: /\bno\s+wea?pons?\s+formed\s+against\s+(?:thee|you|me|us)\b/i, book: 'Isaiah', chapter: 54, verse: 17, score: 0.99, kw: 4, verbatim: true },
       { pattern: /\bby\s+his\s+(?:stripes|wounds)\s+(?:we|you)\s+(?:are|were)\s+healed\b/i, book: 'Isaiah', chapter: 53, verse: 5, score: 0.99, kw: 4, verbatim: true },
@@ -1306,6 +1671,7 @@ export class VerifiedBibleStore {
           canonicalHits.push({
             ...rec,
             score: rule.score,
+            textualSimilarity: rule.score,
             matchedKeywords: rule.kw,
             matchType: rule.verbatim ? 'verbatim_quote' : 'paraphrase_quote',
           });
@@ -1319,13 +1685,16 @@ export class VerifiedBibleStore {
         query
       );
 
-    // Avoid surfacing Bible suggestions on casual everyday greetings/chatter
+    // Avoid surfacing Bible suggestions on casual everyday greetings or church logistics chatter
     if (
       strictLive &&
       !isFamousShortPhrase &&
-      /^(?:good\s+(?:morning|afternoon|evening)|hello|hi\s+everyone|welcome\s+(?:everyone|to|back)|thank\s+you(?:\s+very\s+much|\s+jesus|\s+lord)?|how\s+are\s+you|please\s+(?:be\s+seated|sit\s+down|stand\s+up)|clap\s+your\s+hands|hallelujah|praise\s+the\s+lord|god\s+bless\s+you|amen|check\s+one\s+two|testing\s+testing)[\s.!?,]*$/i.test(
+      (/^(?:good\s+(?:morning|afternoon|evening)|hello|hi\s+everyone|welcome\s+(?:everyone|to|back)|thank\s+you(?:\s+very\s+much|\s+jesus|\s+lord)?|how\s+are\s+you|please\s+(?:be\s+seated|sit\s+down|stand\s+up)|clap\s+your\s+hands|hallelujah|praise\s+the\s+lord|god\s+bless\s+you|amen|check\s+one\s+two|testing\s+testing)[\s.!?,]*$/i.test(
         query.trim()
-      )
+      ) ||
+        /\b(?:parking\s+lot|sound\s+check|microphones?|restrooms?|washrooms?|air\s+condition(?:ing|er)?|turn\s+off\s+your\s+phones?|phones?\s+on\s+silent|happy\s+birthday|camera\s+\d|livestream|live\s+stream|zoom\s+link|wi-?fi\s+password|projection\s+team|media\s+team|can\s+you\s+hear\s+me|ushers?\s+please)\b/i.test(
+          query
+        ))
     ) {
       return [];
     }
@@ -1411,10 +1780,11 @@ export class VerifiedBibleStore {
     const cleanedWords = cleanedQuery.split(' ').filter(Boolean);
     const embeddedWindows: string[] = [];
     if (cleanedWords.length >= 6) {
-      const winSize = 5;
+      const winSize = cleanedWords.length >= 10 ? 7 : 5;
+      const minChars = winSize === 7 ? 30 : 22;
       for (let i = 0; i <= cleanedWords.length - winSize; i++) {
         const w = cleanedWords.slice(i, i + winSize).join(' ');
-        if (w.length >= 22) embeddedWindows.push(w);
+        if (w.length >= minChars) embeddedWindows.push(w);
       }
     }
 
@@ -1483,11 +1853,18 @@ export class VerifiedBibleStore {
         if (entry.bigrams.has(bg)) bigramHits++;
       }
 
-      const exactSubstring =
-        (cleanedQuery.length >= 11 &&
-          (entry.kjvLower.includes(cleanedQuery) || entry.bsbLower.includes(cleanedQuery))) ||
-        (embeddedWindows.length > 0 &&
-          embeddedWindows.some((win) => entry.kjvLower.includes(win) || entry.bsbLower.includes(win)));
+      const variants =
+        entry.variantsLower.length > 0
+          ? entry.variantsLower
+          : [entry.kjvLower, entry.bsbLower].filter(Boolean);
+      const fullExact =
+        ((cleanedQuery.length >= 16 && cleanedWords.length >= 4) ||
+          (isFamousShortPhrase && cleanedQuery.length >= 10)) &&
+        variants.some((v) => v.includes(cleanedQuery));
+      const embeddedExact =
+        embeddedWindows.length > 0 &&
+        embeddedWindows.some((win) => variants.some((v) => v.includes(win)));
+      const exactSubstring = fullExact || embeddedExact;
 
       const conceptCoverage = matchedCount / Math.max(1, conceptGroups.length);
       const idfCoverage = totalQueryIdf > 0 ? matchedIdf / totalQueryIdf : conceptCoverage;
@@ -1495,33 +1872,60 @@ export class VerifiedBibleStore {
         conceptGroups.length > 1
           ? Math.min(1, bigramHits / Math.max(1, conceptGroups.length - 1))
           : 0;
-      const exactBonus = (exactStemHits / Math.max(1, conceptGroups.length)) * 0.08;
+
+      // Reject generic everyday sentences that merely share a few common biblical-sounding words
+      if (strictLive && !isFamousShortPhrase && !exactSubstring) {
+        if (matchedIdf < 7.8) continue;
+        if (conceptGroups.length >= 5 && conceptCoverage < 0.48) continue;
+      }
+
+      // Measure actual sliding-window wording overlap & ordered stem preservation across installed variants
+      const queryStems = conceptGroups.map((g) => g[0]);
+      let bestExactDice = 0;
+      let bestOrderRatio = 0;
+      for (let vi = 0; vi < variants.length; vi++) {
+        const vWords = variants[vi].split(' ').filter(Boolean);
+        const { wordDice } = computeWindowWordingScore(cleanedWords, vWords);
+        if (wordDice > bestExactDice) bestExactDice = wordDice;
+        if (bestOrderRatio < 1) {
+          const vStems = vWords.map((w) => stemBibleToken(w)).filter((w) => w.length >= 3);
+          const ord = computeOrderedStemRatio(queryStems, vStems);
+          if (ord > bestOrderRatio) bestOrderRatio = ord;
+        }
+      }
+
       const verseCoverageBonus = Math.min(
-        0.12,
-        (matchedCount / Math.max(6, entry.tokenSet.size)) * 0.25
+        0.1,
+        (matchedCount / Math.max(6, entry.tokenSet.size)) * 0.22
       );
 
       let score =
-        conceptCoverage * 0.44 +
-        idfCoverage * 0.26 +
-        bigramRatio * 0.18 +
-        exactBonus +
-        verseCoverageBonus +
-        (exactSubstring ? 0.18 : 0);
+        conceptCoverage * 0.36 +
+        idfCoverage * 0.24 +
+        bigramRatio * 0.16 +
+        bestOrderRatio * 0.14 +
+        bestExactDice * 0.1 +
+        verseCoverageBonus * 0.4;
 
-      if (exactSubstring && matchedCount >= 3) {
-        score = Math.max(score, 0.91);
+      if (exactSubstring && (matchedCount >= 3 || isFamousShortPhrase)) {
+        score = Math.max(score, 0.92);
       }
 
       if (strictLive && conceptGroups.length <= 4 && bigramHits === 0 && !exactSubstring) {
-        if (idfCoverage < 0.72) score *= 0.82;
+        if (idfCoverage < 0.72) score *= 0.8;
       }
 
       const isCanonical = canonicalPrioritySet.has(`${entry.book}|${entry.chapter}|${entry.verse}`);
-      const isVerbatim = exactSubstring || (conceptCoverage >= 0.82 && bigramRatio >= 0.5);
+      const isVerbatim =
+        fullExact ||
+        (embeddedExact && (cleanedWords.length <= 9 || bestExactDice >= 0.78)) ||
+        (cleanedWords.length >= 6 &&
+          conceptCoverage >= 0.9 &&
+          bigramRatio >= 0.72 &&
+          bestExactDice >= 0.8);
       const rawScore = score + (exactSubstring ? 0.15 : 0) + (isCanonical ? 0.025 : 0);
       const clamped = Math.min(0.99, Number(score.toFixed(2)));
-      const minThreshold = strictLive ? 0.48 : 0.36;
+      const minThreshold = strictLive ? 0.52 : 0.36;
       if (clamped >= minThreshold) {
         scored.push({
           entry,
@@ -1563,6 +1967,7 @@ export class VerifiedBibleStore {
         results.push({
           ...rec,
           score: item.score,
+          textualSimilarity: item.score,
           matchedKeywords: item.matchedKeywords,
           matchType: item.verbatim ? 'verbatim_quote' : 'paraphrase_quote',
         });

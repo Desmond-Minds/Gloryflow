@@ -1,11 +1,22 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { BookOpen, Check, Download, FileText, Quote, Sparkles, X } from 'lucide-react';
-import type { AnnouncementItem, ProjectionSlide, SermonState } from '../../shared/types.ts';
+import type {
+  AIEngineMode,
+  AnnouncementItem,
+  ProjectionSlide,
+  ProviderModelOption,
+  SermonState,
+} from '../../shared/types.ts';
 
 interface SermonStudioViewProps {
   sermon: SermonState;
   announcements: AnnouncementItem[];
   churchName: string;
+  engineMode: AIEngineMode;
+  providers: ProviderModelOption[];
+  selectedModelId?: string;
+  onSelectModel?: (id: string) => void;
+  onSwitchToOffline?: () => void;
   onQuoteStatus: (id: string, status: 'approved' | 'projected' | 'dismissed') => Promise<void>;
   onAnnouncementStatus: (id: string, status: AnnouncementItem['status']) => Promise<void>;
   onCreateAnnouncement: (item: Partial<AnnouncementItem>) => Promise<void>;
@@ -18,6 +29,11 @@ export function SermonStudioView({
   sermon,
   announcements,
   churchName,
+  engineMode,
+  providers,
+  selectedModelId,
+  onSelectModel,
+  onSwitchToOffline,
   onQuoteStatus,
   onAnnouncementStatus,
   onCreateAnnouncement,
@@ -27,6 +43,9 @@ export function SermonStudioView({
 }: SermonStudioViewProps) {
   const [titleInput, setTitleInput] = useState(sermon.title);
   const [speakerInput, setSpeakerInput] = useState(sermon.speaker);
+  const [modelChoice, setModelChoice] = useState<string>(() =>
+    engineMode === 'offline' ? 'ollama-local-llm' : selectedModelId || 'auto'
+  );
   const [recapDraft, setRecapDraft] = useState<{
     centralMessage: string;
     closingMessage: string;
@@ -35,7 +54,25 @@ export function SermonStudioView({
     providerUsed?: string;
   } | null>(null);
   const [generatingRecap, setGeneratingRecap] = useState(false);
+  const [failoverNote, setFailoverNote] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [showOfflineOffer, setShowOfflineOffer] = useState(false);
+  const abortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (engineMode === 'offline') {
+      setModelChoice((cur) =>
+        cur === 'local-offline-extractive' || cur === 'ollama-local-llm' ? cur : 'ollama-local-llm'
+      );
+      setShowOfflineOffer(false);
+    }
+  }, [engineMode]);
 
   // Add Announcement form
   const [annTitle, setAnnTitle] = useState('');
@@ -44,28 +81,68 @@ export function SermonStudioView({
   const [annVenue, setAnnVenue] = useState('');
   const [annSummary, setAnnSummary] = useState('');
 
-  async function handleGenerateRecap() {
+  function handleCancelRecap() {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    setGeneratingRecap(false);
+    setErrorMsg('Recap generation cancelled.');
+  }
+
+  async function handleGenerateRecap(overrideModel?: string) {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const timeoutId = setTimeout(() => controller.abort(), 50_000);
+
     setGeneratingRecap(true);
     setErrorMsg(null);
+    setFailoverNote(null);
+    setShowOfflineOffer(false);
+
     try {
-      const resp = await fetch('/api/ai/sermon-recap', { method: 'POST' });
-      const data = (await resp.json()) as {
+      const chosen = overrideModel || modelChoice;
+      const resp = await fetch('/api/ai/sermon-recap', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
+        body: JSON.stringify({ modelId: chosen }),
+      });
+      const raw = await resp.text();
+      let data: {
         recap?: typeof recapDraft;
         providerUsed?: string;
+        failoverNote?: string;
+        allOnlineFailed?: boolean;
         error?: string;
-      };
+      } = {};
+      try {
+        data = JSON.parse(raw);
+      } catch {
+        data = { error: `Unexpected server response (HTTP ${resp.status}).` };
+      }
+
       if (!resp.ok) {
-        setErrorMsg(data.error || 'Failed to generate sermon recap');
+        setErrorMsg(data.error || 'Failed to generate sermon recap.');
+        if (data.allOnlineFailed && onSwitchToOffline) {
+          setShowOfflineOffer(true);
+        }
       } else if (data.recap) {
         setRecapDraft({
           ...data.recap,
           providerUsed: data.providerUsed || data.recap.providerUsed,
         });
+        if (data.failoverNote) setFailoverNote(data.failoverNote);
         await onRefreshState();
       }
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Recap generation error');
+      if ((err as { name?: string })?.name === 'AbortError') {
+        setErrorMsg('Sermon recap timed out or was cancelled. Try a faster model or Offline Mode.');
+      } else {
+        setErrorMsg(err instanceof Error ? err.message : 'Recap generation error');
+      }
     } finally {
+      clearTimeout(timeoutId);
+      if (abortRef.current === controller) abortRef.current = null;
       setGeneratingRecap(false);
     }
   }
@@ -179,24 +256,74 @@ export function SermonStudioView({
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-white/8">
-            <button
-              type="button"
-              disabled={generatingRecap}
-              onClick={handleGenerateRecap}
-              className="px-3.5 py-2 rounded-md bg-[#D4A853] hover:bg-[#e1b96b] text-[#0B0D11] text-xs font-semibold inline-flex items-center gap-1.5"
-            >
-              <Sparkles className="w-3.5 h-3.5" />
-              {generatingRecap ? 'Synthesizing Final Recap…' : 'Generate Final Sermon Recap'}
-            </button>
-            <button
-              type="button"
-              onClick={projectRecapSlide}
-              className="px-3.5 py-2 rounded-md bg-white/10 hover:bg-white/15 text-white text-xs font-medium"
-            >
-              Project Recap Slide
-            </button>
-            {errorMsg && <span className="text-xs text-red-400">{errorMsg}</span>}
+          <div className="space-y-2 pt-2 border-t border-white/8">
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                aria-label="Summarizer Model"
+                value={modelChoice}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setModelChoice(next);
+                  onSelectModel?.(next);
+                }}
+                className="bg-[#0B0D11] border border-white/10 rounded-md px-2.5 py-2 text-xs text-neutral-200 max-w-[260px]"
+              >
+                <option value="auto">Auto Online Failover</option>
+                {providers
+                  .filter((p) => p.categories.includes('sermon_intelligence'))
+                  .map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.label}
+                      {p.requiresOnline && !p.configured ? ' (Key not set)' : ''}
+                    </option>
+                  ))}
+              </select>
+              <button
+                type="button"
+                disabled={generatingRecap}
+                onClick={() => void handleGenerateRecap()}
+                className="px-3.5 py-2 rounded-md bg-[#D4A853] hover:bg-[#e1b96b] text-[#0B0D11] text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-60"
+              >
+                <Sparkles className="w-3.5 h-3.5" />
+                {generatingRecap ? 'Synthesizing Final Recap…' : 'Generate Final Sermon Recap'}
+              </button>
+              {generatingRecap && (
+                <button
+                  type="button"
+                  onClick={handleCancelRecap}
+                  className="px-3 py-2 rounded-md bg-red-600/20 hover:bg-red-600/30 border border-red-500/30 text-red-200 text-xs font-semibold"
+                >
+                  Cancel
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={projectRecapSlide}
+                className="px-3.5 py-2 rounded-md bg-white/10 hover:bg-white/15 text-white text-xs font-medium"
+              >
+                Project Recap Slide
+              </button>
+            </div>
+            {failoverNote && <p className="text-xs text-amber-300">{failoverNote}</p>}
+            {errorMsg && (
+              <div className="flex flex-wrap items-center gap-2 text-xs text-red-400">
+                <span>{errorMsg}</span>
+                {showOfflineOffer && onSwitchToOffline && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowOfflineOffer(false);
+                      setErrorMsg(null);
+                      setModelChoice('local-offline-extractive');
+                      onSwitchToOffline();
+                    }}
+                    className="px-2.5 py-1 rounded bg-[#D4A853] hover:bg-[#e1b96b] text-[#0B0D11] text-[11px] font-semibold"
+                  >
+                    Switch to Offline Mode
+                  </button>
+                )}
+              </div>
+            )}
           </div>
 
           {recapDraft && (

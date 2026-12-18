@@ -1,5 +1,14 @@
-import { useEffect, useState } from 'react';
-import { BookMarked, ChevronLeft, ChevronRight, Download, Search, Upload } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  BookMarked,
+  CheckCircle2,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  ChevronUp,
+  FileUp,
+  Search,
+} from 'lucide-react';
 import type {
   BibleTranslationCatalogItem,
   BibleVerseRecord,
@@ -39,11 +48,20 @@ export function ScriptureView({
   const [results, setResults] = useState<Array<BibleVerseRecord & { score: number }>>([]);
   const [showImport, setShowImport] = useState(false);
   const [showOfflinePacks, setShowOfflinePacks] = useState(false);
-  const [downloadingCode, setDownloadingCode] = useState<string | null>(null);
+  const [showLicensedSection, setShowLicensedSection] = useState(false);
   const [importFormat, setImportFormat] = useState<'json' | 'csv' | 'usfm' | 'osis'>('csv');
   const [importTransName, setImportTransName] = useState('NIV');
   const [importContent, setImportContent] = useState('');
+  const [importFileName, setImportFileName] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const { installedBibles, licensedBibles, totalOfflineVerses } = useMemo(() => {
+    const installed = bibleCatalog.filter((b) => b.cachedVerseCount >= 1000);
+    const licensed = bibleCatalog.filter((b) => b.cachedVerseCount < 1000);
+    const total = installed.reduce((sum, b) => sum + b.cachedVerseCount, 0);
+    return { installedBibles: installed, licensedBibles: licensed, totalOfflineVerses: total };
+  }, [bibleCatalog]);
 
   async function searchBible(q = query, t = translation) {
     const resp = await fetch('/api/bible/search', {
@@ -55,32 +73,27 @@ export function ScriptureView({
     setResults(data.results || []);
   }
 
-  async function downloadPack(code: string) {
-    setDownloadingCode(code);
-    setStatusMsg(null);
-    try {
-      const resp = await fetch('/api/bible/download-pack', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ translationCode: code }),
-      });
-      const data = (await resp.json()) as {
-        translation?: string;
-        versesAdded?: number;
-        totalCached?: number;
-        error?: string;
-      };
-      if (!resp.ok) {
-        setStatusMsg(data.error || 'Failed to cache offline Bible pack');
-      } else {
-        setStatusMsg(
-          `Cached ${data.versesAdded ?? 0} new verses for ${data.translation} (${data.totalCached ?? 0} total offline verses ready).`
-        );
-        await onRefreshState();
-      }
-    } finally {
-      setDownloadingCode(null);
+  async function handleSelectImportFile(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (file.name.toLowerCase().endsWith('.svg')) {
+      setStatusMsg('SVG files are not supported for Bible imports.');
+      return;
     }
+    if (file.size > 12 * 1024 * 1024) {
+      setStatusMsg('Bible file exceeds the 12 MB upload limit.');
+      return;
+    }
+    const ext = file.name.split('.').pop()?.toLowerCase() || '';
+    if (ext === 'json') setImportFormat('json');
+    else if (ext === 'usfm' || ext === 'sfm') setImportFormat('usfm');
+    else if (ext === 'osis' || ext === 'xml') setImportFormat('osis');
+    else setImportFormat('csv');
+    const text = await file.text();
+    setImportContent(text);
+    setImportFileName(file.name);
+    setStatusMsg(`Loaded ${file.name} — review the translation code and click Import Verses.`);
   }
 
   async function projectVerse(v: BibleVerseRecord, target: 'live' | 'preview') {
@@ -166,10 +179,12 @@ export function ScriptureView({
           <div>
             <h2 className="text-sm font-semibold text-white inline-flex items-center gap-2">
               <BookMarked className="w-4 h-4 text-[#D4A853]" />
-              Verified Bible Intelligence Studio ({bibleCatalog.length || translations.length} Models)
+              Verified Bible Library ({installedBibles.length || translations.length} Installed Offline)
             </h2>
             <p className="text-xs text-neutral-400 mt-0.5">
-              All projected scripture text is retrieved verbatim from local offline caches or verified Bible files — never AI-synthesized.
+              {installedBibles.length > 0
+                ? `${installedBibles.length} full Bibles (${totalOfflineVerses.toLocaleString()} verses) are already installed offline — ready to search and project with no import needed.`
+                : 'All projected scripture text is retrieved verbatim from local offline Bibles — never AI-synthesized.'}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -187,18 +202,10 @@ export function ScriptureView({
             <button
               type="button"
               onClick={() => setShowOfflinePacks(!showOfflinePacks)}
-              className="px-3 py-1.5 rounded-md bg-white/5 hover:bg-white/10 border border-white/10 text-xs text-white inline-flex items-center gap-1.5 whitespace-nowrap"
+              className="px-3 py-1.5 rounded-md bg-emerald-950/35 hover:bg-emerald-900/40 border border-emerald-500/35 text-xs text-emerald-100 inline-flex items-center gap-1.5 whitespace-nowrap"
             >
-              <Download className="w-3.5 h-3.5 text-[#D4A853]" />
-              Offline Bible Packs ({bibleCatalog.length})
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowImport(!showImport)}
-              className="px-3 py-1.5 rounded-md bg-white/5 hover:bg-white/10 border border-white/10 text-xs text-white inline-flex items-center gap-1.5 whitespace-nowrap"
-            >
-              <Upload className="w-3.5 h-3.5" />
-              Import USFM / OSIS / CSV
+              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+              Offline Bibles ({installedBibles.length || translations.length} Ready)
             </button>
           </div>
         </div>
@@ -226,11 +233,32 @@ export function ScriptureView({
               onChange={(e) => setTranslation(e.target.value)}
               className="w-full bg-[#0B0D11] border border-white/10 rounded-md px-2.5 py-2 text-xs text-white"
             >
-              {translations.map((t) => (
-                <option key={t} value={t}>
-                  Primary: {t}
-                </option>
-              ))}
+              {installedBibles.length > 0 ? (
+                <>
+                  <optgroup label={`Installed Offline (${installedBibles.length})`}>
+                    {installedBibles.map((b) => (
+                      <option key={b.code} value={b.code}>
+                        Primary: {b.code}
+                      </option>
+                    ))}
+                  </optgroup>
+                  {licensedBibles.length > 0 && (
+                    <optgroup label="Licensed (Optional / Fallback)">
+                      {licensedBibles.map((b) => (
+                        <option key={b.code} value={b.code}>
+                          Primary: {b.code}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                </>
+              ) : (
+                translations.map((t) => (
+                  <option key={t} value={t}>
+                    Primary: {t}
+                  </option>
+                ))
+              )}
             </select>
           </div>
           <div className="md:col-span-2">
@@ -239,11 +267,32 @@ export function ScriptureView({
               onChange={(e) => setSecondaryTranslation(e.target.value)}
               className="w-full bg-[#0B0D11] border border-white/10 rounded-md px-2.5 py-2 text-xs text-white"
             >
-              {translations.map((t) => (
-                <option key={t} value={t}>
-                  Parallel: {t}
-                </option>
-              ))}
+              {installedBibles.length > 0 ? (
+                <>
+                  <optgroup label={`Installed Offline (${installedBibles.length})`}>
+                    {installedBibles.map((b) => (
+                      <option key={b.code} value={b.code}>
+                        Parallel: {b.code}
+                      </option>
+                    ))}
+                  </optgroup>
+                  {licensedBibles.length > 0 && (
+                    <optgroup label="Licensed (Optional / Fallback)">
+                      {licensedBibles.map((b) => (
+                        <option key={b.code} value={b.code}>
+                          Parallel: {b.code}
+                        </option>
+                      ))}
+                    </optgroup>
+                  )}
+                </>
+              ) : (
+                translations.map((t) => (
+                  <option key={t} value={t}>
+                    Parallel: {t}
+                  </option>
+                ))
+              )}
             </select>
           </div>
           <div className="md:col-span-2">
@@ -278,64 +327,115 @@ export function ScriptureView({
       </section>
 
       {showOfflinePacks && (
-        <section className="bg-[#12151D] border border-[#D4A853]/40 rounded-lg p-4 space-y-3">
-          <div className="flex items-center justify-between">
+        <section className="bg-[#12151D] border border-emerald-500/35 rounded-lg p-4 space-y-4">
+          <div className="flex items-start justify-between gap-3">
             <div>
               <h3 className="text-sm font-semibold text-white">
-                24 Bible Translation Models & Offline Cache Packs
+                Installed Offline ({installedBibles.length} Ready — No Import Needed)
               </h3>
               <p className="text-xs text-neutral-400">
-                Public-domain packs cache full core service chapters locally for zero-latency offline projection; licensed translations (NIV, ESV, NKJV, NLT, AMP, etc.) accept USFM/OSIS/CSV imports or fall back to KJV/WEB.
+                All {installedBibles.length} public-domain and open-licensed Bibles ({totalOfflineVerses.toLocaleString()} verses total) are built directly into the app for instant offline projection. Click Use on any translation to search it immediately.
               </p>
             </div>
             <button
               type="button"
               onClick={() => setShowOfflinePacks(false)}
-              className="text-xs text-neutral-400 hover:text-white"
+              className="text-xs text-neutral-400 hover:text-white shrink-0"
             >
               Close
             </button>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 max-h-[320px] overflow-y-auto pr-1">
-            {bibleCatalog.map((item) => (
-              <div
-                key={item.code}
-                className="bg-[#0B0D11] border border-white/10 rounded-md p-2.5 flex items-center justify-between gap-2"
-              >
-                <div className="min-w-0">
-                  <p className="text-xs font-semibold text-white truncate">
-                    {item.code} · {item.language}
-                  </p>
-                  <p className="text-[11px] text-neutral-400 truncate">{item.name}</p>
-                  <p className="text-[10px] font-mono-tabular text-[#D4A853]">
-                    {item.cachedVerseCount} verses offline
-                  </p>
-                </div>
-                {item.isPublicDomainAutoFetch ? (
-                  <button
-                    type="button"
-                    disabled={downloadingCode === item.code}
-                    onClick={() => downloadPack(item.code)}
-                    className="px-2.5 py-1 rounded bg-[#D4A853] hover:bg-[#e1b96b] text-[#0B0D11] text-[11px] font-semibold shrink-0"
-                  >
-                    {downloadingCode === item.code ? 'Caching…' : 'Cache Pack'}
-                  </button>
-                ) : (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 max-h-[340px] overflow-y-auto pr-1">
+            {installedBibles.map((item) => {
+              const isActive = translation === item.code;
+              return (
+                <div
+                  key={item.code}
+                  className={`bg-[#0B0D11] border rounded-md p-2.5 flex items-center justify-between gap-2 ${
+                    isActive ? 'border-[#D4A853]/70' : 'border-white/10'
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <p className="text-xs font-semibold text-white truncate">
+                      {item.code} · {item.language}
+                    </p>
+                    <p className="text-[11px] text-neutral-400 truncate">{item.name}</p>
+                    <p className="text-[10px] font-mono-tabular text-emerald-400">
+                      Installed · {item.cachedVerseCount.toLocaleString()} verses
+                    </p>
+                  </div>
                   <button
                     type="button"
                     onClick={() => {
-                      setImportTransName(item.code);
-                      setShowImport(true);
+                      setTranslation(item.code);
+                      if (query.trim()) void searchBible(query, item.code);
+                      setStatusMsg(`Switched search translation to ${item.code} (installed offline).`);
                     }}
-                    className="px-2.5 py-1 rounded bg-white/10 hover:bg-white/15 text-neutral-200 text-[11px] shrink-0"
+                    className={`px-2.5 py-1 rounded text-[11px] font-semibold shrink-0 ${
+                      isActive
+                        ? 'bg-[#D4A853] text-[#0B0D11]'
+                        : 'bg-white/10 hover:bg-white/15 text-white'
+                    }`}
                   >
-                    Import
+                    {isActive ? 'Active' : 'Use'}
                   </button>
-                )}
-              </div>
-            ))}
+                </div>
+              );
+            })}
           </div>
+
+          {licensedBibles.length > 0 && (
+            <div className="border-t border-white/10 pt-3 space-y-2.5">
+              <button
+                type="button"
+                onClick={() => setShowLicensedSection(!showLicensedSection)}
+                className="w-full flex items-center justify-between text-left text-xs text-neutral-300 hover:text-white"
+              >
+                <span className="font-medium">
+                  Licensed Translations (Optional — Bring Your Own File · {licensedBibles.length})
+                </span>
+                {showLicensedSection ? (
+                  <ChevronUp className="w-4 h-4 text-neutral-400" />
+                ) : (
+                  <ChevronDown className="w-4 h-4 text-neutral-400" />
+                )}
+              </button>
+              {showLicensedSection && (
+                <>
+                  <p className="text-[11px] text-neutral-400">
+                    Publisher-copyrighted editions cannot be pre-bundled without a license. Selecting one automatically falls back to the closest installed offline Bible (such as BSB, WEB, MKJV, ASV, T4T, or FBV), or you can load your church&apos;s licensed file below.
+                  </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                    {licensedBibles.map((item) => (
+                      <div
+                        key={item.code}
+                        className="bg-[#0B0D11] border border-white/8 rounded-md p-2.5 flex items-center justify-between gap-2"
+                      >
+                        <div className="min-w-0">
+                          <p className="text-xs font-semibold text-neutral-200 truncate">
+                            {item.code} · {item.language}
+                          </p>
+                          <p className="text-[11px] text-neutral-500 truncate">{item.name}</p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setImportTransName(item.code);
+                            setImportFileName(null);
+                            setShowImport(true);
+                          }}
+                          className="px-2 py-1 rounded bg-white/8 hover:bg-white/15 text-neutral-300 text-[10px] shrink-0"
+                        >
+                          Load File
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </>
+              )}
+            </div>
+          )}
         </section>
       )}
 
@@ -344,7 +444,26 @@ export function ScriptureView({
           onSubmit={handleImport}
           className="bg-[#12151D] border border-[#D4A853]/40 rounded-lg p-4 space-y-3"
         >
-          <h3 className="text-sm font-semibold text-white">Import Licensed / Public-Domain Bible</h3>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-sm font-semibold text-white">Load Licensed Bible File (USFM / OSIS / CSV / JSON)</h3>
+            <div>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".csv,.json,.usfm,.sfm,.osis,.xml,.txt"
+                onChange={handleSelectImportFile}
+                className="hidden"
+              />
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                className="px-3 py-1 rounded bg-white/10 hover:bg-white/15 border border-white/15 text-xs text-white inline-flex items-center gap-1.5"
+              >
+                <FileUp className="w-3.5 h-3.5 text-[#D4A853]" />
+                {importFileName ? `File: ${importFileName}` : 'Choose File from PC'}
+              </button>
+            </div>
+          </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <select
               value={importFormat}
@@ -360,7 +479,7 @@ export function ScriptureView({
               type="text"
               value={importTransName}
               onChange={(e) => setImportTransName(e.target.value)}
-              placeholder="Translation Code (e.g. NIV, ESV, NLT, AMP, Yoruba)"
+              placeholder="Translation Code (e.g. NIV, ESV, NLT, AMP)"
               className="bg-[#0B0D11] border border-white/10 rounded px-3 py-1.5 text-xs text-white"
             />
           </div>
@@ -369,13 +488,16 @@ export function ScriptureView({
             required
             value={importContent}
             onChange={(e) => setImportContent(e.target.value)}
-            placeholder='Paste USFM, OSIS XML, JSON, or CSV lines e.g.: John,3,16,"For God so loved the world..."'
+            placeholder='Choose a file above or paste USFM, OSIS XML, JSON, or CSV lines e.g.: John,3,16,"For God so loved the world..."'
             className="w-full bg-[#0B0D11] border border-white/10 rounded px-3 py-2 text-xs text-white font-mono-tabular"
           />
           <div className="flex justify-end gap-2">
             <button
               type="button"
-              onClick={() => setShowImport(false)}
+              onClick={() => {
+                setShowImport(false);
+                setImportFileName(null);
+              }}
               className="px-3 py-1.5 text-xs text-neutral-300"
             >
               Cancel

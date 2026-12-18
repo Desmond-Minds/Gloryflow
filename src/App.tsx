@@ -1,14 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Monitor, AlertCircle, Mic } from 'lucide-react';
+import { resolveSlideTheme } from '../shared/slideUtils.ts';
 import type {
   AnnouncementItem,
   AudioChannelRole,
   DesktopDisplaySnapshot,
   DictionaryEntry,
   DirectorBootstrapPayload,
+  PreparedSlide,
   ProjectionSlide,
+  ServiceState,
   SongRecord,
   StageTypographySettings,
+  UploadedMediaItem,
   VisualTheme,
   VoiceCueRule,
 } from '../shared/types.ts';
@@ -17,10 +21,17 @@ import { DirectorWorkspace } from './components/DirectorWorkspace.tsx';
 import { ScriptureView } from './components/ScriptureView.tsx';
 import { SermonStudioView } from './components/SermonStudioView.tsx';
 import { SettingsView } from './components/SettingsView.tsx';
+import { SlidesStudioView } from './components/SlidesStudioView.tsx';
 import { StageCanvas } from './components/StageCanvas.tsx';
 import { WorshipHymnalView } from './components/WorshipHymnalView.tsx';
 
-type NavTab = 'director' | 'worship' | 'scripture' | 'sermon' | 'settings';
+type NavTab = 'director' | 'slides' | 'worship' | 'scripture' | 'sermon' | 'settings';
+
+export interface StageLiveCaption {
+  text: string;
+  isInterim: boolean;
+  updatedAt: number;
+}
 
 const STAGE_CHANNEL_NAME = 'gloryflow_stage_sync';
 
@@ -33,6 +44,7 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<NavTab>('director');
   const [isAnalyzing, setIsAnalyzing] = useState(false);
   const [liveInterim, setLiveInterim] = useState<{ text: string; channel: AudioChannelRole } | null>(null);
+  const [stageCaption, setStageCaption] = useState<StageLiveCaption | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [displaySnapshot, setDisplaySnapshot] = useState<DesktopDisplaySnapshot | null>(null);
   const [stageCursorHidden, setStageCursorHidden] = useState(false);
@@ -42,6 +54,10 @@ export default function App() {
   const channelRef = useRef<BroadcastChannel | null>(null);
   const interimInFlightRef = useRef<boolean>(false);
   const refinementMapRef = useRef<Map<string, string>>(new Map());
+  const captionClearTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastCaptionBroadcastMsRef = useRef<number>(0);
+  const showCaptionRef = useRef<boolean>(false);
+  showCaptionRef.current = Boolean(data?.serviceState.showLiveTranscriptionOnStage);
 
   const broadcastStage = useCallback(
     (payload: {
@@ -56,6 +72,50 @@ export default function App() {
     },
     []
   );
+
+  const broadcastCaption = useCallback((caption: StageLiveCaption | null, immediate = false) => {
+    const now = Date.now();
+    if (!immediate && caption?.isInterim && now - lastCaptionBroadcastMsRef.current < 120) {
+      return;
+    }
+    lastCaptionBroadcastMsRef.current = now;
+    try {
+      channelRef.current?.postMessage({ kind: 'caption', liveCaption: caption });
+    } catch {
+      // Ignore broadcast errors in restricted contexts
+    }
+  }, []);
+
+  const pushStageCaption = useCallback(
+    (text: string | null, isInterim: boolean) => {
+      if (captionClearTimerRef.current) {
+        clearTimeout(captionClearTimerRef.current);
+        captionClearTimerRef.current = null;
+      }
+      const clean = (text || '').replace(/\s+/g, ' ').trim();
+      if (!clean) {
+        setStageCaption(null);
+        broadcastCaption(null, true);
+        return;
+      }
+      const next: StageLiveCaption = { text: clean, isInterim, updatedAt: Date.now() };
+      setStageCaption(next);
+      if (showCaptionRef.current) {
+        broadcastCaption(next, !isInterim);
+      }
+      captionClearTimerRef.current = setTimeout(() => {
+        setStageCaption(null);
+        broadcastCaption(null, true);
+      }, 10_000);
+    },
+    [broadcastCaption]
+  );
+
+  useEffect(() => {
+    return () => {
+      if (captionClearTimerRef.current) clearTimeout(captionClearTimerRef.current);
+    };
+  }, []);
 
   const fetchBootstrap = useCallback(async () => {
     try {
@@ -75,14 +135,22 @@ export default function App() {
     if (isStageOutputWindow) {
       bc.onmessage = (event) => {
         const msg = event.data as {
-          serviceState: DirectorBootstrapPayload['serviceState'];
-          themes: VisualTheme[];
+          kind?: string;
+          liveCaption?: StageLiveCaption | null;
+          serviceState?: DirectorBootstrapPayload['serviceState'];
+          themes?: VisualTheme[];
         };
-        setData((prev) =>
-          prev
-            ? { ...prev, serviceState: msg.serviceState, visualThemes: msg.themes }
-            : prev
-        );
+        if (msg?.kind === 'caption') {
+          setStageCaption(msg.liveCaption ?? null);
+          return;
+        }
+        if (msg?.serviceState && msg?.themes) {
+          setData((prev) =>
+            prev
+              ? { ...prev, serviceState: msg.serviceState!, visualThemes: msg.themes! }
+              : prev
+          );
+        }
       };
     }
     fetchBootstrap();
@@ -134,14 +202,106 @@ export default function App() {
     };
   }, [isStageOutputWindow]);
 
+  // Lightweight poll while Auto-Listen is active so newly generated themes, mode switches,
+  // speaker detection, announcements, and periodic 5–10 min key-point broadcasts sync smoothly to Stage.
+  const shouldPollLiveTick = !isStageOutputWindow && isListening;
+
+  useEffect(() => {
+    if (!shouldPollLiveTick) return;
+    let cancelled = false;
+    let lastVersion = -1;
+    const poll = async () => {
+      try {
+        const resp = await fetch('/api/director/live-tick');
+        if (!resp.ok || cancelled) return;
+        const json = (await resp.json()) as {
+          version?: number;
+          visualThemes?: VisualTheme[];
+          serviceState?: ServiceState;
+          sermon?: DirectorBootstrapPayload['sermon'];
+          announcements?: AnnouncementItem[];
+        };
+        if (cancelled || !json.serviceState || !json.visualThemes) return;
+        setData((prev) => {
+          if (!prev) return prev;
+          const sameVersion = typeof json.version === 'number' && json.version === lastVersion;
+          const sameSlide = prev.serviceState.liveSlide.id === json.serviceState!.liveSlide.id;
+          const sameTheme = prev.serviceState.universalThemeId === json.serviceState!.universalThemeId;
+          const sameAt = prev.serviceState.lastAutoThemeAt === json.serviceState!.lastAutoThemeAt;
+          const sameKp = prev.serviceState.lastKeyPointBroadcastAt === json.serviceState!.lastKeyPointBroadcastAt;
+          const sameNextKp = prev.serviceState.nextKeyPointBroadcastAt === json.serviceState!.nextKeyPointBroadcastAt;
+          const sameMode = prev.serviceState.activeListeningMode === json.serviceState!.activeListeningMode;
+          const sameReason = prev.serviceState.autoModeReason === json.serviceState!.autoModeReason;
+          const sameStage = prev.serviceState.currentStage === json.serviceState!.currentStage;
+          const sameSermonActive = prev.serviceState.sermonModeActive === json.serviceState!.sermonModeActive;
+          const sameSermonManual = prev.serviceState.sermonModeManual === json.serviceState!.sermonModeManual;
+          const sameTrans =
+            prev.serviceState.primaryTranslation === json.serviceState!.primaryTranslation &&
+            prev.serviceState.lastAutoTranslationNote === json.serviceState!.lastAutoTranslationNote;
+          const prevAnchor = prev.serviceState.activeScriptureAnchor;
+          const nextAnchor = json.serviceState!.activeScriptureAnchor;
+          const sameAnchor =
+            prevAnchor?.book === nextAnchor?.book &&
+            prevAnchor?.chapter === nextAnchor?.chapter &&
+            prevAnchor?.verse === nextAnchor?.verse;
+          const sameCount = prev.visualThemes.length === json.visualThemes!.length;
+          const sameAnn = !json.announcements || prev.announcements.length === json.announcements.length;
+          const sameQuotes =
+            !json.sermon ||
+            (prev.sermon.quotes.length === json.sermon.quotes.length &&
+              prev.sermon.quotes[0]?.id === json.sermon.quotes[0]?.id);
+          if (
+            sameVersion &&
+            sameSlide &&
+            sameTheme &&
+            sameAt &&
+            sameKp &&
+            sameNextKp &&
+            sameMode &&
+            sameReason &&
+            sameStage &&
+            sameSermonActive &&
+            sameSermonManual &&
+            sameTrans &&
+            sameAnchor &&
+            sameCount &&
+            sameAnn &&
+            sameQuotes
+          ) {
+            return prev;
+          }
+          if (typeof json.version === 'number') lastVersion = json.version;
+          const next = {
+            ...prev,
+            visualThemes: json.visualThemes!,
+            serviceState: json.serviceState!,
+            sermon: json.sermon || prev.sermon,
+            announcements: json.announcements || prev.announcements,
+          };
+          broadcastStage({ serviceState: next.serviceState, themes: next.visualThemes });
+          return next;
+        });
+      } catch {
+        // ignore transient poll failures
+      }
+    };
+    const timer = setInterval(() => void poll(), 6_000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [shouldPollLiveTick, broadcastStage]);
+
   // Dedicated Fullscreen Stage Display Window (/?output=stage)
   if (isStageOutputWindow) {
     if (!data) {
       return <div className="w-screen h-screen bg-black" />;
     }
-    const liveTheme =
-      data.visualThemes.find((t) => t.id === data.serviceState.liveSlide.themeId) ||
-      data.visualThemes[0];
+    const liveTheme = resolveSlideTheme(
+      data.serviceState.liveSlide,
+      data.visualThemes,
+      data.serviceState.universalThemeId
+    );
 
     return (
       <div
@@ -163,6 +323,12 @@ export default function App() {
           blackout={data.serviceState.blackout}
           clearTextOnly={data.serviceState.clearTextOnly}
           lowerThirdMode={data.serviceState.lowerThirdMode}
+          motionSpeed={data.serviceState.backgroundMotionSpeed ?? 1}
+          motionPaused={Boolean(data.serviceState.backgroundMotionPaused)}
+          showLiveCaption={Boolean(data.serviceState.showLiveTranscriptionOnStage)}
+          liveCaptionText={stageCaption?.text || null}
+          liveCaptionPosition={data.serviceState.liveTranscriptionPosition || 'bottom'}
+          liveCaptionIsInterim={Boolean(stageCaption?.isInterim)}
           isStageOutput
           className="w-full h-full"
         />
@@ -203,6 +369,9 @@ export default function App() {
       broadcastStage({ serviceState: next.serviceState, themes: next.visualThemes });
       return next;
     });
+    if ('showLiveTranscriptionOnStage' in patch) {
+      broadcastCaption(patch.showLiveTranscriptionOnStage ? stageCaption : null, true);
+    }
     const typoPatch = patch.stageTypography as Partial<StageTypographySettings> | undefined;
     if (
       typoPatch &&
@@ -228,6 +397,7 @@ export default function App() {
       return;
     }
     setLiveInterim({ text: clean, channel });
+    pushStageCaption(clean, true);
     if (!runCueCheck || interimInFlightRef.current) return;
 
     interimInFlightRef.current = true;
@@ -269,6 +439,92 @@ export default function App() {
       return { ok: true, loadedFrom: json.loadedFrom ?? null };
     } catch {
       return { ok: false };
+    }
+  }
+
+  function handleAudioSignal(signal: {
+    kind: 'singing_detected' | 'singing_stopped';
+    confidence: number;
+    intensity: number;
+  }) {
+    void fetch('/api/analyze/audio-signal', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(signal),
+    })
+      .then(async (resp) => {
+        if (!resp.ok) return;
+        const json = (await resp.json()) as { serviceState?: ServiceState };
+        if (!json.serviceState) return;
+        setData((prev) => {
+          if (!prev) return prev;
+          const next = { ...prev, serviceState: json.serviceState! };
+          broadcastStage({ serviceState: next.serviceState, themes: next.visualThemes });
+          return next;
+        });
+      })
+      .catch(() => {});
+  }
+
+  async function handleBroadcastKeyPointNow(): Promise<{ ok: boolean; message?: string }> {
+    try {
+      const resp = await fetch('/api/sermon/broadcast-key-point', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ forceManual: true }),
+      });
+      const json = (await resp.json()) as {
+        ok?: boolean;
+        error?: string;
+        serviceState?: ServiceState;
+        sermon?: DirectorBootstrapPayload['sermon'];
+        slide?: { body?: string };
+      };
+      if (!resp.ok || !json.ok) {
+        return { ok: false, message: json.error || 'No new key point ready yet.' };
+      }
+      setData((prev) => {
+        if (!prev) return prev;
+        const next = {
+          ...prev,
+          serviceState: json.serviceState || prev.serviceState,
+          sermon: json.sermon || prev.sermon,
+        };
+        broadcastStage({ serviceState: next.serviceState, themes: next.visualThemes });
+        return next;
+      });
+      return { ok: true, message: json.slide?.body ? 'Key point broadcast live.' : 'Done.' };
+    } catch {
+      return { ok: false, message: 'Failed to broadcast key point.' };
+    }
+  }
+
+  async function handleBroadcastNextAnnouncement(): Promise<{ ok: boolean; message?: string }> {
+    try {
+      const resp = await fetch('/api/announcements/broadcast-next', { method: 'POST' });
+      const json = (await resp.json()) as {
+        ok?: boolean;
+        error?: string;
+        announcement?: AnnouncementItem;
+        announcements?: AnnouncementItem[];
+        serviceState?: ServiceState;
+      };
+      if (!resp.ok || !json.ok) {
+        return { ok: false, message: json.error || 'No announcement available.' };
+      }
+      setData((prev) => {
+        if (!prev) return prev;
+        const next = {
+          ...prev,
+          serviceState: json.serviceState || prev.serviceState,
+          announcements: json.announcements || prev.announcements,
+        };
+        broadcastStage({ serviceState: next.serviceState, themes: next.visualThemes });
+        return next;
+      });
+      return { ok: true, message: json.announcement ? `Broadcast: ${json.announcement.title}` : 'Done.' };
+    } catch {
+      return { ok: false, message: 'Failed to broadcast announcement.' };
     }
   }
 
@@ -328,6 +584,9 @@ export default function App() {
     refinementId?: string
   ) {
     setLiveInterim(null);
+    if (text.trim()) {
+      pushStageCaption(text.trim(), false);
+    }
     setIsAnalyzing(true);
     setErrorBanner(null);
     try {
@@ -394,6 +653,7 @@ export default function App() {
             serviceState?: DirectorBootstrapPayload['serviceState'];
             sermon?: DirectorBootstrapPayload['sermon'];
             announcements?: AnnouncementItem[];
+            visualThemes?: VisualTheme[];
             aiSummaryApplied?: boolean;
           };
           if (!deepJson.aiSummaryApplied) return;
@@ -408,6 +668,7 @@ export default function App() {
               serviceState: nextState,
               sermon: deepJson.sermon || prev.sermon,
               announcements: deepJson.announcements || prev.announcements,
+              visualThemes: deepJson.visualThemes || prev.visualThemes,
               transcripts: updatedTranscripts,
             };
             broadcastStage({ serviceState: next.serviceState, themes: next.visualThemes });
@@ -500,6 +761,91 @@ export default function App() {
       broadcastStage({ serviceState: next.serviceState, themes: next.visualThemes });
       return next;
     });
+  }
+
+  async function handleStepScripture(delta: 1 | -1) {
+    setErrorBanner(null);
+    const resp = await fetch('/api/scripture/step', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ delta }),
+    });
+    const json = (await resp.json()) as {
+      serviceState?: ServiceState;
+      atBoundary?: boolean;
+      error?: string;
+    };
+    if (!resp.ok) {
+      if (json.error && !json.atBoundary) setErrorBanner(json.error);
+      else if (json.atBoundary && json.error) setErrorBanner(json.error);
+      return;
+    }
+    if (json.serviceState) {
+      setData((prev) => {
+        if (!prev) return prev;
+        const next = { ...prev, serviceState: json.serviceState! };
+        broadcastStage({ serviceState: next.serviceState, themes: next.visualThemes });
+        return next;
+      });
+    }
+  }
+
+  function handleMediaUpdated(payload: {
+    visualThemes?: VisualTheme[];
+    uploadedMedia?: UploadedMediaItem[];
+    serviceState?: ServiceState;
+  }) {
+    setData((prev) => {
+      if (!prev) return prev;
+      const next = {
+        ...prev,
+        visualThemes: payload.visualThemes ?? prev.visualThemes,
+        uploadedMedia: payload.uploadedMedia ?? prev.uploadedMedia,
+        serviceState: payload.serviceState ?? prev.serviceState,
+      };
+      broadcastStage({ serviceState: next.serviceState, themes: next.visualThemes });
+      return next;
+    });
+  }
+
+  async function handleSetUniversalTheme(
+    themeId: string | null,
+    opts?: { manualOverride?: boolean; resumeAuto?: boolean }
+  ) {
+    setErrorBanner(null);
+    const body: Record<string, unknown> = {
+      manualOverride: opts?.manualOverride,
+      resumeAuto: opts?.resumeAuto,
+    };
+    if (themeId !== null || !opts?.resumeAuto) {
+      body.themeId = themeId;
+    }
+    const resp = await fetch('/api/themes/universal', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    const json = (await resp.json()) as {
+      serviceState?: ServiceState;
+      visualThemes?: VisualTheme[];
+      error?: string;
+    };
+    if (!resp.ok || !json.serviceState) {
+      setErrorBanner(json.error || 'Could not update universal theme.');
+      return;
+    }
+    handleMediaUpdated({
+      serviceState: json.serviceState,
+      visualThemes: json.visualThemes,
+    });
+  }
+
+  function handleSlidesChange(preparedSlides: PreparedSlide[]) {
+    setData((prev) => (prev ? { ...prev, preparedSlides } : prev));
+  }
+
+  function handleSwitchToOffline() {
+    void updateSettings({ engineMode: 'offline' });
   }
 
   async function handleDismissSuggestion(id: string) {
@@ -706,11 +1052,12 @@ export default function App() {
           GLORYFLOW AI
         </a>
 
-        {/* Zone 2: 5 concise single-line text nav links */}
-        <nav className="hidden md:flex items-center gap-7 text-sm font-medium">
+        {/* Zone 2: Concise single-line text nav links */}
+        <nav className="hidden md:flex items-center gap-6 text-sm font-medium">
           {(
             [
               ['director', 'Director'],
+              ['slides', 'Slides'],
               ['worship', 'Worship & Hymns'],
               ['scripture', 'Scripture'],
               ['sermon', 'Sermon Studio'],
@@ -789,6 +1136,7 @@ export default function App() {
               className="bg-[#0B0D11] border border-white/10 rounded px-2 py-1 text-xs text-white"
             >
               <option value="director">Director</option>
+              <option value="slides">Slides</option>
               <option value="worship">Worship & Hymns</option>
               <option value="scripture">Scripture</option>
               <option value="sermon">Sermon Studio</option>
@@ -856,6 +1204,9 @@ export default function App() {
         <div className={activeTab === 'director' ? 'block' : 'hidden'}>
           <DirectorWorkspace
             serviceState={serviceState}
+            providers={data.providers}
+            selectedProviders={data.selectedProviders}
+            preparedSlides={data.preparedSlides || []}
             themes={data.visualThemes}
             songs={data.songs}
             totalSongCount={data.totalSongCount || data.songs.length}
@@ -868,6 +1219,7 @@ export default function App() {
             schedule={data.schedule}
             transcripts={data.transcripts}
             liveInterim={liveInterim}
+            stageCaption={stageCaption}
             isAnalyzing={isAnalyzing}
             dictionaryTerms={data.dictionary.map((d) => d.term)}
             externalMicToggleSignal={externalMicToggleSignal}
@@ -878,6 +1230,11 @@ export default function App() {
             onSendCommand={handleSendCommand}
             onUpdateSettings={updateSettings}
             onProjectSlide={handleProjectSlide}
+            onStepScripture={handleStepScripture}
+            onMediaUpdated={handleMediaUpdated}
+            onSetUniversalTheme={handleSetUniversalTheme}
+            onSwitchToOffline={handleSwitchToOffline}
+            onOpenSlidesStudio={() => setActiveTab('slides')}
             onDismissSuggestion={handleDismissSuggestion}
             onActivateScheduleItem={handleActivateScheduleItem}
             onAddScheduleItem={handleAddScheduleItem}
@@ -885,8 +1242,24 @@ export default function App() {
             onQuoteStatus={handleQuoteStatus}
             onTranslateLiveSlide={handleTranslateLiveSlide}
             onSwitchTranslation={handleSwitchTranslation}
+            onAudioSignal={handleAudioSignal}
+            onBroadcastKeyPointNow={handleBroadcastKeyPointNow}
+            onBroadcastNextAnnouncement={handleBroadcastNextAnnouncement}
           />
         </div>
+
+        {activeTab === 'slides' && (
+          <SlidesStudioView
+            slides={data.preparedSlides || []}
+            themes={data.visualThemes}
+            churchName={serviceState.churchName}
+            churchLogoUrl={serviceState.churchLogoUrl}
+            uploadedMedia={data.uploadedMedia || []}
+            onSlidesChange={handleSlidesChange}
+            onMediaUpdated={handleMediaUpdated}
+            onProjectSlide={handleProjectAndReturn}
+          />
+        )}
 
         {activeTab === 'worship' && (
           <WorshipHymnalView
@@ -920,6 +1293,13 @@ export default function App() {
             sermon={data.sermon}
             announcements={data.announcements}
             churchName={serviceState.churchName}
+            engineMode={serviceState.engineMode}
+            providers={data.providers}
+            selectedModelId={data.selectedProviders.sermon_intelligence}
+            onSelectModel={(id) =>
+              void updateSettings({ selectedProviders: { sermon_intelligence: id } })
+            }
+            onSwitchToOffline={handleSwitchToOffline}
             onQuoteStatus={handleQuoteStatus}
             onAnnouncementStatus={handleAnnouncementStatus}
             onCreateAnnouncement={handleCreateAnnouncement}
@@ -948,6 +1328,9 @@ export default function App() {
             onCloseStageWindow={closeStageWindow}
             onRefreshDisplays={refreshDisplays}
             onReloadEnv={handleReloadEnv}
+            onMediaUpdated={handleMediaUpdated}
+            onSetUniversalTheme={handleSetUniversalTheme}
+            onSwitchToOffline={handleSwitchToOffline}
           />
         )}
       </main>

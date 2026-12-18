@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, dialog, ipcMain, screen, shell } = require('electron');
+const { app, BrowserWindow, Menu, dialog, ipcMain, powerSaveBlocker, screen, session, shell } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { execFile, spawn } = require('child_process');
@@ -7,6 +7,15 @@ let mainWindow = null;
 let stageWindow = null;
 let serverProcess = null;
 let whisperProcess = null;
+let osSpeechProcess = null;
+let osSpeechBuffer = '';
+let osSpeechSawError = false;
+let whisperRestartTimer = null;
+let whisperStartedAt = 0;
+let whisperRestartTimestamps = [];
+let cachedUserEnv = {};
+let isQuitting = false;
+let powerBlockerId = null;
 let activeStageDisplayId = null;
 let userDismissedDisplayId = null;
 let reconcileTimer = null;
@@ -21,9 +30,11 @@ const DEFAULT_ENV_ENTRIES = [
   { key: 'DEEPGRAM_API_KEY', line: 'DEEPGRAM_API_KEY=' },
   { key: 'ASSEMBLYAI_API_KEY', line: 'ASSEMBLYAI_API_KEY=' },
   { key: 'AZURE_SPEECH_KEY', line: 'AZURE_SPEECH_KEY=' },
+  { key: 'AZURE_SPEECH_REGION', line: '# AZURE_SPEECH_REGION=eastus' },
   { key: 'OLLAMA_URL', line: '# OLLAMA_URL=http://127.0.0.1:11434' },
   { key: 'OLLAMA_MODEL', line: '# OLLAMA_MODEL=qwen2.5:7b' },
   { key: 'LOCAL_SD_URL', line: '# LOCAL_SD_URL=http://127.0.0.1:7860' },
+  { key: 'COMFYUI_URL', line: '# COMFYUI_URL=http://127.0.0.1:8188' },
   { key: 'GLORYFLOW_WHISPER_LANG', line: '# GLORYFLOW_WHISPER_LANG=en' },
 ];
 
@@ -122,6 +133,24 @@ function loadOrInitUserEnv(userDataDir) {
   return loaded;
 }
 
+function attachSafePipeDrain(child) {
+  const drain = (chunk, isErr) => {
+    if (app.isPackaged) return; // Discard in packaged GUI app so missing Windows console never causes EPIPE/block
+    try {
+      const target = isErr ? process.stderr : process.stdout;
+      if (target && target.writable && !target.destroyed) {
+        target.write(chunk);
+      }
+    } catch {
+      // Ignore EPIPE / EBADF on detached Windows consoles
+    }
+  };
+  child.stdout?.on('data', (d) => drain(d, false));
+  child.stderr?.on('data', (d) => drain(d, true));
+  child.stdout?.on('error', () => {});
+  child.stderr?.on('error', () => {});
+}
+
 function startBackendServer(userDataDir, userEnv) {
   const rootDir = getAppRoot();
   const bundledServer = path.join(rootDir, 'dist-server', 'server.mjs');
@@ -138,7 +167,7 @@ function startBackendServer(userDataDir, userEnv) {
         NODE_ENV: 'production',
         GLORYFLOW_DATA_DIR: userDataDir,
       },
-      stdio: 'pipe',
+      stdio: ['ignore', 'pipe', 'pipe'],
     });
   } else {
     serverProcess = spawn('node', ['server.ts'], {
@@ -151,14 +180,47 @@ function startBackendServer(userDataDir, userEnv) {
         NODE_ENV: 'production',
         GLORYFLOW_DATA_DIR: userDataDir,
       },
-      stdio: 'pipe',
+      stdio: ['ignore', 'pipe', 'pipe'],
     });
   }
-  serverProcess.stdout?.on('data', (d) => process.stdout.write(d));
-  serverProcess.stderr?.on('data', (d) => process.stderr.write(d));
+  attachSafePipeDrain(serverProcess);
+}
+
+function scheduleWhisperRestart() {
+  if (isQuitting) return;
+  if (whisperRestartTimer) {
+    clearTimeout(whisperRestartTimer);
+    whisperRestartTimer = null;
+  }
+  const now = Date.now();
+  // Reset restart counter if sidecar ran stably for at least 5 minutes
+  if (whisperStartedAt > 0 && now - whisperStartedAt > 5 * 60 * 1000) {
+    whisperRestartTimestamps = [];
+  }
+  whisperRestartTimestamps = whisperRestartTimestamps.filter((t) => now - t < 60 * 60 * 1000);
+  if (whisperRestartTimestamps.length >= 20) {
+    console.warn('[Desktop] Offline Whisper sidecar restarted too many times this hour; pausing auto-restart.');
+    return;
+  }
+  whisperRestartTimestamps.push(now);
+  const attempt = whisperRestartTimestamps.length;
+  const delayMs = attempt === 1 ? 2000 : attempt === 2 ? 5000 : attempt <= 4 ? 10000 : 20000;
+  whisperRestartTimer = setTimeout(() => {
+    whisperRestartTimer = null;
+    if (!isQuitting) startOfflineWhisperSidecar(cachedUserEnv);
+  }, delayMs);
 }
 
 function startOfflineWhisperSidecar(userEnv) {
+  cachedUserEnv = userEnv || cachedUserEnv || {};
+  if (whisperProcess && !whisperProcess.killed) {
+    try {
+      whisperProcess.kill();
+    } catch {
+      // ignore
+    }
+    whisperProcess = null;
+  }
   const resBase = getResourcesBase();
   const accurateCandidates = [
     path.join(resBase, 'desktop', 'models', 'faster-whisper-large-v3-turbo'),
@@ -178,33 +240,45 @@ function startOfflineWhisperSidecar(userEnv) {
 
   const env = {
     ...process.env,
+    PYTHONUNBUFFERED: '1',
     GLORYFLOW_WHISPER_MODEL_DIR: modelDir || 'large-v3-turbo',
     GLORYFLOW_WHISPER_FAST_MODEL_DIR: fastModelDir || 'base',
     GLORYFLOW_WHISPER_LANG:
-      userEnv.GLORYFLOW_WHISPER_LANG || process.env.GLORYFLOW_WHISPER_LANG || 'en',
+      cachedUserEnv.GLORYFLOW_WHISPER_LANG || process.env.GLORYFLOW_WHISPER_LANG || 'en',
   };
 
+  whisperStartedAt = Date.now();
+  let child = null;
   if (fs.existsSync(compiledSidecar)) {
-    whisperProcess = spawn(compiledSidecar, [], {
+    child = spawn(compiledSidecar, [], {
       cwd: getAppRoot(),
       windowsHide: true,
       env,
-      stdio: 'pipe',
+      stdio: ['ignore', 'pipe', 'pipe'],
     });
   } else {
     const pythonCmd = process.platform === 'win32' ? 'python' : 'python3';
-    whisperProcess = spawn(pythonCmd, [sidecarScript], {
+    child = spawn(pythonCmd, [sidecarScript], {
       cwd: getAppRoot(),
       windowsHide: true,
       env,
-      stdio: 'pipe',
+      stdio: ['ignore', 'pipe', 'pipe'],
     });
   }
 
-  whisperProcess.stdout?.on('data', (d) => process.stdout.write(d));
-  whisperProcess.stderr?.on('data', (d) => process.stderr.write(d));
-  whisperProcess.on('error', (err) => {
+  whisperProcess = child;
+  attachSafePipeDrain(child);
+  child.on('error', (err) => {
     console.warn('[Desktop] Offline Whisper sidecar could not start:', err.message);
+  });
+  child.on('exit', (code, signal) => {
+    if (whisperProcess === child) {
+      whisperProcess = null;
+      if (!isQuitting) {
+        console.warn(`[Desktop] Offline Whisper sidecar exited (code=${code}, signal=${signal}); scheduling restart.`);
+        scheduleWhisperRestart();
+      }
+    }
   });
 }
 
@@ -1196,6 +1270,17 @@ function setupMenuAndIpc() {
     return { ok: true, config: cfg };
   });
 
+  ipcMain.handle('gloryflow:os-speech-start', async (event) => {
+    if (!isFromMainWindow(event)) return { ok: false, error: 'Unauthorized' };
+    return startWindowsOsSpeech();
+  });
+
+  ipcMain.handle('gloryflow:os-speech-stop', async (event) => {
+    if (!isFromMainWindow(event)) return { ok: false, error: 'Unauthorized' };
+    stopWindowsOsSpeech();
+    return { ok: true };
+  });
+
   const template = [
     { role: 'fileMenu' },
     { role: 'editMenu' },
@@ -1268,6 +1353,7 @@ function createWindows() {
     webPreferences: {
       nodeIntegration: false,
       contextIsolation: true,
+      backgroundThrottling: false,
       preload: path.join(__dirname, 'preload.cjs'),
     },
   });
@@ -1300,12 +1386,213 @@ function createWindows() {
   attachDisplayWatchers();
 
   mainWindow.on('closed', () => {
+    stopWindowsOsSpeech();
     if (stageWindow && !stageWindow.isDestroyed()) stageWindow.destroy();
     app.quit();
   });
 }
 
+// Constant, self-contained PowerShell script using built-in Windows .NET System.Speech.
+// Zero user input is ever interpolated into this script.
+const WINDOWS_OS_SPEECH_PS_SCRIPT = [
+  "$ErrorActionPreference = 'Stop'",
+  '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
+  'Add-Type -AssemblyName System.Speech',
+  'try {',
+  '  $installed = [System.Speech.Recognition.SpeechRecognitionEngine]::InstalledRecognizers()',
+  '  if (-not $installed -or $installed.Count -eq 0) {',
+  "    [Console]::Out.WriteLine((@{ type = 'error'; message = 'No Windows Speech language pack is installed. Enable Speech in Windows Settings > Time & language > Speech, or switch to Offline Whisper.' } | ConvertTo-Json -Compress))",
+  '    [Console]::Out.Flush()',
+  '    exit 1',
+  '  }',
+  "  $chosen = $installed | Where-Object { $_.Culture.Name -eq 'en-US' } | Select-Object -First 1",
+  "  if (-not $chosen) { $chosen = $installed | Where-Object { $_.Culture.TwoLetterISOLanguageName -eq 'en' } | Select-Object -First 1 }",
+  '  if (-not $chosen) { $chosen = $installed[0] }',
+  '  $engine = New-Object System.Speech.Recognition.SpeechRecognitionEngine($chosen)',
+  '  $grammar = New-Object System.Speech.Recognition.DictationGrammar',
+  "  $grammar.Name = 'Dictation'",
+  '  $engine.LoadGrammar($grammar)',
+  '  $engine.InitialSilenceTimeout = [TimeSpan]::Zero',
+  '  $engine.BabbleTimeout = [TimeSpan]::Zero',
+  '  $engine.EndSilenceTimeout = [TimeSpan]::FromMilliseconds(450)',
+  '  $engine.EndSilenceTimeoutAmbiguous = [TimeSpan]::FromMilliseconds(650)',
+  '  $engine.SetInputToDefaultAudioDevice()',
+  '  $null = Register-ObjectEvent -InputObject $engine -EventName SpeechHypothesized -Action {',
+  '    $txt = $EventArgs.Result.Text',
+  '    if ($txt) {',
+  "      [Console]::Out.WriteLine((@{ type = 'interim'; text = $txt } | ConvertTo-Json -Compress))",
+  '      [Console]::Out.Flush()',
+  '    }',
+  '  }',
+  '  $null = Register-ObjectEvent -InputObject $engine -EventName SpeechRecognized -Action {',
+  '    $txt = $EventArgs.Result.Text',
+  '    if ($txt) {',
+  "      [Console]::Out.WriteLine((@{ type = 'final'; text = $txt } | ConvertTo-Json -Compress))",
+  '      [Console]::Out.Flush()',
+  '    }',
+  '  }',
+  '  $engine.RecognizeAsync([System.Speech.Recognition.RecognizeMode]::Multiple)',
+  "  [Console]::Out.WriteLine((@{ type = 'connected'; recognizer = $chosen.Culture.Name } | ConvertTo-Json -Compress))",
+  '  [Console]::Out.Flush()',
+  '  while ($true) { Start-Sleep -Milliseconds 250 }',
+  '} catch {',
+  '  $msg = $_.Exception.Message',
+  "  if (-not $msg) { $msg = 'Windows OS Speech could not start on the default microphone.' }",
+  "  [Console]::Out.WriteLine((@{ type = 'error'; message = $msg } | ConvertTo-Json -Compress))",
+  '  [Console]::Out.Flush()',
+  '  exit 1',
+  '}',
+].join('\n');
+
+function emitOsSpeechEvent(payload) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    try {
+      mainWindow.webContents.send('gloryflow:os-speech-event', payload);
+    } catch {
+      // ignore closed renderer
+    }
+  }
+}
+
+function stopWindowsOsSpeech() {
+  osSpeechBuffer = '';
+  const proc = osSpeechProcess;
+  osSpeechProcess = null;
+  if (proc) {
+    try {
+      proc.kill();
+    } catch {
+      // ignore
+    }
+  }
+}
+
+function startWindowsOsSpeech() {
+  stopWindowsOsSpeech();
+  if (process.platform !== 'win32') {
+    return {
+      ok: false,
+      error:
+        'Built-in OS Speech is available on the Windows desktop app. Choose Offline Whisper or Auto Online Failover.',
+    };
+  }
+  try {
+    osSpeechSawError = false;
+    osSpeechBuffer = '';
+    const encoded = Buffer.from(WINDOWS_OS_SPEECH_PS_SCRIPT, 'utf16le').toString('base64');
+    const proc = spawn(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-STA', '-EncodedCommand', encoded],
+      {
+        shell: false,
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'pipe'],
+      }
+    );
+    osSpeechProcess = proc;
+
+    proc.stdout.setEncoding('utf8');
+    proc.stdout.on('data', (chunk) => {
+      if (osSpeechProcess !== proc) return;
+      osSpeechBuffer += chunk;
+      if (osSpeechBuffer.length > 65536) {
+        osSpeechBuffer = osSpeechBuffer.slice(-8192);
+      }
+      let idx = osSpeechBuffer.indexOf('\n');
+      while (idx !== -1) {
+        const line = osSpeechBuffer.slice(0, idx).trim();
+        osSpeechBuffer = osSpeechBuffer.slice(idx + 1);
+        if (line.startsWith('{') && line.endsWith('}')) {
+          try {
+            const parsed = JSON.parse(line);
+            if (parsed && typeof parsed.type === 'string') {
+              if (parsed.type === 'error') osSpeechSawError = true;
+              emitOsSpeechEvent(parsed);
+            }
+          } catch {
+            // ignore non-JSON line
+          }
+        }
+        idx = osSpeechBuffer.indexOf('\n');
+      }
+    });
+
+    let stderrTail = '';
+    proc.stderr.setEncoding('utf8');
+    proc.stderr.on('data', (chunk) => {
+      stderrTail = (stderrTail + chunk).slice(-600);
+    });
+
+    proc.on('error', (err) => {
+      if (osSpeechProcess !== proc) return;
+      osSpeechProcess = null;
+      osSpeechSawError = true;
+      emitOsSpeechEvent({
+        type: 'error',
+        message: `Could not launch Windows Speech (${err.message}). Switch to Offline Whisper or Auto Online Failover.`,
+      });
+    });
+
+    proc.on('exit', (code) => {
+      if (osSpeechProcess !== proc) return;
+      osSpeechProcess = null;
+      if (!isQuitting && !osSpeechSawError && code !== 0) {
+        const hint = stderrTail.trim() ? ` (${stderrTail.trim().slice(0, 160)})` : '';
+        emitOsSpeechEvent({
+          type: 'error',
+          message: `Windows OS Speech stopped unexpectedly${hint}. Switch to Offline Whisper or Auto Online Failover.`,
+        });
+      }
+    });
+
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: `Could not start Windows OS Speech: ${err && err.message ? err.message : String(err)}`,
+    };
+  }
+}
+
+function isTrustedLocalOrigin(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== 'string') return false;
+  try {
+    const parsed = new URL(rawUrl);
+    return (
+      parsed.protocol === 'http:' &&
+      (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost') &&
+      String(parsed.port || '80') === String(APP_PORT)
+    );
+  } catch {
+    return false;
+  }
+}
+
+function setupMediaPermissions() {
+  const allowed = new Set(['media', 'audioCapture', 'microphone', 'mediaKeySystem']);
+  session.defaultSession.setPermissionCheckHandler((webContents, permission, requestingOrigin) => {
+    if (!allowed.has(permission)) return false;
+    const origin = requestingOrigin || (webContents ? webContents.getURL() : '');
+    return isTrustedLocalOrigin(origin);
+  });
+  session.defaultSession.setPermissionRequestHandler((webContents, permission, callback, details) => {
+    if (!allowed.has(permission)) {
+      callback(false);
+      return;
+    }
+    const origin = (details && details.requestingUrl) || (webContents ? webContents.getURL() : '');
+    callback(isTrustedLocalOrigin(origin));
+  });
+}
+
 app.whenReady().then(() => {
+  try {
+    // Keep audio capture, timers, and HDMI stage output awake across 2-3+ hour services
+    powerBlockerId = powerSaveBlocker.start('prevent-app-suspension');
+  } catch {
+    powerBlockerId = null;
+  }
+  setupMediaPermissions();
   const userDataDir = app.getPath('userData');
   const userEnv = loadOrInitUserEnv(userDataDir);
   loadDisplayConfig();
@@ -1316,7 +1603,17 @@ app.whenReady().then(() => {
 });
 
 app.on('will-quit', () => {
+  isQuitting = true;
   if (reconcileTimer) clearTimeout(reconcileTimer);
+  if (whisperRestartTimer) clearTimeout(whisperRestartTimer);
+  if (powerBlockerId !== null && powerSaveBlocker.isStarted(powerBlockerId)) {
+    try {
+      powerSaveBlocker.stop(powerBlockerId);
+    } catch {
+      // ignore
+    }
+  }
+  stopWindowsOsSpeech();
   serverProcess?.kill();
   whisperProcess?.kill();
 });
