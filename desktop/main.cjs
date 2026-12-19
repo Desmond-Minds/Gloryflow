@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, dialog, ipcMain, powerSaveBlocker, screen, session, shell } = require('electron');
+const { app, BrowserWindow, Menu, desktopCapturer, dialog, ipcMain, powerSaveBlocker, screen, session, shell } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const { execFile, spawn } = require('child_process');
@@ -20,6 +20,7 @@ let activeStageDisplayId = null;
 let userDismissedDisplayId = null;
 let reconcileTimer = null;
 let displayConfig = { autoOpenStage: true, preferredDisplayId: null };
+let pendingDesktopAudioSelection = null;
 
 const APP_PORT = process.env.PORT || '3000';
 
@@ -153,6 +154,7 @@ function attachSafePipeDrain(child) {
 
 function startBackendServer(userDataDir, userEnv) {
   const rootDir = getAppRoot();
+  const resBase = getResourcesBase();
   const bundledServer = path.join(rootDir, 'dist-server', 'server.mjs');
   if (fs.existsSync(bundledServer)) {
     // Runs inside Electron's built-in Node runtime — no external Node.js install required on the church PC
@@ -166,6 +168,7 @@ function startBackendServer(userDataDir, userEnv) {
         PORT: APP_PORT,
         NODE_ENV: 'production',
         GLORYFLOW_DATA_DIR: userDataDir,
+        GLORYFLOW_RESOURCES_DIR: resBase,
       },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
@@ -179,6 +182,7 @@ function startBackendServer(userDataDir, userEnv) {
         PORT: APP_PORT,
         NODE_ENV: 'production',
         GLORYFLOW_DATA_DIR: userDataDir,
+        GLORYFLOW_RESOURCES_DIR: resBase,
       },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
@@ -222,19 +226,41 @@ function startOfflineWhisperSidecar(userEnv) {
     whisperProcess = null;
   }
   const resBase = getResourcesBase();
+  const userModelsDir = path.join(app.getPath('userData'), 'models');
+  const bundledPreviewModelsDir = path.join(getAppRoot(), 'data', 'models');
+  const dirHasFiles = (dir) => {
+    try {
+      return fs.existsSync(dir) && fs.readdirSync(dir).some((name) => !name.startsWith('.'));
+    } catch {
+      return false;
+    }
+  };
   const accurateCandidates = [
+    path.join(userModelsDir, 'faster-whisper-large-v3-turbo'),
+    path.join(bundledPreviewModelsDir, 'faster-whisper-large-v3-turbo'),
     path.join(resBase, 'desktop', 'models', 'faster-whisper-large-v3-turbo'),
+    path.join(userModelsDir, 'faster-whisper-medium'),
+    path.join(bundledPreviewModelsDir, 'faster-whisper-medium'),
     path.join(resBase, 'desktop', 'models', 'faster-whisper-medium'),
+    path.join(userModelsDir, 'faster-whisper-medium.en'),
     path.join(resBase, 'desktop', 'models', 'faster-whisper-medium.en'),
+    path.join(userModelsDir, 'faster-whisper-small'),
+    path.join(bundledPreviewModelsDir, 'faster-whisper-small'),
     path.join(resBase, 'desktop', 'models', 'faster-whisper-small'),
+    path.join(userModelsDir, 'faster-whisper-base'),
+    path.join(bundledPreviewModelsDir, 'faster-whisper-base'),
     path.join(resBase, 'desktop', 'models', 'faster-whisper-base'),
   ];
   const fastCandidates = [
+    path.join(userModelsDir, 'faster-whisper-base'),
+    path.join(bundledPreviewModelsDir, 'faster-whisper-base'),
     path.join(resBase, 'desktop', 'models', 'faster-whisper-base'),
+    path.join(userModelsDir, 'faster-whisper-small'),
+    path.join(bundledPreviewModelsDir, 'faster-whisper-small'),
     path.join(resBase, 'desktop', 'models', 'faster-whisper-small'),
   ];
-  const modelDir = accurateCandidates.find((dir) => fs.existsSync(dir));
-  const fastModelDir = fastCandidates.find((dir) => fs.existsSync(dir));
+  const modelDir = accurateCandidates.find(dirHasFiles);
+  const fastModelDir = fastCandidates.find(dirHasFiles);
   const compiledSidecar = path.join(resBase, 'desktop', 'sidecar-bin', 'whisper-sidecar.exe');
   const sidecarScript = path.join(__dirname, 'whisper-sidecar.py');
 
@@ -1263,11 +1289,137 @@ function setupMenuAndIpc() {
       try {
         fs.unlinkSync(resolved);
       } catch {
-        // ignore deletion failure
+        // ignore delete errors
       }
     }
     saveLocalAiConfig(cfg);
     return { ok: true, config: cfg };
+  });
+
+  ipcMain.handle('gloryflow:select-offline-model-path', async (event, payload) => {
+    if (!isFromMainWindow(event)) return { ok: false, error: 'Unauthorized' };
+    const mode = payload?.mode === 'folder' ? 'folder' : 'file';
+    const result = await dialog.showOpenDialog(mainWindow || undefined, {
+      title:
+        mode === 'folder'
+          ? 'Select Downloaded Offline Model Folder (Whisper, Vosk, etc.)'
+          : 'Select Offline AI Model File(s) (.bin, .gguf, .onnx, .safetensors, .zip, .json)',
+      properties: mode === 'folder' ? ['openDirectory'] : ['openFile', 'multiSelections'],
+      filters:
+        mode === 'folder'
+          ? undefined
+          : [
+              {
+                name: 'AI Model Files & Archives',
+                extensions: [
+                  'bin',
+                  'gguf',
+                  'ggml',
+                  'onnx',
+                  'safetensors',
+                  'ckpt',
+                  'pt',
+                  'pth',
+                  'zip',
+                  'json',
+                  'txt',
+                  'vocab',
+                  'tiktoken',
+                  'model',
+                  'tflite',
+                ],
+              },
+              { name: 'All Files', extensions: ['*'] },
+            ],
+    });
+    if (result.canceled || !result.filePaths?.length) {
+      return { ok: false, canceled: true, paths: [] };
+    }
+    return { ok: true, paths: result.filePaths };
+  });
+
+  ipcMain.handle('gloryflow:import-offline-model-path', async (event, payload) => {
+    if (!isFromMainWindow(event)) return { ok: false, error: 'Unauthorized' };
+    const rawId = typeof payload?.modelId === 'string' ? payload.modelId.trim() : '';
+    const safeId = rawId.replace(/[^a-zA-Z0-9._-]/g, '-').replace(/^\.+/, '').slice(0, 64);
+    const filePaths = Array.isArray(payload?.filePaths)
+      ? payload.filePaths.filter((p) => typeof p === 'string' && p.trim() && !/[\r\n\0]/.test(p))
+      : [];
+    if (!safeId || filePaths.length === 0) {
+      return { ok: false, error: 'Model ID and at least one file or folder are required.' };
+    }
+    const targetDir = path.join(app.getPath('userData'), 'models', safeId);
+    fs.mkdirSync(targetDir, { recursive: true });
+    let copiedCount = 0;
+
+    try {
+      for (const rawP of filePaths) {
+        const src = path.resolve(rawP.trim());
+        if (!fs.existsSync(src)) continue;
+        const st = fs.statSync(src);
+        if (st.isDirectory()) {
+          fs.cpSync(src, targetDir, { recursive: true, force: true });
+          copiedCount += 1;
+        } else {
+          const base = path.basename(src);
+          const ext = path.extname(base).toLowerCase();
+          if (ext === '.zip') {
+            await extractZipSafely(src, targetDir);
+            // Flatten if zip contained a single nested model folder
+            const entries = fs.readdirSync(targetDir, { withFileTypes: true }).filter((e) => !e.name.startsWith('.'));
+            if (entries.length === 1 && entries[0].isDirectory()) {
+              const nested = path.join(targetDir, entries[0].name);
+              const nestedFiles = fs.readdirSync(nested);
+              if (nestedFiles.some((f) => f === 'model.bin' || f === 'config.json' || f.endsWith('.bin'))) {
+                fs.cpSync(nested, targetDir, { recursive: true, force: true });
+                fs.rmSync(nested, { recursive: true, force: true });
+              }
+            }
+            copiedCount += 1;
+          } else {
+            fs.copyFileSync(src, path.join(targetDir, base));
+            copiedCount += 1;
+          }
+        }
+      }
+      if (/whisper/i.test(safeId)) {
+        whisperRestartTimestamps = [];
+        startOfflineWhisperSidecar(cachedUserEnv);
+      }
+      return {
+        ok: true,
+        targetDir,
+        copiedCount,
+        message: /whisper/i.test(safeId)
+          ? `Imported into ${safeId} and restarted Offline Whisper engine.`
+          : `Imported ${copiedCount} item(s) into ${safeId}.`,
+      };
+    } catch (err) {
+      return { ok: false, error: err && err.message ? err.message : 'Failed to import offline model.' };
+    }
+  });
+
+  ipcMain.handle('gloryflow:open-offline-models-folder', async (event, payload) => {
+    if (!isFromMainWindow(event)) return { ok: false, error: 'Unauthorized' };
+    const rawId = typeof payload?.modelId === 'string' ? payload.modelId.trim() : '';
+    const safeId = rawId ? rawId.replace(/[^a-zA-Z0-9._-]/g, '-').replace(/^\.+/, '').slice(0, 64) : '';
+    const dir = safeId
+      ? path.join(app.getPath('userData'), 'models', safeId)
+      : path.join(app.getPath('userData'), 'models');
+    fs.mkdirSync(dir, { recursive: true });
+    const errMsg = await shell.openPath(dir);
+    return { ok: !errMsg, path: dir, error: errMsg || undefined };
+  });
+
+  ipcMain.handle('gloryflow:restart-whisper-sidecar', async (event) => {
+    if (!isFromMainWindow(event)) return { ok: false, error: 'Unauthorized' };
+    try {
+      whisperRestartTimestamps = [];
+      startOfflineWhisperSidecar(cachedUserEnv);
+      return { ok: true, message: 'Offline Whisper sidecar restarted with active models.' };
+    } catch (err) {
+      return { ok: false, error: err && err.message ? err.message : 'Could not restart Whisper sidecar.' };
+    }
   });
 
   ipcMain.handle('gloryflow:os-speech-start', async (event) => {
@@ -1278,6 +1430,56 @@ function setupMenuAndIpc() {
   ipcMain.handle('gloryflow:os-speech-stop', async (event) => {
     if (!isFromMainWindow(event)) return { ok: false, error: 'Unauthorized' };
     stopWindowsOsSpeech();
+    return { ok: true };
+  });
+
+  ipcMain.handle('gloryflow:get-desktop-audio-sources', async (event) => {
+    if (!isFromMainWindow(event)) return { ok: false, error: 'Unauthorized' };
+    try {
+      const rawSources = await desktopCapturer.getSources({
+        types: ['screen', 'window'],
+        thumbnailSize: { width: 320, height: 180 },
+        fetchWindowIcons: true,
+      });
+      const sources = rawSources
+        .filter((s) => {
+          const name = (s.name || '').trim();
+          if (!name) return false;
+          if (/^GLORYFLOW AI\s*[—-]\s*Stage Output$/i.test(name)) return false;
+          return true;
+        })
+        .map((s) => ({
+          id: s.id,
+          name: s.name,
+          type: s.id.startsWith('screen:') ? 'screen' : 'window',
+          thumbnail: s.thumbnail && !s.thumbnail.isEmpty() ? s.thumbnail.toDataURL() : '',
+          appIcon: s.appIcon && !s.appIcon.isEmpty() ? s.appIcon.toDataURL() : '',
+        }));
+      return { ok: true, platform: process.platform, sources };
+    } catch (err) {
+      return {
+        ok: false,
+        platform: process.platform,
+        sources: [],
+        error: err && err.message ? err.message : 'Could not enumerate open Windows audio sources.',
+      };
+    }
+  });
+
+  ipcMain.handle('gloryflow:select-desktop-audio-source', async (event, payload) => {
+    if (!isFromMainWindow(event)) return { ok: false, error: 'Unauthorized' };
+    const sourceId = typeof payload?.sourceId === 'string' ? payload.sourceId.trim().slice(0, 160) : '';
+    const sourceName = typeof payload?.sourceName === 'string' ? payload.sourceName.trim().slice(0, 160) : '';
+    const sourceType = payload?.sourceType === 'window' ? 'window' : 'screen';
+    if (!sourceId) {
+      return { ok: false, error: 'Please select a window or screen first.' };
+    }
+    pendingDesktopAudioSelection = {
+      sourceId,
+      sourceName,
+      sourceType,
+      selectedAt: Date.now(),
+    };
     return { ok: true };
   });
 
@@ -1569,7 +1771,7 @@ function isTrustedLocalOrigin(rawUrl) {
 }
 
 function setupMediaPermissions() {
-  const allowed = new Set(['media', 'audioCapture', 'microphone', 'mediaKeySystem']);
+  const allowed = new Set(['media', 'audioCapture', 'microphone', 'mediaKeySystem', 'display-capture']);
   session.defaultSession.setPermissionCheckHandler((webContents, permission, requestingOrigin) => {
     if (!allowed.has(permission)) return false;
     const origin = requestingOrigin || (webContents ? webContents.getURL() : '');
@@ -1583,6 +1785,40 @@ function setupMediaPermissions() {
     const origin = (details && details.requestingUrl) || (webContents ? webContents.getURL() : '');
     callback(isTrustedLocalOrigin(origin));
   });
+
+  if (typeof session.defaultSession.setDisplayMediaRequestHandler === 'function') {
+    session.defaultSession.setDisplayMediaRequestHandler(async (request, callback) => {
+      try {
+        const origin = (request && request.frame && request.frame.url) || '';
+        if (origin && !isTrustedLocalOrigin(origin)) {
+          callback({});
+          return;
+        }
+        const sources = await desktopCapturer.getSources({ types: ['screen', 'window'] });
+        if (!sources || sources.length === 0) {
+          callback({});
+          return;
+        }
+        const pending =
+          pendingDesktopAudioSelection && Date.now() - pendingDesktopAudioSelection.selectedAt < 30_000
+            ? pendingDesktopAudioSelection
+            : null;
+        pendingDesktopAudioSelection = null;
+
+        let chosen = pending ? sources.find((s) => s.id === pending.sourceId) : null;
+        if (!chosen) {
+          chosen = sources.find((s) => s.id.startsWith('screen:')) || sources[0];
+        }
+        try {
+          callback({ video: chosen, audio: 'loopback' });
+        } catch {
+          callback({ video: chosen });
+        }
+      } catch {
+        callback({});
+      }
+    });
+  }
 }
 
 app.whenReady().then(() => {

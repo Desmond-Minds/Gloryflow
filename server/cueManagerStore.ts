@@ -11,9 +11,11 @@ import type {
   ServiceStage,
 } from '../shared/types.ts';
 import { bibleStore } from './data/bibleStore.ts';
+import { DATA_DIR } from './data/persistence.ts';
 import { ai, isGeminiConfigured } from './aiClient.ts';
 
-const CUSTOM_CUES_PATH = path.resolve(process.cwd(), 'data', 'custom-cues.json');
+const BUNDLED_CUSTOM_CUES_PATH = path.resolve(process.cwd(), 'data', 'custom-cues.json');
+const CUSTOM_CUES_PATH = path.resolve(DATA_DIR, 'custom-cues.json');
 
 const SERVICE_STAGE_LIST: ServiceStage[] = [
   'Pre-service preparation',
@@ -1348,8 +1350,25 @@ class CueManagerStore {
 
   private loadFromDisk() {
     try {
-      if (fs.existsSync(CUSTOM_CUES_PATH)) {
-        const parsed = JSON.parse(fs.readFileSync(CUSTOM_CUES_PATH, 'utf-8')) as Partial<CustomCueLibraryState>;
+      if (
+        !fs.existsSync(CUSTOM_CUES_PATH) &&
+        BUNDLED_CUSTOM_CUES_PATH !== CUSTOM_CUES_PATH &&
+        fs.existsSync(BUNDLED_CUSTOM_CUES_PATH)
+      ) {
+        try {
+          fs.mkdirSync(path.dirname(CUSTOM_CUES_PATH), { recursive: true });
+          fs.copyFileSync(BUNDLED_CUSTOM_CUES_PATH, CUSTOM_CUES_PATH);
+        } catch {
+          // fallback to reading bundled file directly below
+        }
+      }
+      const sourcePath = fs.existsSync(CUSTOM_CUES_PATH)
+        ? CUSTOM_CUES_PATH
+        : fs.existsSync(BUNDLED_CUSTOM_CUES_PATH)
+          ? BUNDLED_CUSTOM_CUES_PATH
+          : null;
+      if (sourcePath) {
+        const parsed = JSON.parse(fs.readFileSync(sourcePath, 'utf-8')) as Partial<CustomCueLibraryState>;
         this.state = {
           packs: Array.isArray(parsed.packs) ? parsed.packs : [],
           entries: Array.isArray(parsed.entries) ? parsed.entries : [],

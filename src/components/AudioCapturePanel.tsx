@@ -1,14 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  AppWindow,
   ChevronDown,
   ExternalLink,
   Headphones,
   Mic,
   MicOff,
+  Monitor,
   MonitorSpeaker,
   Radio,
   RefreshCw,
+  Search,
   Square,
   Upload,
   Volume2,
@@ -21,6 +24,7 @@ import type {
   ProviderModelOption,
 } from '../../shared/types.ts';
 import { deduplicateOverlapText, RollingAudioBuffer } from '../audio/rollingAudioBuffer.ts';
+import type { DesktopAudioSource } from '../desktopBridge.ts';
 
 export interface TranscriptSegmentMeta {
   startMs?: number;
@@ -349,12 +353,23 @@ export function AudioCapturePanel({
   const [mediaDeckUrl, setMediaDeckUrl] = useState<string | null>(null);
   const [mediaDeckName, setMediaDeckName] = useState('');
   const [mediaDeckKey, setMediaDeckKey] = useState(0);
+  const [showDesktopSourcePicker, setShowDesktopSourcePicker] = useState(false);
+  const [desktopSources, setDesktopSources] = useState<DesktopAudioSource[]>([]);
+  const [loadingDesktopSources, setLoadingDesktopSources] = useState(false);
+  const [desktopPickerTab, setDesktopPickerTab] = useState<'windows' | 'screens' | 'devices'>('windows');
+  const [desktopSourceSearch, setDesktopSourceSearch] = useState('');
+  const [desktopPickerError, setDesktopPickerError] = useState<string | null>(null);
+  const selectedDesktopSourceLabelRef = useRef<string>('');
   const [isClipping, setIsClipping] = useState(false);
   const [interimText, setInterimText] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [showOfflineOffer, setShowOfflineOffer] = useState(false);
   const [failoverNote, setFailoverNote] = useState<string | null>(null);
   const [manualCue, setManualCue] = useState('');
+
+  const hasDesktopWindowPicker = Boolean(
+    typeof window !== 'undefined' && window.gloryflowDesktop?.getDesktopAudioSources
+  );
 
   const configuredMap = useMemo(() => {
     const map = new Map<string, boolean>();
@@ -1917,6 +1932,7 @@ export function AudioCapturePanel({
     setSystemAudioActive(false);
     systemAudioActiveRef.current = false;
     setSystemAudioLabel('');
+    selectedDesktopSourceLabelRef.current = '';
     setSystemLevel(0);
   }
 
@@ -1970,10 +1986,12 @@ export function AudioCapturePanel({
   }
 
   function connectSystemToMixer(stream: MediaStream, audioCtx: AudioContext, mixerBus: GainNode, token: number) {
+    const preferredLabel = selectedDesktopSourceLabelRef.current;
     disconnectSystemInput();
+    selectedDesktopSourceLabelRef.current = preferredLabel;
     systemStreamRef.current = stream;
     const track = stream.getAudioTracks()[0];
-    const label = track?.label || 'Browser / System Audio';
+    const label = preferredLabel || track?.label || 'Browser / System Audio';
     setSystemAudioLabel(label);
     setSystemAudioActive(true);
     systemAudioActiveRef.current = true;
@@ -2501,10 +2519,91 @@ export function AudioCapturePanel({
     setFailoverNote(note);
   }
 
-  async function toggleSystemAudioCapture() {
+  async function loadDesktopAudioSources() {
+    setLoadingDesktopSources(true);
+    setDesktopPickerError(null);
+    try {
+      if (navigator.mediaDevices?.enumerateDevices) {
+        const list = await navigator.mediaDevices.enumerateDevices().catch(() => []);
+        const inputs = list.filter((d) => d.kind === 'audioinput');
+        if (inputs.length > 0) setDevices(inputs);
+      }
+      if (window.gloryflowDesktop?.getDesktopAudioSources) {
+        const res = await window.gloryflowDesktop.getDesktopAudioSources();
+        if (res.ok && Array.isArray(res.sources)) {
+          setDesktopSources(res.sources);
+          const hasWindows = res.sources.some((s) => s.type === 'window');
+          if (!hasWindows && res.sources.some((s) => s.type === 'screen')) {
+            setDesktopPickerTab('screens');
+          }
+        } else {
+          setDesktopSources([]);
+          setDesktopPickerError(res.error || 'Could not list open Windows.');
+        }
+      }
+    } finally {
+      setLoadingDesktopSources(false);
+    }
+  }
+
+  async function openDesktopAudioSourcePicker() {
+    setShowDesktopSourcePicker(true);
+    setDesktopSourceSearch('');
+    setDesktopPickerTab(hasDesktopWindowPicker ? 'windows' : 'devices');
+    await loadDesktopAudioSources();
+  }
+
+  async function handleSelectDesktopSource(source: DesktopAudioSource) {
     if (isAcquiringSystemAudio) return;
     setErrorMsg(null);
-    if (systemAudioActiveRef.current) {
+    setDesktopPickerError(null);
+    setIsAcquiringSystemAudio(true);
+    try {
+      if (window.gloryflowDesktop?.selectDesktopAudioSource) {
+        const sel = await window.gloryflowDesktop.selectDesktopAudioSource({
+          sourceId: source.id,
+          sourceName: source.name,
+          sourceType: source.type,
+        });
+        if (!sel.ok) {
+          setDesktopPickerError(sel.error || 'Could not select audio source.');
+          return;
+        }
+      }
+      selectedDesktopSourceLabelRef.current = `${source.type === 'window' ? 'Window' : 'Screen'}: ${source.name}`;
+      const sysStream = await acquireSystemAudioStream();
+      setShowDesktopSourcePicker(false);
+      setSystemAudioBlockedByFrame(false);
+      if (!isStreamingRef.current) {
+        await startCapture(undefined, undefined, {
+          includeSystemAudio: true,
+          preAcquiredSystemStream: sysStream,
+          useMic: micEnabledRef.current,
+        });
+        return;
+      }
+      if (audioCtxRef.current && mixerBusRef.current) {
+        connectSystemToMixer(sysStream, audioCtxRef.current, mixerBusRef.current, sessionTokenRef.current);
+        upgradeLiveTransportForSystemAudio(
+          `Listening to "${source.name}" — turn Mic OFF anytime and audio keeps transcribing.`
+        );
+      } else {
+        sysStream.getTracks().forEach((t) => t.stop());
+      }
+    } catch (err) {
+      selectedDesktopSourceLabelRef.current = '';
+      const msg = err instanceof Error ? err.message : String(err || 'Could not capture selected window audio.');
+      setDesktopPickerError(msg);
+      setErrorMsg(msg);
+    } finally {
+      setIsAcquiringSystemAudio(false);
+    }
+  }
+
+  async function toggleSystemAudioCapture(forceBrowserPicker = false) {
+    if (isAcquiringSystemAudio) return;
+    setErrorMsg(null);
+    if (systemAudioActiveRef.current && !forceBrowserPicker) {
       disconnectSystemInput();
       if (isStreamingRef.current && !micEnabledRef.current && !streamRef.current) {
         stopCapture();
@@ -2514,9 +2613,15 @@ export function AudioCapturePanel({
       return;
     }
 
+    if (hasDesktopWindowPicker && !forceBrowserPicker) {
+      await openDesktopAudioSourcePicker();
+      return;
+    }
+
     setIsAcquiringSystemAudio(true);
     const startedAt = Date.now();
     try {
+      selectedDesktopSourceLabelRef.current = '';
       const sysStream = await acquireSystemAudioStream();
       setSystemAudioBlockedByFrame(false);
       if (!isStreamingRef.current) {
@@ -2926,13 +3031,17 @@ export function AudioCapturePanel({
             {micEnabled ? 'Mic: ON' : 'Mic: OFF'}
           </button>
 
-          {/* System / Browser Tab / Media Player Audio Capture Button + Source Options Toggle */}
+          {/* System / Windows Window / Browser Tab / Media Player Audio Capture Button + Source Options Toggle */}
           <div className="inline-flex items-center">
             <button
               type="button"
               disabled={isAcquiringSystemAudio}
               onClick={() => void toggleSystemAudioCapture()}
-              title="Listen directly to browser tab, YouTube, Zoom, or desktop audio player — works even with Mic OFF"
+              title={
+                hasDesktopWindowPicker
+                  ? 'Choose which Windows app, window, screen, or audio device to listen to — works even with Mic OFF'
+                  : 'Listen directly to browser tab, YouTube, Zoom, or desktop audio player — works even with Mic OFF'
+              }
               className={`px-2.5 py-1.5 rounded-l text-xs font-semibold border inline-flex items-center gap-1.5 transition-colors whitespace-nowrap disabled:opacity-60 ${
                 systemAudioActive
                   ? 'bg-sky-500/20 text-sky-200 border-sky-400/45 hover:bg-sky-500/30'
@@ -2944,12 +3053,25 @@ export function AudioCapturePanel({
                 ? 'Connecting…'
                 : systemAudioActive
                 ? 'System Audio: ON'
+                : hasDesktopWindowPicker
+                ? '+ Choose Window / Audio'
                 : '+ System Audio'}
             </button>
+            {hasDesktopWindowPicker && systemAudioActive && (
+              <button
+                type="button"
+                disabled={isAcquiringSystemAudio}
+                onClick={() => void openDesktopAudioSourcePicker()}
+                title="Switch which Window, Screen, or Windows audio device to listen to"
+                className="px-2 py-1.5 border-y border-r border-sky-400/45 bg-sky-500/15 hover:bg-sky-500/25 text-sky-200 text-[11px] font-medium whitespace-nowrap"
+              >
+                Switch Source
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setShowSystemAudioDrawer((v) => !v)}
-              title="Choose System Audio source: Browser Tab/Screen, Live Media Player Deck, or Loopback Input Device"
+              title="Open System Audio options: Choose Window/Screen, Live Media Player Deck, or Loopback Device"
               aria-label="Open System Audio source options"
               className={`px-1.5 py-1.5 rounded-r border-y border-r text-xs transition-colors ${
                 showSystemAudioDrawer
@@ -3070,16 +3192,27 @@ export function AudioCapturePanel({
                 <span className="text-[11px] font-semibold text-white">
                   2. Loopback / Soundboard Input
                 </span>
-                {!systemAudioBlockedByFrame && (
-                  <button
-                    type="button"
-                    disabled={isAcquiringSystemAudio}
-                    onClick={() => void toggleSystemAudioCapture()}
-                    className="px-2 py-0.5 rounded bg-white/10 hover:bg-white/15 text-neutral-200 text-[10px] font-medium whitespace-nowrap"
-                  >
-                    Retry Tab/Screen Picker
-                  </button>
-                )}
+                <div className="flex items-center gap-1.5">
+                  {hasDesktopWindowPicker ? (
+                    <button
+                      type="button"
+                      disabled={isAcquiringSystemAudio}
+                      onClick={() => void openDesktopAudioSourcePicker()}
+                      className="px-2 py-0.5 rounded bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/40 text-sky-200 text-[10px] font-semibold whitespace-nowrap"
+                    >
+                      Choose Window / Screen
+                    </button>
+                  ) : !systemAudioBlockedByFrame ? (
+                    <button
+                      type="button"
+                      disabled={isAcquiringSystemAudio}
+                      onClick={() => void toggleSystemAudioCapture(true)}
+                      className="px-2 py-0.5 rounded bg-white/10 hover:bg-white/15 text-neutral-200 text-[10px] font-medium whitespace-nowrap"
+                    >
+                      Pick Tab / Window / Screen
+                    </button>
+                  ) : null}
+                </div>
               </div>
               <div className="flex gap-1.5">
                 <select
@@ -3299,6 +3432,237 @@ export function AudioCapturePanel({
           <Radio className="w-3 h-3" /> Fast Trigger
         </span>
       </form>
+
+      {/* Windows Audio & Window Source Picker Modal */}
+      {showDesktopSourcePicker && (
+        <div
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setShowDesktopSourcePicker(false)}
+        >
+          <div
+            className="w-full max-w-3xl bg-[#12151D] border border-white/15 rounded-xl shadow-2xl overflow-hidden flex flex-col max-h-[85vh]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-3.5 border-b border-white/10 flex items-center justify-between gap-3 bg-[#0B0D11]">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <MonitorSpeaker className="w-4 h-4 text-[#D4A853] shrink-0" />
+                <div className="min-w-0">
+                  <h3 className="text-sm font-semibold text-white truncate">
+                    Choose Windows Audio or Window Source
+                  </h3>
+                  <p className="text-[11px] text-neutral-400">
+                    Pick which open Window, Screen, or Windows Audio Input device you want GLORYFLOW AI to listen to.
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  disabled={loadingDesktopSources}
+                  onClick={() => void loadDesktopAudioSources()}
+                  className="px-2.5 py-1 rounded bg-white/5 hover:bg-white/10 border border-white/10 text-[11px] text-neutral-200 inline-flex items-center gap-1.5 disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3 h-3 ${loadingDesktopSources ? 'animate-spin' : ''}`} />
+                  Refresh
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowDesktopSourcePicker(false)}
+                  aria-label="Close source picker"
+                  className="p-1.5 rounded text-neutral-400 hover:text-white hover:bg-white/10"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            {/* Tabs + Search */}
+            <div className="px-5 py-2.5 border-b border-white/8 flex flex-wrap items-center justify-between gap-2 bg-[#12151D]">
+              <div className="flex items-center gap-1.5">
+                {hasDesktopWindowPicker && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => setDesktopPickerTab('windows')}
+                      className={`px-3 py-1.5 rounded text-xs font-medium inline-flex items-center gap-1.5 border transition-colors ${
+                        desktopPickerTab === 'windows'
+                          ? 'bg-[#D4A853]/15 text-[#D4A853] border-[#D4A853]/40'
+                          : 'bg-white/5 text-neutral-300 border-white/10 hover:bg-white/10'
+                      }`}
+                    >
+                      <AppWindow className="w-3.5 h-3.5" />
+                      Open Windows ({desktopSources.filter((s) => s.type === 'window').length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDesktopPickerTab('screens')}
+                      className={`px-3 py-1.5 rounded text-xs font-medium inline-flex items-center gap-1.5 border transition-colors ${
+                        desktopPickerTab === 'screens'
+                          ? 'bg-[#D4A853]/15 text-[#D4A853] border-[#D4A853]/40'
+                          : 'bg-white/5 text-neutral-300 border-white/10 hover:bg-white/10'
+                      }`}
+                    >
+                      <Monitor className="w-3.5 h-3.5" />
+                      Entire Screen ({desktopSources.filter((s) => s.type === 'screen').length})
+                    </button>
+                  </>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setDesktopPickerTab('devices')}
+                  className={`px-3 py-1.5 rounded text-xs font-medium inline-flex items-center gap-1.5 border transition-colors ${
+                    desktopPickerTab === 'devices'
+                      ? 'bg-[#D4A853]/15 text-[#D4A853] border-[#D4A853]/40'
+                      : 'bg-white/5 text-neutral-300 border-white/10 hover:bg-white/10'
+                  }`}
+                >
+                  <Headphones className="w-3.5 h-3.5" />
+                  Audio Devices / Cables ({namedDevices.length})
+                </button>
+              </div>
+
+              {desktopPickerTab !== 'devices' && (
+                <div className="relative flex-1 min-w-[180px] max-w-[260px]">
+                  <Search className="w-3.5 h-3.5 text-neutral-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={desktopSourceSearch}
+                    onChange={(e) => setDesktopSourceSearch(e.target.value)}
+                    placeholder="Filter windows (Chrome, VLC, Zoom…)"
+                    className="w-full bg-[#0B0D11] border border-white/10 rounded pl-8 pr-2.5 py-1 text-xs text-white placeholder:text-neutral-500"
+                  />
+                </div>
+              )}
+            </div>
+
+            {desktopPickerError && (
+              <div className="mx-5 mt-3 text-xs text-red-300 bg-red-950/40 border border-red-500/30 rounded px-3 py-2">
+                {desktopPickerError}
+              </div>
+            )}
+
+            {/* Content Area */}
+            <div className="p-5 overflow-y-auto flex-1 space-y-3">
+              {desktopPickerTab === 'devices' ? (
+                <div className="space-y-2">
+                  <p className="text-xs text-neutral-400">
+                    Select any Windows audio loopback, Stereo Mix, VB-Cable, VoiceMeeter, or USB soundboard channel to capture directly:
+                  </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {namedDevices.map((d, idx) => {
+                      const label = d.label || `Windows Audio Input ${idx + 1}`;
+                      return (
+                        <button
+                          key={d.deviceId}
+                          type="button"
+                          disabled={isAcquiringSystemAudio}
+                          onClick={async () => {
+                            setLoopbackDeviceId(d.deviceId);
+                            selectedDesktopSourceLabelRef.current = label;
+                            setShowDesktopSourcePicker(false);
+                            await connectLoopbackDevice(d.deviceId);
+                          }}
+                          className="text-left p-3 rounded-lg bg-[#0B0D11] hover:bg-sky-500/10 border border-white/10 hover:border-sky-400/40 transition-colors flex items-center justify-between gap-2 disabled:opacity-50"
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <Headphones className="w-4 h-4 text-sky-400 shrink-0" />
+                            <span className="text-xs font-medium text-white truncate">{label}</span>
+                          </div>
+                          <span className="text-[10px] font-semibold text-[#D4A853] shrink-0">
+                            Listen →
+                          </span>
+                        </button>
+                      );
+                    })}
+                    {namedDevices.length === 0 && (
+                      <p className="text-xs text-neutral-500 col-span-2 py-6 text-center">
+                        No Windows audio input devices detected yet. Click Refresh after plugging in a device or enabling Stereo Mix / VB-Cable.
+                      </p>
+                    )}
+                  </div>
+                </div>
+              ) : loadingDesktopSources ? (
+                <div className="py-12 text-center text-xs text-neutral-400">
+                  Scanning open Windows &amp; screens…
+                </div>
+              ) : (
+                (() => {
+                  const targetType = desktopPickerTab === 'screens' ? 'screen' : 'window';
+                  const q = desktopSourceSearch.trim().toLowerCase();
+                  const filtered = desktopSources.filter(
+                    (s) => s.type === targetType && (!q || s.name.toLowerCase().includes(q))
+                  );
+                  if (filtered.length === 0) {
+                    return (
+                      <div className="py-10 text-center text-xs text-neutral-400 space-y-2">
+                        <p>
+                          No matching {targetType === 'screen' ? 'screens' : 'open windows'} found.
+                        </p>
+                        <p className="text-[11px] text-neutral-500">
+                          Make sure the browser or media player window is open (not minimized), then click Refresh.
+                        </p>
+                      </div>
+                    );
+                  }
+                  return (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                      {filtered.map((src) => (
+                        <button
+                          key={src.id}
+                          type="button"
+                          disabled={isAcquiringSystemAudio}
+                          onClick={() => void handleSelectDesktopSource(src)}
+                          className="group text-left bg-[#0B0D11] hover:bg-[#171C28] border border-white/10 hover:border-[#D4A853]/60 rounded-lg overflow-hidden transition-all flex flex-col disabled:opacity-50"
+                        >
+                          <div className="aspect-video bg-black/70 relative overflow-hidden flex items-center justify-center">
+                            {src.thumbnail ? (
+                              <img
+                                src={src.thumbnail}
+                                alt={src.name}
+                                className="w-full h-full object-contain group-hover:scale-[1.02] transition-transform"
+                              />
+                            ) : (
+                              <Monitor className="w-8 h-8 text-neutral-600" />
+                            )}
+                            <span className="absolute bottom-1.5 right-1.5 px-1.5 py-0.5 rounded bg-black/75 text-[10px] font-semibold text-[#D4A853] border border-[#D4A853]/30 opacity-0 group-hover:opacity-100 transition-opacity">
+                              Share Audio
+                            </span>
+                          </div>
+                          <div className="p-2.5 flex items-center gap-2 min-w-0">
+                            {src.appIcon ? (
+                              <img src={src.appIcon} alt="" className="w-4 h-4 shrink-0 rounded-sm" />
+                            ) : src.type === 'screen' ? (
+                              <Monitor className="w-4 h-4 text-sky-400 shrink-0" />
+                            ) : (
+                              <AppWindow className="w-4 h-4 text-[#D4A853] shrink-0" />
+                            )}
+                            <span className="text-xs font-medium text-neutral-100 truncate" title={src.name}>
+                              {src.name}
+                            </span>
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+                  );
+                })()
+              )}
+            </div>
+
+            <div className="px-5 py-2.5 border-t border-white/10 bg-[#0B0D11] flex flex-wrap items-center justify-between gap-2 text-[10px] text-neutral-400">
+              <span>
+                Tip: Turn <strong className="text-neutral-200">Mic: OFF</strong> anytime after selecting a window or audio device to transcribe only Windows audio.
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowDesktopSourcePicker(false)}
+                className="px-3 py-1 rounded bg-white/8 hover:bg-white/15 text-neutral-200 text-xs"
+              >
+                Cancel
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

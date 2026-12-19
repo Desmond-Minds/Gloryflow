@@ -756,6 +756,14 @@ export interface OfflineModelRegistryEntry {
   avgLatencyMs?: number;
   notes?: string;
   downloadCommand?: string;
+  downloadUrl?: string;
+  downloadLabel?: string;
+  supportsDirectDownload?: boolean;
+  supportsUpload?: boolean;
+  resolvedPath?: string;
+  installedFilesCount?: number;
+  installedSizeBytes?: number;
+  isCustom?: boolean;
 }
 
 export interface FailoverEventEntry {

@@ -1,6 +1,8 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { Readable } from 'stream';
+import { pipeline } from 'stream/promises';
 import type {
   OfflineModelRegistryEntry,
   OfflineModelRole,
@@ -11,21 +13,197 @@ import type {
 import { DATA_DIR } from './data/persistence.ts';
 
 const REGISTRY_PATH = path.join(DATA_DIR, 'offline-model-registry.json');
-const MODELS_ROOT = path.resolve(process.cwd(), 'desktop', 'models');
+export const USER_MODELS_ROOT = path.join(DATA_DIR, 'models');
+
+export function getAllModelSearchRoots(): string[] {
+  const candidates = [
+    USER_MODELS_ROOT,
+    path.resolve(process.cwd(), 'data', 'models'),
+    process.env.GLORYFLOW_RESOURCES_DIR
+      ? path.resolve(process.env.GLORYFLOW_RESOURCES_DIR, 'desktop', 'models')
+      : null,
+    path.resolve(process.cwd(), '..', 'desktop', 'models'),
+    path.resolve(process.cwd(), 'desktop', 'models'),
+  ].filter((p): p is string => Boolean(p));
+
+  const seen = new Set<string>();
+  const unique: string[] = [];
+  for (const c of candidates) {
+    const key = process.platform === 'win32' ? c.toLowerCase() : c;
+    if (!seen.has(key)) {
+      seen.add(key);
+      unique.push(c);
+    }
+  }
+  return unique;
+}
+
+export function sanitizeModelSlotId(raw: string): string {
+  const cleaned = (raw || '')
+    .trim()
+    .replace(/[^a-zA-Z0-9._-]/g, '-')
+    .replace(/^\.+/, '')
+    .slice(0, 64);
+  if (!cleaned || cleaned === '.' || cleaned === '..' || cleaned.includes('..')) {
+    return '';
+  }
+  return cleaned;
+}
+
+export function getWritableModelDir(modelId: string): string | null {
+  const safeId = sanitizeModelSlotId(modelId);
+  if (!safeId) return null;
+  const resolved = path.resolve(USER_MODELS_ROOT, safeId);
+  const rootPrefix = path.resolve(USER_MODELS_ROOT) + path.sep;
+  if (!resolved.startsWith(rootPrefix)) return null;
+  return resolved;
+}
+
+function scanDirStats(dir: string, depth = 0): { filesCount: number; sizeBytes: number } {
+  let filesCount = 0;
+  let sizeBytes = 0;
+  try {
+    if (!fs.existsSync(dir)) return { filesCount: 0, sizeBytes: 0 };
+    const entries = fs.readdirSync(dir, { withFileTypes: true });
+    for (const entry of entries) {
+      if (entry.name.startsWith('.') || entry.name.endsWith('.part')) continue;
+      const full = path.join(dir, entry.name);
+      if (entry.isFile()) {
+        try {
+          const st = fs.statSync(full);
+          filesCount += 1;
+          sizeBytes += st.size;
+        } catch {
+          // ignore unreadable file
+        }
+      } else if (entry.isDirectory() && depth < 2) {
+        const sub = scanDirStats(full, depth + 1);
+        filesCount += sub.filesCount;
+        sizeBytes += sub.sizeBytes;
+      }
+    }
+  } catch {
+    return { filesCount: 0, sizeBytes: 0 };
+  }
+  return { filesCount, sizeBytes };
+}
+
+export function resolveModelFolderInfo(folderName: string): {
+  found: boolean;
+  dir: string | null;
+  filesCount: number;
+  sizeBytes: number;
+} {
+  const safe = sanitizeModelSlotId(folderName);
+  if (!safe) return { found: false, dir: null, filesCount: 0, sizeBytes: 0 };
+  for (const root of getAllModelSearchRoots()) {
+    const candidate = path.join(root, safe);
+    const stats = scanDirStats(candidate);
+    if (stats.filesCount > 0) {
+      return {
+        found: true,
+        dir: candidate,
+        filesCount: stats.filesCount,
+        sizeBytes: stats.sizeBytes,
+      };
+    }
+  }
+  return { found: false, dir: null, filesCount: 0, sizeBytes: 0 };
+}
+
+export interface ModelDownloadProgress {
+  modelId: string;
+  status: 'downloading' | 'completed' | 'error';
+  percent: number;
+  bytesDownloaded: number;
+  totalBytes: number;
+  currentFile: string;
+  filesCompleted: number;
+  totalFiles: number;
+  error?: string;
+  updatedAt: string;
+}
+
+interface DirectDownloadSpec {
+  folderName: string;
+  files: Array<{ filename: string; url: string; optional?: boolean }>;
+}
+
+const DIRECT_DOWNLOAD_SPECS: Record<string, DirectDownloadSpec> = {
+  'faster-whisper-base': {
+    folderName: 'faster-whisper-base',
+    files: [
+      { filename: 'config.json', url: 'https://huggingface.co/Systran/faster-whisper-base/resolve/main/config.json' },
+      { filename: 'tokenizer.json', url: 'https://huggingface.co/Systran/faster-whisper-base/resolve/main/tokenizer.json' },
+      { filename: 'vocabulary.txt', url: 'https://huggingface.co/Systran/faster-whisper-base/resolve/main/vocabulary.txt' },
+      { filename: 'model.bin', url: 'https://huggingface.co/Systran/faster-whisper-base/resolve/main/model.bin' },
+    ],
+  },
+  'faster-whisper-small': {
+    folderName: 'faster-whisper-small',
+    files: [
+      { filename: 'config.json', url: 'https://huggingface.co/Systran/faster-whisper-small/resolve/main/config.json' },
+      { filename: 'tokenizer.json', url: 'https://huggingface.co/Systran/faster-whisper-small/resolve/main/tokenizer.json' },
+      { filename: 'vocabulary.txt', url: 'https://huggingface.co/Systran/faster-whisper-small/resolve/main/vocabulary.txt' },
+      { filename: 'model.bin', url: 'https://huggingface.co/Systran/faster-whisper-small/resolve/main/model.bin' },
+    ],
+  },
+  'faster-whisper-medium': {
+    folderName: 'faster-whisper-medium',
+    files: [
+      { filename: 'config.json', url: 'https://huggingface.co/Systran/faster-whisper-medium/resolve/main/config.json' },
+      { filename: 'tokenizer.json', url: 'https://huggingface.co/Systran/faster-whisper-medium/resolve/main/tokenizer.json' },
+      { filename: 'vocabulary.txt', url: 'https://huggingface.co/Systran/faster-whisper-medium/resolve/main/vocabulary.txt' },
+      { filename: 'model.bin', url: 'https://huggingface.co/Systran/faster-whisper-medium/resolve/main/model.bin' },
+    ],
+  },
+  'faster-whisper-large-v3-turbo': {
+    folderName: 'faster-whisper-large-v3-turbo',
+    files: [
+      {
+        filename: 'config.json',
+        url: 'https://huggingface.co/mobiuslabsgmbh/faster-whisper-large-v3-turbo/resolve/main/config.json',
+      },
+      {
+        filename: 'preprocessor_config.json',
+        url: 'https://huggingface.co/mobiuslabsgmbh/faster-whisper-large-v3-turbo/resolve/main/preprocessor_config.json',
+        optional: true,
+      },
+      {
+        filename: 'tokenizer.json',
+        url: 'https://huggingface.co/mobiuslabsgmbh/faster-whisper-large-v3-turbo/resolve/main/tokenizer.json',
+      },
+      {
+        filename: 'vocabulary.json',
+        url: 'https://huggingface.co/mobiuslabsgmbh/faster-whisper-large-v3-turbo/resolve/main/vocabulary.json',
+        optional: true,
+      },
+      {
+        filename: 'model.bin',
+        url: 'https://huggingface.co/mobiuslabsgmbh/faster-whisper-large-v3-turbo/resolve/main/model.bin',
+      },
+    ],
+  },
+  'whisper-cpp-standby': {
+    folderName: 'whisper-cpp',
+    files: [
+      {
+        filename: 'ggml-base.bin',
+        url: 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin',
+      },
+    ],
+  },
+};
+
+export function getModelFolderNameForId(modelId: string): string {
+  if (modelId === 'whisper-cpp-standby') return 'whisper-cpp';
+  if (modelId === 'vosk-lightweight-stt') return 'vosk';
+  return sanitizeModelSlotId(modelId) || 'custom-model';
+}
 
 interface PersistedRegistryOverrides {
   models: Record<string, { enabled?: boolean; role?: OfflineModelRole }>;
   customModels: OfflineModelRegistryEntry[];
-}
-
-function dirExistsNonEmpty(p: string): boolean {
-  try {
-    if (!fs.existsSync(p)) return false;
-    const entries = fs.readdirSync(p);
-    return entries.length > 0;
-  } catch {
-    return false;
-  }
 }
 
 export function getResourceHealthSnapshot(): ResourceHealthSnapshot {
@@ -58,18 +236,47 @@ export function getResourceHealthSnapshot(): ResourceHealthSnapshot {
 }
 
 function loadOverrides(): PersistedRegistryOverrides {
-  try {
-    if (!fs.existsSync(REGISTRY_PATH)) {
-      return { models: {}, customModels: [] };
+  const base: PersistedRegistryOverrides = { models: {}, customModels: [] };
+  const bundledRegistryPath = path.resolve(process.cwd(), 'data', 'offline-model-registry.json');
+  const isDifferentFromBundled =
+    process.platform === 'win32'
+      ? bundledRegistryPath.toLowerCase() !== REGISTRY_PATH.toLowerCase()
+      : bundledRegistryPath !== REGISTRY_PATH;
+
+  if (isDifferentFromBundled && fs.existsSync(bundledRegistryPath)) {
+    try {
+      const bundled = JSON.parse(
+        fs.readFileSync(bundledRegistryPath, 'utf8')
+      ) as Partial<PersistedRegistryOverrides>;
+      if (bundled.models && typeof bundled.models === 'object') {
+        Object.assign(base.models, bundled.models);
+      }
+      if (Array.isArray(bundled.customModels)) {
+        base.customModels.push(...bundled.customModels);
+      }
+    } catch {
+      // ignore malformed bundled registry
     }
-    const raw = JSON.parse(fs.readFileSync(REGISTRY_PATH, 'utf8')) as Partial<PersistedRegistryOverrides>;
-    return {
-      models: raw.models && typeof raw.models === 'object' ? raw.models : {},
-      customModels: Array.isArray(raw.customModels) ? raw.customModels : [],
-    };
-  } catch {
-    return { models: {}, customModels: [] };
   }
+
+  try {
+    if (fs.existsSync(REGISTRY_PATH)) {
+      const raw = JSON.parse(fs.readFileSync(REGISTRY_PATH, 'utf8')) as Partial<PersistedRegistryOverrides>;
+      if (raw.models && typeof raw.models === 'object') {
+        Object.assign(base.models, raw.models);
+      }
+      if (Array.isArray(raw.customModels)) {
+        for (const cm of raw.customModels) {
+          const idx = base.customModels.findIndex((x) => x.id === cm.id);
+          if (idx >= 0) base.customModels[idx] = cm;
+          else base.customModels.push(cm);
+        }
+      }
+    }
+  } catch {
+    // keep merged base
+  }
+  return base;
 }
 
 function saveOverrides(data: PersistedRegistryOverrides): void {
@@ -106,6 +313,7 @@ export class OfflineModelRegistry {
   private overrides: PersistedRegistryOverrides;
   private liveLatency = new Map<string, { sum: number; count: number }>();
   private liveStatus = new Map<string, OfflineModelStatus>();
+  private activeDownloads = new Map<string, ModelDownloadProgress>();
 
   constructor() {
     this.overrides = loadOverrides();
@@ -127,6 +335,147 @@ export class OfflineModelRegistry {
     this.liveStatus.set(modelId, status);
   }
 
+  getDownloadProgressMap(): Record<string, ModelDownloadProgress> {
+    const out: Record<string, ModelDownloadProgress> = {};
+    for (const [k, v] of this.activeDownloads.entries()) {
+      out[k] = v;
+    }
+    return out;
+  }
+
+  supportsDirectDownload(modelId: string): boolean {
+    return Boolean(DIRECT_DOWNLOAD_SPECS[modelId]);
+  }
+
+  startDirectModelDownload(modelId: string): { started: boolean; progress?: ModelDownloadProgress; error?: string } {
+    const spec = DIRECT_DOWNLOAD_SPECS[modelId];
+    if (!spec) {
+      return { started: false, error: `Direct in-app download is not configured for "${modelId}". Use the download link and upload the file instead.` };
+    }
+    const existing = this.activeDownloads.get(modelId);
+    if (existing && existing.status === 'downloading') {
+      return { started: true, progress: existing };
+    }
+
+    const targetDir = getWritableModelDir(spec.folderName);
+    if (!targetDir) {
+      return { started: false, error: 'Could not resolve writable model storage folder.' };
+    }
+
+    const initial: ModelDownloadProgress = {
+      modelId,
+      status: 'downloading',
+      percent: 0,
+      bytesDownloaded: 0,
+      totalBytes: 0,
+      currentFile: spec.files[0]?.filename || '',
+      filesCompleted: 0,
+      totalFiles: spec.files.length,
+      updatedAt: new Date().toISOString(),
+    };
+    this.activeDownloads.set(modelId, initial);
+    this.liveStatus.set(modelId, 'loading');
+
+    void (async () => {
+      try {
+        fs.mkdirSync(targetDir, { recursive: true });
+        let cumulativeBytes = 0;
+
+        for (let idx = 0; idx < spec.files.length; idx++) {
+          const item = spec.files[idx];
+          const progress = this.activeDownloads.get(modelId)!;
+          progress.currentFile = item.filename;
+          progress.filesCompleted = idx;
+          progress.updatedAt = new Date().toISOString();
+
+          const resp = await fetch(item.url, { redirect: 'follow' });
+          if (!resp.ok || !resp.body) {
+            if (item.optional) continue;
+            throw new Error(`HTTP ${resp.status} while downloading ${item.filename}`);
+          }
+
+          const contentLen = Number(resp.headers.get('content-length') || 0);
+          const fileTarget = path.join(targetDir, item.filename);
+          const partPath = `${fileTarget}.${Date.now()}.part`;
+          const ws = fs.createWriteStream(partPath);
+          let fileDownloaded = 0;
+
+          const reader = resp.body.getReader();
+          const nodeReadable = new Readable({
+            async read() {
+              try {
+                const { done, value } = await reader.read();
+                if (done) {
+                  this.push(null);
+                  return;
+                }
+                fileDownloaded += value.byteLength;
+                const p = progress;
+                p.bytesDownloaded = cumulativeBytes + fileDownloaded;
+                if (contentLen > 0) {
+                  p.totalBytes = cumulativeBytes + contentLen;
+                  const fileRatio = Math.min(1, fileDownloaded / contentLen);
+                  const overall =
+                    idx === spec.files.length - 1
+                      ? Math.round(5 + fileRatio * 94)
+                      : Math.round(((idx + fileRatio) / spec.files.length) * 15);
+                  p.percent = Math.min(99, Math.max(p.percent, overall));
+                }
+                p.updatedAt = new Date().toISOString();
+                this.push(Buffer.from(value));
+              } catch (err) {
+                this.destroy(err instanceof Error ? err : new Error(String(err)));
+              }
+            },
+          });
+
+          try {
+            await pipeline(nodeReadable, ws);
+            fs.renameSync(partPath, fileTarget);
+            cumulativeBytes += fileDownloaded;
+          } catch (err) {
+            try {
+              if (fs.existsSync(partPath)) fs.unlinkSync(partPath);
+            } catch {
+              // ignore cleanup error
+            }
+            if (item.optional) continue;
+            throw err;
+          }
+        }
+
+        this.activeDownloads.set(modelId, {
+          modelId,
+          status: 'completed',
+          percent: 100,
+          bytesDownloaded: cumulativeBytes,
+          totalBytes: cumulativeBytes,
+          currentFile: 'Done',
+          filesCompleted: spec.files.length,
+          totalFiles: spec.files.length,
+          updatedAt: new Date().toISOString(),
+        });
+        this.liveStatus.set(modelId, 'ready');
+      } catch (err) {
+        this.activeDownloads.set(modelId, {
+          modelId,
+          status: 'error',
+          percent: 0,
+          bytesDownloaded: 0,
+          totalBytes: 0,
+          currentFile: '',
+          filesCompleted: 0,
+          totalFiles: spec.files.length,
+          error: err instanceof Error ? err.message : 'Download failed',
+          updatedAt: new Date().toISOString(),
+        });
+        this.liveStatus.delete(modelId);
+      }
+    })();
+
+    return { started: true, progress: initial };
+  }
+
   private getAvgLatency(modelId: string): number | undefined {
     const stat = this.liveLatency.get(modelId);
     if (!stat || stat.count === 0) return undefined;
@@ -139,11 +488,13 @@ export class OfflineModelRegistry {
     sdRunning?: boolean;
     onlineConfigured?: Record<string, boolean>;
   }): OfflineModelRegistryEntry[] {
-    const hasTurbo = dirExistsNonEmpty(path.join(MODELS_ROOT, 'faster-whisper-large-v3-turbo'));
-    const hasMedium = dirExistsNonEmpty(path.join(MODELS_ROOT, 'faster-whisper-medium'));
-    const hasBase = dirExistsNonEmpty(path.join(MODELS_ROOT, 'faster-whisper-base'));
-    const hasWhisperCpp = dirExistsNonEmpty(path.join(MODELS_ROOT, 'whisper-cpp'));
-    const hasVosk = dirExistsNonEmpty(path.join(MODELS_ROOT, 'vosk'));
+    const turboInfo = resolveModelFolderInfo('faster-whisper-large-v3-turbo');
+    const mediumInfo = resolveModelFolderInfo('faster-whisper-medium');
+    const smallInfo = resolveModelFolderInfo('faster-whisper-small');
+    const baseInfo = resolveModelFolderInfo('faster-whisper-base');
+    const whisperCppInfo = resolveModelFolderInfo('whisper-cpp');
+    const voskInfo = resolveModelFolderInfo('vosk');
+
     const ollamaRunning = Boolean(ctx?.ollamaRunning);
     const ollamaModels = ctx?.ollamaModels || [];
     const sdRunning = Boolean(ctx?.sdRunning);
@@ -254,13 +605,40 @@ export class OfflineModelRegistry {
         version: 'base-int8/fp16',
         type: 'stt',
         runtime: 'CTranslate2 / Python Sidecar (ws://127.0.0.1:8765)',
-        storageLocation: path.join('desktop', 'models', 'faster-whisper-base'),
+        storageLocation: baseInfo.dir || path.join('models', 'faster-whisper-base'),
+        resolvedPath: baseInfo.dir || undefined,
+        installedFilesCount: baseInfo.filesCount || undefined,
+        installedSizeBytes: baseInfo.sizeBytes || undefined,
         hardwareRequirements: 'CPU 2+ cores · ~145 MB disk · ~350 MB RAM',
         enabled: true,
         role: 'primary',
-        status: hasBase ? 'ready' : 'not_installed',
-        notes: 'Retained fast draft model (~220ms live interim captions, immediate cue triggers).',
+        status: baseInfo.found ? 'ready' : 'not_installed',
+        notes: 'Fast draft model (~220ms live interim captions, instant cue triggers).',
         downloadCommand: 'python desktop/download-whisper-models.py',
+        downloadUrl: 'https://huggingface.co/Systran/faster-whisper-base/tree/main',
+        downloadLabel: 'Hugging Face (Base ~145 MB)',
+        supportsDirectDownload: true,
+        supportsUpload: true,
+      },
+      {
+        id: 'faster-whisper-small',
+        name: 'Faster-Whisper Small (CTranslate2)',
+        version: 'small-int8/fp16',
+        type: 'stt',
+        runtime: 'CTranslate2 / Python Sidecar (ws://127.0.0.1:8765)',
+        storageLocation: smallInfo.dir || path.join('models', 'faster-whisper-small'),
+        resolvedPath: smallInfo.dir || undefined,
+        installedFilesCount: smallInfo.filesCount || undefined,
+        installedSizeBytes: smallInfo.sizeBytes || undefined,
+        hardwareRequirements: 'CPU 2–4 cores · ~480 MB disk · ~900 MB RAM',
+        enabled: smallInfo.found,
+        role: smallInfo.found ? 'secondary' : 'disabled',
+        status: smallInfo.found ? 'ready' : 'not_installed',
+        notes: 'Balanced speed & accuracy for mid-range laptops.',
+        downloadUrl: 'https://huggingface.co/Systran/faster-whisper-small/tree/main',
+        downloadLabel: 'Hugging Face (Small ~480 MB)',
+        supportsDirectDownload: true,
+        supportsUpload: true,
       },
       {
         id: 'faster-whisper-large-v3-turbo',
@@ -268,13 +646,20 @@ export class OfflineModelRegistry {
         version: 'large-v3-turbo',
         type: 'stt',
         runtime: 'CTranslate2 / Python Sidecar (ws://127.0.0.1:8765)',
-        storageLocation: path.join('desktop', 'models', 'faster-whisper-large-v3-turbo'),
+        storageLocation: turboInfo.dir || path.join('models', 'faster-whisper-large-v3-turbo'),
+        resolvedPath: turboInfo.dir || undefined,
+        installedFilesCount: turboInfo.filesCount || undefined,
+        installedSizeBytes: turboInfo.sizeBytes || undefined,
         hardwareRequirements: 'CPU 4+ cores or CUDA GPU · ~1.62 GB disk · ~2.2 GB RAM',
         enabled: true,
         role: 'background',
-        status: hasTurbo ? 'ready' : 'not_installed',
-        notes: 'Retained 99-language accent-sensitive model tuned for Nigerian/African accents & biblical vocabulary.',
+        status: turboInfo.found ? 'ready' : 'not_installed',
+        notes: '99-language accent-sensitive model tuned for Nigerian/African accents & biblical vocabulary.',
         downloadCommand: 'python desktop/download-whisper-models.py',
+        downloadUrl: 'https://huggingface.co/mobiuslabsgmbh/faster-whisper-large-v3-turbo/tree/main',
+        downloadLabel: 'Hugging Face (Large-v3-Turbo ~1.6 GB)',
+        supportsDirectDownload: true,
+        supportsUpload: true,
       },
       {
         id: 'faster-whisper-medium',
@@ -282,13 +667,20 @@ export class OfflineModelRegistry {
         version: 'medium',
         type: 'stt',
         runtime: 'CTranslate2 / Python Sidecar',
-        storageLocation: path.join('desktop', 'models', 'faster-whisper-medium'),
+        storageLocation: mediumInfo.dir || path.join('models', 'faster-whisper-medium'),
+        resolvedPath: mediumInfo.dir || undefined,
+        installedFilesCount: mediumInfo.filesCount || undefined,
+        installedSizeBytes: mediumInfo.sizeBytes || undefined,
         hardwareRequirements: 'CPU 4+ cores · ~1.5 GB disk · ~2.0 GB RAM',
-        enabled: hasMedium,
-        role: hasMedium ? 'secondary' : 'disabled',
-        status: hasMedium ? 'standby' : 'not_installed',
+        enabled: mediumInfo.found,
+        role: mediumInfo.found ? 'secondary' : 'disabled',
+        status: mediumInfo.found ? 'ready' : 'not_installed',
         notes: 'Automatic fallback if Large-v3-Turbo mirror is unavailable or fails.',
         downloadCommand: 'python desktop/download-whisper-models.py',
+        downloadUrl: 'https://huggingface.co/Systran/faster-whisper-medium/tree/main',
+        downloadLabel: 'Hugging Face (Medium ~1.5 GB)',
+        supportsDirectDownload: true,
+        supportsUpload: true,
       },
       {
         id: 'windows-os-speech',
@@ -301,7 +693,7 @@ export class OfflineModelRegistry {
         enabled: true,
         role: 'secondary',
         status: 'standby',
-        notes: 'Always-warm secondary failover STT engine with zero GPU/VRAM overhead.',
+        notes: 'Always-warm instant offline failover STT engine with zero download required.',
       },
       {
         id: 'whisper-cpp-standby',
@@ -309,13 +701,19 @@ export class OfflineModelRegistry {
         version: 'ggml-base/small/medium',
         type: 'stt',
         runtime: 'whisper.cpp local binary',
-        storageLocation: path.join('desktop', 'models', 'whisper-cpp'),
+        storageLocation: whisperCppInfo.dir || path.join('models', 'whisper-cpp'),
+        resolvedPath: whisperCppInfo.dir || undefined,
+        installedFilesCount: whisperCppInfo.filesCount || undefined,
+        installedSizeBytes: whisperCppInfo.sizeBytes || undefined,
         hardwareRequirements: 'CPU AVX2 or Vulkan/Metal · 140 MB–1.5 GB disk',
-        enabled: hasWhisperCpp,
-        role: hasWhisperCpp ? 'secondary' : 'disabled',
-        status: hasWhisperCpp ? 'standby' : 'not_installed',
-        notes: 'Optional independent C++ Whisper inference backend for secondary failover.',
-        downloadCommand: 'Place ggml-small.bin or ggml-base.bin into desktop/models/whisper-cpp/',
+        enabled: whisperCppInfo.found,
+        role: whisperCppInfo.found ? 'secondary' : 'disabled',
+        status: whisperCppInfo.found ? 'ready' : 'not_installed',
+        notes: 'Optional independent C++ Whisper GGML inference backend.',
+        downloadUrl: 'https://huggingface.co/ggerganov/whisper.cpp/tree/main',
+        downloadLabel: 'Hugging Face (GGML .bin)',
+        supportsDirectDownload: true,
+        supportsUpload: true,
       },
       {
         id: 'vosk-lightweight-stt',
@@ -323,13 +721,18 @@ export class OfflineModelRegistry {
         version: 'vosk-model-small-en',
         type: 'stt',
         runtime: 'Vosk / Kaldi',
-        storageLocation: path.join('desktop', 'models', 'vosk'),
+        storageLocation: voskInfo.dir || path.join('models', 'vosk'),
+        resolvedPath: voskInfo.dir || undefined,
+        installedFilesCount: voskInfo.filesCount || undefined,
+        installedSizeBytes: voskInfo.sizeBytes || undefined,
         hardwareRequirements: 'CPU 1+ core · ~40 MB disk · ~120 MB RAM',
-        enabled: hasVosk,
-        role: hasVosk ? 'secondary' : 'disabled',
-        status: hasVosk ? 'standby' : 'not_installed',
-        notes: 'Optional ultra-low-resource CPU fallback for older church laptops.',
-        downloadCommand: 'Extract vosk-model-small-en-us into desktop/models/vosk/',
+        enabled: voskInfo.found,
+        role: voskInfo.found ? 'secondary' : 'disabled',
+        status: voskInfo.found ? 'ready' : 'not_installed',
+        notes: 'Ultra-low-resource CPU fallback for older church laptops.',
+        downloadUrl: 'https://alphacephei.com/vosk/models',
+        downloadLabel: 'Vosk Models (.zip)',
+        supportsUpload: true,
       },
       {
         id: 'gloryflow-contextual-corrector',
@@ -357,6 +760,9 @@ export class OfflineModelRegistry {
         status: ollamaRunning && hasQwen ? 'ready' : ollamaRunning ? 'standby' : 'not_installed',
         notes: 'Async contextual correction, scripture paraphrase verification, and sermon recap.',
         downloadCommand: 'ollama pull qwen2.5:7b',
+        downloadUrl: 'https://ollama.com/library/qwen2.5',
+        downloadLabel: 'Ollama Qwen2.5',
+        supportsUpload: true,
       },
       {
         id: 'ollama-llama3.1-contextual',
@@ -371,6 +777,9 @@ export class OfflineModelRegistry {
         status: ollamaRunning && hasLlama ? 'ready' : 'not_installed',
         notes: 'Alternative open-weight contextual reasoning & summarization model.',
         downloadCommand: 'ollama pull llama3.2',
+        downloadUrl: 'https://ollama.com/library/llama3.2',
+        downloadLabel: 'Ollama Llama 3.2',
+        supportsUpload: true,
       },
       {
         id: 'ollama-gemma3-contextual',
@@ -385,6 +794,9 @@ export class OfflineModelRegistry {
         status: ollamaRunning && hasGemma ? 'ready' : 'not_installed',
         notes: 'Compact multilingual open-weight contextual AI option.',
         downloadCommand: 'ollama pull gemma3:4b',
+        downloadUrl: 'https://ollama.com/library/gemma3',
+        downloadLabel: 'Ollama Gemma 3',
+        supportsUpload: true,
       },
       {
         id: 'gloryflow-bible-matcher-v3',
@@ -437,6 +849,9 @@ export class OfflineModelRegistry {
         role: sdRunning ? 'primary' : 'disabled',
         status: sdRunning ? 'ready' : 'not_installed',
         notes: 'Optional offline AI stage background generation.',
+        downloadUrl: 'https://github.com/lllyasviel/stable-diffusion-webui-forge/releases',
+        downloadLabel: 'Download SD Forge',
+        supportsUpload: true,
       },
       {
         id: 'local-offline-svg',
@@ -461,14 +876,31 @@ export class OfflineModelRegistry {
     onlineConfigured?: Record<string, boolean>;
   }): OfflineModelRegistryEntry[] {
     const base = this.buildBaseEntries(ctx);
-    const merged = [...base, ...this.overrides.customModels].map((entry) => {
+    const customEnriched = this.overrides.customModels.map((c) => {
+      const folderInfo = resolveModelFolderInfo(c.id);
+      return {
+        ...c,
+        isCustom: true,
+        supportsUpload: true,
+        resolvedPath: folderInfo.dir || c.resolvedPath,
+        installedFilesCount: folderInfo.filesCount || c.installedFilesCount,
+        installedSizeBytes: folderInfo.sizeBytes || c.installedSizeBytes,
+        status: folderInfo.found ? ('ready' as OfflineModelStatus) : c.status,
+      };
+    });
+    const merged = [...base, ...customEnriched].map((entry) => {
       const ov = this.overrides.models[entry.id];
       const runtimeSt = this.liveStatus.get(entry.id);
+      const dl = this.activeDownloads.get(entry.id);
+      const effectiveStatus: OfflineModelStatus =
+        dl?.status === 'downloading'
+          ? 'loading'
+          : runtimeSt || entry.status;
       return {
         ...entry,
         enabled: typeof ov?.enabled === 'boolean' ? ov.enabled : entry.enabled,
         role: ov?.role && VALID_ROLES.has(ov.role) ? ov.role : entry.role,
-        status: runtimeSt || entry.status,
+        status: effectiveStatus,
         avgLatencyMs: this.getAvgLatency(entry.id) ?? entry.avgLatencyMs,
       };
     });
@@ -491,7 +923,6 @@ export class OfflineModelRegistry {
     if (typeof patch.enabled === 'boolean') next.enabled = patch.enabled;
     if (patch.role && VALID_ROLES.has(patch.role)) {
       next.role = patch.role;
-      // Enforce single active primary per model type and offline/online lane when promoted to primary
       const target = this.list().find((m) => m.id === cleanId);
       const targetIsOnline = isOnlineApiModelId(cleanId);
       if (target && patch.role === 'primary') {
@@ -522,26 +953,56 @@ export class OfflineModelRegistry {
       typeof entry.storageLocation === 'string' ? entry.storageLocation.trim().slice(0, 220) : '';
     if (!name || !entry.type || !VALID_TYPES.has(entry.type)) return null;
 
-    const id = `custom-${name.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 36)}-${Date.now().toString(36)}`;
+    const id =
+      typeof entry.id === 'string' && sanitizeModelSlotId(entry.id)
+        ? sanitizeModelSlotId(entry.id)
+        : `custom-${name.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 36)}-${Date.now().toString(36)}`;
     const record: OfflineModelRegistryEntry = {
       id,
       name,
       version: typeof entry.version === 'string' ? entry.version.trim().slice(0, 40) : 'custom',
       type: entry.type,
-      runtime: runtime || 'Local runtime',
-      storageLocation: storageLocation || 'User-configured',
+      runtime: runtime || 'Local Offline Model',
+      storageLocation: storageLocation || path.join('models', id),
       hardwareRequirements:
         typeof entry.hardwareRequirements === 'string'
           ? entry.hardwareRequirements.trim().slice(0, 100)
-          : 'Hardware-dependent',
+          : 'User-uploaded offline model',
       enabled: entry.enabled !== false,
-      role: entry.role && VALID_ROLES.has(entry.role) ? entry.role : 'disabled',
+      role: entry.role && VALID_ROLES.has(entry.role) ? entry.role : 'secondary',
       status: 'ready',
       notes: typeof entry.notes === 'string' ? entry.notes.trim().slice(0, 240) : undefined,
+      downloadUrl: typeof entry.downloadUrl === 'string' ? entry.downloadUrl.trim().slice(0, 240) : undefined,
+      supportsUpload: true,
+      isCustom: true,
     };
+    this.overrides.customModels = this.overrides.customModels.filter((m) => m.id !== id);
     this.overrides.customModels.push(record);
     saveOverrides(this.overrides);
     return record;
+  }
+
+  deleteCustomModel(id: string): boolean {
+    const cleanId = sanitizeModelSlotId(id);
+    if (!cleanId) return false;
+    const before = this.overrides.customModels.length;
+    this.overrides.customModels = this.overrides.customModels.filter((m) => m.id !== cleanId);
+    delete this.overrides.models[cleanId];
+    this.liveStatus.delete(cleanId);
+    this.activeDownloads.delete(cleanId);
+    const dir = getWritableModelDir(cleanId);
+    if (dir && fs.existsSync(dir)) {
+      try {
+        fs.rmSync(dir, { recursive: true, force: true });
+      } catch {
+        // ignore cleanup failure
+      }
+    }
+    if (this.overrides.customModels.length !== before) {
+      saveOverrides(this.overrides);
+      return true;
+    }
+    return false;
   }
 }
 

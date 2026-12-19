@@ -35,6 +35,13 @@ contextBridge.exposeInMainWorld('gloryflowDesktop', {
   saveLocalAiConfig: (patch) => ipcRenderer.invoke('gloryflow:save-local-ai-config', patch || {}),
   removeLocalAiModel: (tool, filePath) =>
     ipcRenderer.invoke('gloryflow:remove-local-ai-model', { tool, filePath }),
+  selectOfflineModelPath: (mode = 'file') =>
+    ipcRenderer.invoke('gloryflow:select-offline-model-path', { mode }),
+  importOfflineModelPath: (modelId, filePaths) =>
+    ipcRenderer.invoke('gloryflow:import-offline-model-path', { modelId, filePaths }),
+  openOfflineModelsFolder: (modelId) =>
+    ipcRenderer.invoke('gloryflow:open-offline-models-folder', { modelId }),
+  restartWhisperSidecar: () => ipcRenderer.invoke('gloryflow:restart-whisper-sidecar'),
   startOsSpeech: () => ipcRenderer.invoke('gloryflow:os-speech-start'),
   stopOsSpeech: () => ipcRenderer.invoke('gloryflow:os-speech-stop'),
   onOsSpeechEvent: (callback) => {
@@ -43,4 +50,7 @@ contextBridge.exposeInMainWorld('gloryflowDesktop', {
     ipcRenderer.on('gloryflow:os-speech-event', listener);
     return () => ipcRenderer.removeListener('gloryflow:os-speech-event', listener);
   },
+  getDesktopAudioSources: () => ipcRenderer.invoke('gloryflow:get-desktop-audio-sources'),
+  selectDesktopAudioSource: (payload) =>
+    ipcRenderer.invoke('gloryflow:select-desktop-audio-source', payload || {}),
 });

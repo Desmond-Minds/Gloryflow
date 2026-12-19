@@ -116,9 +116,13 @@ import {
   runDeterministicContextualCorrection,
 } from './contextualCorrector.ts';
 import {
+  getModelFolderNameForId,
   getResourceHealthSnapshot,
+  getWritableModelDir,
   isOnlineApiModelId,
   offlineModelRegistry,
+  sanitizeModelSlotId,
+  USER_MODELS_ROOT,
 } from './offlineModelRegistry.ts';
 import { transcriptManager } from './transcriptManager.ts';
 import { cueManagerStore, interpretCueActionLocally } from './cueManagerStore.ts';
@@ -3249,11 +3253,106 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
     res.json({ ok: true, config: saved.config, status });
   });
 
-  // Multi-model Registry (Online API + Offline), Supervisor Telemetry & Resource Health
-  router.get('/ai/models/registry', async (_req, res) => {
+  const ALLOWED_UNIVERSAL_MODEL_EXTS = new Set([
+    '.bin',
+    '.gguf',
+    '.ggml',
+    '.onnx',
+    '.safetensors',
+    '.ckpt',
+    '.pt',
+    '.pth',
+    '.tflite',
+    '.pb',
+    '.zip',
+    '.tar',
+    '.gz',
+    '.7z',
+    '.json',
+    '.txt',
+    '.vocab',
+    '.tiktoken',
+    '.model',
+    '.modelfile',
+    '.cfg',
+    '.conf',
+    '.fst',
+    '.mdl',
+    '.mat',
+    '.ie',
+    '.dubm',
+    '.stats',
+  ]);
+  const MAX_UNIVERSAL_MODEL_UPLOAD_BYTES = 2 * 1024 * 1024 * 1024; // 2 GB streaming
+
+  function extractZipSafelyToDir(zipPath: string, targetDir: string): Promise<{ ok: boolean; error?: string }> {
+    return new Promise((resolve) => {
+      const pyScript = [
+        'import os, shutil, sys, zipfile',
+        'zip_path, dest_dir = sys.argv[1], os.path.realpath(sys.argv[2])',
+        'os.makedirs(dest_dir, exist_ok=True)',
+        'with zipfile.ZipFile(zip_path, "r") as zf:',
+        '    for info in zf.infolist():',
+        '        if info.filename.startswith("__MACOSX/") or info.filename.endswith("/"):',
+        '            continue',
+        '        out_path = os.path.realpath(os.path.join(dest_dir, info.filename))',
+        '        if not (out_path == dest_dir or out_path.startswith(dest_dir + os.sep)):',
+        '            raise RuntimeError("Blocked unsafe zip path: " + info.filename)',
+        '        os.makedirs(os.path.dirname(out_path), exist_ok=True)',
+        '        with zf.open(info, "r") as src, open(out_path, "wb") as dst:',
+        '            shutil.copyfileobj(src, dst)',
+        'entries = [e for e in os.listdir(dest_dir) if not e.startswith(".")]',
+        'if len(entries) == 1:',
+        '    only = os.path.join(dest_dir, entries[0])',
+        '    if os.path.isdir(only):',
+        '        sub = os.listdir(only)',
+        '        if any(f in sub for f in ("model.bin", "config.json", "tokenizer.json", "am", "conf")):',
+        '            for f in sub:',
+        '                src = os.path.join(only, f)',
+        '                dst = os.path.join(dest_dir, f)',
+        '                if os.path.exists(dst):',
+        '                    if os.path.isdir(dst): shutil.rmtree(dst)',
+        '                    else: os.remove(dst)',
+        '                shutil.move(src, dst)',
+        '            shutil.rmtree(only, ignore_errors=True)',
+      ].join('\n');
+
+      const pyCmd = process.platform === 'win32' ? 'python' : 'python3';
+      execFile(pyCmd, ['-c', pyScript, zipPath, targetDir], { timeout: 120_000 }, (err) => {
+        if (!err) {
+          resolve({ ok: true });
+          return;
+        }
+        if (process.platform === 'win32') {
+          execFile(
+            'powershell.exe',
+            [
+              '-NoProfile',
+              '-Command',
+              'Expand-Archive -LiteralPath $args[0] -DestinationPath $args[1] -Force',
+              zipPath,
+              targetDir,
+            ],
+            { timeout: 120_000 },
+            (psErr) => {
+              if (psErr) {
+                resolve({ ok: false, error: psErr.message || 'Could not extract zip archive.' });
+              } else {
+                resolve({ ok: true });
+              }
+            }
+          );
+          return;
+        }
+        resolve({ ok: false, error: err.message || 'Could not extract zip archive.' });
+      });
+    });
+  }
+
+  async function buildRegistryList() {
     const local = await getLocalOpenSourceStatus().catch(() => null);
     const hasGemini = isGeminiConfigured();
-    const models = offlineModelRegistry.list({
+    return offlineModelRegistry.list({
       ollamaRunning: local?.ollama.running,
       ollamaModels: local?.ollama.models,
       sdRunning: local?.stableDiffusion.running,
@@ -3267,14 +3366,215 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
         'azure-ai-speech': isAzureConfigured(),
       },
     });
+  }
+
+  // Multi-model Registry (Online API + Offline), Supervisor Telemetry & Resource Health
+  router.get('/ai/models/registry', async (_req, res) => {
+    const models = await buildRegistryList();
     res.json({
       models,
+      downloads: offlineModelRegistry.getDownloadProgressMap(),
+      modelsRoot: USER_MODELS_ROOT,
       supervisor: transcriptManager.getStatus(),
       resources: getResourceHealthSnapshot(),
     });
   });
 
-  router.patch('/ai/models/registry/:id', (req, res) => {
+  router.get('/ai/models/download-status', async (_req, res) => {
+    const models = await buildRegistryList();
+    res.json({
+      downloads: offlineModelRegistry.getDownloadProgressMap(),
+      models,
+    });
+  });
+
+  router.post('/ai/models/:id/download', async (req, res) => {
+    const { id } = req.params;
+    const result = offlineModelRegistry.startDirectModelDownload(id);
+    if (!result.started) {
+      res.status(400).json({ ok: false, error: result.error || 'Direct download not supported for this model.' });
+      return;
+    }
+    res.status(202).json({
+      ok: true,
+      progress: result.progress,
+      downloads: offlineModelRegistry.getDownloadProgressMap(),
+      models: await buildRegistryList(),
+    });
+  });
+
+  router.post('/ai/models/upload', (req, res) => {
+    const rawModelId = typeof req.query.modelId === 'string' ? req.query.modelId.trim() : 'custom';
+    const rawFilename = typeof req.query.filename === 'string' ? req.query.filename.trim() : '';
+    const customName = typeof req.query.customName === 'string' ? req.query.customName.trim().slice(0, 100) : '';
+    const customTypeRaw = typeof req.query.customType === 'string' ? req.query.customType.trim() : 'stt';
+    const customRuntime = typeof req.query.customRuntime === 'string' ? req.query.customRuntime.trim().slice(0, 120) : '';
+    const customDownloadUrl = typeof req.query.downloadUrl === 'string' ? req.query.downloadUrl.trim().slice(0, 240) : '';
+
+    const safeBaseName = path.basename(rawFilename).replace(/[^a-zA-Z0-9._-]/g, '_');
+    if (!safeBaseName || safeBaseName.startsWith('.') || safeBaseName.includes('..')) {
+      res.status(400).json({ ok: false, error: 'Invalid model filename.' });
+      return;
+    }
+    const ext = path.extname(safeBaseName).toLowerCase();
+    if (!ALLOWED_UNIVERSAL_MODEL_EXTS.has(ext)) {
+      res.status(400).json({
+        ok: false,
+        error: `Unsupported model file type (${ext || 'none'}). Upload .bin, .gguf, .onnx, .safetensors, .ckpt, .zip, .json, .txt, or model weight files.`,
+      });
+      return;
+    }
+
+    const validTypes = new Set(['stt', 'contextual_llm', 'matcher', 'visual', 'summary']);
+    const customType = (validTypes.has(customTypeRaw) ? customTypeRaw : 'stt') as
+      | 'stt'
+      | 'contextual_llm'
+      | 'matcher'
+      | 'visual'
+      | 'summary';
+
+    const isCreatingCustom = !rawModelId || rawModelId === 'custom';
+    const slotId = isCreatingCustom
+      ? sanitizeModelSlotId(
+          `custom-${(customName || path.basename(safeBaseName, ext)).toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 32)}-${Date.now().toString(36)}`
+        )
+      : sanitizeModelSlotId(rawModelId);
+
+    const folderName = isCreatingCustom ? slotId : getModelFolderNameForId(slotId);
+    const targetDir = getWritableModelDir(folderName);
+    if (!slotId || !targetDir) {
+      res.status(400).json({ ok: false, error: 'Invalid model target slot.' });
+      return;
+    }
+
+    const contentLengthHeader = req.headers['content-length'];
+    const declaredLength = contentLengthHeader ? Number(contentLengthHeader) : NaN;
+    if (Number.isFinite(declaredLength) && declaredLength > MAX_UNIVERSAL_MODEL_UPLOAD_BYTES) {
+      res.status(413).json({
+        ok: false,
+        error: 'File exceeds the 2 GB browser upload limit. In the installed desktop app, use the native folder/file picker for unlimited multi-GB models.',
+      });
+      return;
+    }
+
+    try {
+      fs.mkdirSync(targetDir, { recursive: true });
+    } catch (err) {
+      res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unable to prepare model storage folder.',
+      });
+      return;
+    }
+
+    const finalPath = path.resolve(targetDir, safeBaseName);
+    if (!finalPath.startsWith(path.resolve(targetDir) + path.sep)) {
+      res.status(400).json({ ok: false, error: 'Invalid destination path.' });
+      return;
+    }
+
+    const partPath = `${finalPath}.${Date.now()}.part`;
+    const ws = fs.createWriteStream(partPath);
+    let received = 0;
+    let settled = false;
+
+    const cleanupPart = () => {
+      try {
+        if (fs.existsSync(partPath)) fs.unlinkSync(partPath);
+      } catch {
+        // ignore cleanup error
+      }
+    };
+
+    const fail = (statusCode: number, message: string) => {
+      if (settled) return;
+      settled = true;
+      ws.destroy();
+      cleanupPart();
+      if (!res.headersSent) {
+        res.status(statusCode).json({ ok: false, error: message });
+      }
+    };
+
+    req.on('data', (chunk: Buffer) => {
+      if (settled) return;
+      received += chunk.length;
+      if (received > MAX_UNIVERSAL_MODEL_UPLOAD_BYTES) {
+        fail(413, 'Upload exceeded 2 GB browser limit.');
+        req.destroy();
+        return;
+      }
+      if (!ws.write(chunk)) {
+        req.pause();
+        ws.once('drain', () => req.resume());
+      }
+    });
+
+    req.on('error', () => fail(400, 'Upload connection interrupted.'));
+    ws.on('error', () => fail(500, 'Failed writing model file to disk.'));
+
+    req.on('end', () => {
+      if (settled) return;
+      if (received === 0) {
+        fail(400, 'Uploaded file is empty.');
+        return;
+      }
+      ws.end(async () => {
+        if (settled) return;
+        try {
+          fs.renameSync(partPath, finalPath);
+          let note = `Saved ${safeBaseName} into ${folderName}.`;
+          if (ext === '.zip') {
+            const extracted = await extractZipSafelyToDir(finalPath, targetDir);
+            if (extracted.ok) {
+              try {
+                fs.unlinkSync(finalPath);
+              } catch {
+                // keep archive if unlink fails
+              }
+              note = `Extracted ${safeBaseName} into ${folderName}.`;
+            } else {
+              note = `Saved ${safeBaseName} (auto-extract skipped: ${extracted.error || 'unknown error'}).`;
+            }
+          }
+
+          const existingModels = offlineModelRegistry.list();
+          const alreadyKnown = existingModels.some((m) => m.id === slotId);
+          let createdModel = null;
+          if (isCreatingCustom || !alreadyKnown) {
+            createdModel = offlineModelRegistry.addCustomModel({
+              id: slotId,
+              name: customName || path.basename(safeBaseName, ext),
+              type: customType,
+              runtime: customRuntime || `Uploaded Offline Model (${ext})`,
+              storageLocation: targetDir,
+              downloadUrl: customDownloadUrl || undefined,
+              enabled: true,
+              role: 'secondary',
+            });
+          } else {
+            offlineModelRegistry.setRuntimeStatus(slotId, 'ready');
+          }
+
+          settled = true;
+          const models = await buildRegistryList();
+          res.status(201).json({
+            ok: true,
+            modelId: slotId,
+            model: createdModel || models.find((m) => m.id === slotId) || null,
+            message: note,
+            bytes: received,
+            models,
+            downloads: offlineModelRegistry.getDownloadProgressMap(),
+          });
+        } catch (err) {
+          fail(500, err instanceof Error ? err.message : 'Failed finalizing uploaded model.');
+        }
+      });
+    });
+  });
+
+  router.patch('/ai/models/registry/:id', async (req, res) => {
     const { id } = req.params;
     const { enabled, role } = req.body as { enabled?: boolean; role?: 'primary' | 'secondary' | 'background' | 'disabled' };
     const updated = offlineModelRegistry.updateModel(id, { enabled, role });
@@ -3293,16 +3593,25 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
       }
       engine.persist();
     }
-    res.json({ model: updated, models: offlineModelRegistry.list(), supervisor: transcriptManager.getStatus() });
+    res.json({ model: updated, models: await buildRegistryList(), supervisor: transcriptManager.getStatus() });
   });
 
-  router.post('/ai/models/registry', (req, res) => {
+  router.post('/ai/models/registry', async (req, res) => {
     const created = offlineModelRegistry.addCustomModel(req.body || {});
     if (!created) {
       res.status(400).json({ error: 'Valid name and type are required to register a model.' });
       return;
     }
-    res.status(201).json({ model: created, models: offlineModelRegistry.list() });
+    res.status(201).json({ model: created, models: await buildRegistryList() });
+  });
+
+  router.delete('/ai/models/registry/:id', async (req, res) => {
+    const removed = offlineModelRegistry.deleteCustomModel(req.params.id);
+    if (!removed) {
+      res.status(404).json({ ok: false, error: 'Custom model not found (built-in entries cannot be deleted).' });
+      return;
+    }
+    res.json({ ok: true, models: await buildRegistryList() });
   });
 
   router.get('/supervisor/status', (_req, res) => {

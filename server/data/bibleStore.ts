@@ -3,6 +3,7 @@ import path from 'path';
 import zlib from 'zlib';
 import type { BibleVerseRecord } from '../../shared/types.ts';
 import { parseSpokenTranslationInContext } from '../voiceCueEngine.ts';
+import { DATA_DIR } from './persistence.ts';
 
 /**
  * Verified Bible Store:
@@ -276,7 +277,8 @@ const BUILT_IN_OFFLINE_CODES = new Set(
 
 type OfflineBibleMap = Record<string, Record<string, Record<string, string>>>;
 
-const OFFLINE_BIBLES_DIR = path.resolve(process.cwd(), 'data', 'offline-bibles');
+const BUNDLED_OFFLINE_BIBLES_DIR = path.resolve(process.cwd(), 'data', 'offline-bibles');
+const OFFLINE_BIBLES_DIR = path.resolve(DATA_DIR, 'offline-bibles');
 
 const CORE_SUNDAY_PACK_CHAPTERS = [
   'Genesis 1',
@@ -799,6 +801,7 @@ export class VerifiedBibleStore {
 
   constructor() {
     try {
+      this.seedBundledOfflineBiblesIfNeeded();
       const idxFile = path.join(OFFLINE_BIBLES_DIR, 'index.json');
       if (fs.existsSync(idxFile)) {
         this.offlinePackCounts = JSON.parse(fs.readFileSync(idxFile, 'utf-8')) as Record<string, number>;
@@ -832,6 +835,115 @@ export class VerifiedBibleStore {
       }
     }, 350);
     if (typeof timer.unref === 'function') timer.unref();
+  }
+
+  /**
+   * When installed as a Desktop app, DATA_DIR points to the writable userData folder
+   * (%AppData%/gloryflow-ai) while packaged Preview & built-in Bibles live inside
+   * resources/app/data/offline-bibles. Copy any missing bundled/uploaded Bible packs
+   * and merge custom-catalog metadata into userData so every Bible uploaded in Preview
+   * is retained permanently on desktop install and upgrades.
+   */
+  private seedBundledOfflineBiblesIfNeeded() {
+    const sameDir =
+      process.platform === 'win32'
+        ? OFFLINE_BIBLES_DIR.toLowerCase() === BUNDLED_OFFLINE_BIBLES_DIR.toLowerCase()
+        : OFFLINE_BIBLES_DIR === BUNDLED_OFFLINE_BIBLES_DIR;
+    if (sameDir || !fs.existsSync(BUNDLED_OFFLINE_BIBLES_DIR)) return;
+
+    try {
+      fs.mkdirSync(OFFLINE_BIBLES_DIR, { recursive: true });
+      const bundledFiles = fs.readdirSync(BUNDLED_OFFLINE_BIBLES_DIR);
+      for (const file of bundledFiles) {
+        if (!file.endsWith('.json.gz') && file !== 'ATTRIBUTION.txt') continue;
+        const src = path.join(BUNDLED_OFFLINE_BIBLES_DIR, file);
+        const dst = path.join(OFFLINE_BIBLES_DIR, file);
+        if (!fs.existsSync(dst)) {
+          try {
+            fs.copyFileSync(src, dst);
+          } catch {
+            // Skip individual copy errors
+          }
+        }
+      }
+
+      // Merge bundled index.json counts without overwriting user edits
+      const bundledIdxPath = path.join(BUNDLED_OFFLINE_BIBLES_DIR, 'index.json');
+      const userIdxPath = path.join(OFFLINE_BIBLES_DIR, 'index.json');
+      if (fs.existsSync(bundledIdxPath)) {
+        try {
+          const bundledIdx = JSON.parse(fs.readFileSync(bundledIdxPath, 'utf-8')) as Record<string, number>;
+          const userIdx = fs.existsSync(userIdxPath)
+            ? (JSON.parse(fs.readFileSync(userIdxPath, 'utf-8')) as Record<string, number>)
+            : {};
+          let idxChanged = !fs.existsSync(userIdxPath);
+          for (const [k, v] of Object.entries(bundledIdx)) {
+            if (!(k in userIdx)) {
+              userIdx[k] = v;
+              idxChanged = true;
+            }
+          }
+          if (idxChanged) {
+            fs.writeFileSync(userIdxPath, JSON.stringify(userIdx, null, 2), 'utf-8');
+          }
+        } catch {
+          // ignore malformed index
+        }
+      }
+
+      // Merge bundled custom-catalog.json entries (retaining Preview-uploaded Bible names & codes)
+      const bundledCatPath = path.join(BUNDLED_OFFLINE_BIBLES_DIR, 'custom-catalog.json');
+      const userCatPath = path.join(OFFLINE_BIBLES_DIR, 'custom-catalog.json');
+      if (fs.existsSync(bundledCatPath)) {
+        try {
+          type CatalogEntry = {
+            code: string;
+            name: string;
+            language: string;
+            isPublicDomainAutoFetch: boolean;
+            isUserUploaded?: boolean;
+          };
+          const bundledCat = JSON.parse(fs.readFileSync(bundledCatPath, 'utf-8')) as {
+            entries?: CatalogEntry[];
+            importedCodes?: string[];
+          };
+          const userCat = fs.existsSync(userCatPath)
+            ? (JSON.parse(fs.readFileSync(userCatPath, 'utf-8')) as {
+                entries?: CatalogEntry[];
+                importedCodes?: string[];
+              })
+            : { entries: [], importedCodes: [] };
+          const entries = Array.isArray(userCat.entries) ? [...userCat.entries] : [];
+          const importedCodes = new Set<string>(Array.isArray(userCat.importedCodes) ? userCat.importedCodes : []);
+          let catChanged = !fs.existsSync(userCatPath);
+          for (const entry of bundledCat.entries || []) {
+            const exists = entries.some((e) => e.code.toLowerCase() === entry.code.toLowerCase());
+            if (!exists) {
+              entries.push(entry);
+              catChanged = true;
+            }
+          }
+          for (const code of bundledCat.importedCodes || []) {
+            const exists = Array.from(importedCodes).some((c) => c.toLowerCase() === code.toLowerCase());
+            if (!exists) {
+              importedCodes.add(code);
+              catChanged = true;
+            }
+          }
+          if (catChanged) {
+            fs.writeFileSync(
+              userCatPath,
+              JSON.stringify({ entries, importedCodes: Array.from(importedCodes) }, null, 2),
+              'utf-8'
+            );
+          }
+        } catch {
+          // ignore malformed custom catalog
+        }
+      }
+    } catch {
+      // Non-fatal fallback
+    }
   }
 
   private sanitizePackFileCode(code: string): string {
@@ -996,6 +1108,12 @@ export class VerifiedBibleStore {
     const candidates = [path.join(OFFLINE_BIBLES_DIR, `${exactCode}.json.gz`)];
     if (safeCode && safeCode !== exactCode) {
       candidates.push(path.join(OFFLINE_BIBLES_DIR, `${safeCode}.json.gz`));
+    }
+    if (BUNDLED_OFFLINE_BIBLES_DIR !== OFFLINE_BIBLES_DIR) {
+      candidates.push(path.join(BUNDLED_OFFLINE_BIBLES_DIR, `${exactCode}.json.gz`));
+      if (safeCode && safeCode !== exactCode) {
+        candidates.push(path.join(BUNDLED_OFFLINE_BIBLES_DIR, `${safeCode}.json.gz`));
+      }
     }
     const gzPath = candidates.find((p) => fs.existsSync(p));
     if (!gzPath) return null;
