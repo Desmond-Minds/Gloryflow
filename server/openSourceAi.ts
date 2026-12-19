@@ -1430,7 +1430,7 @@ export function detectListeningModeFromText(
 
   // 5a. Scripture reading cues (explicitly treated as Sermon Mode active)
   if (
-    /\b(?:scripture\s+reading|read(?:ing)?\s+(?:from\s+)?the\s+scriptures?|our\s+(?:bible|scripture)\s+reading|(?:first|second|third|old\s+testament|new\s+testament|epistle|gospel|responsive|congregational)\s+(?:bible\s+|scripture\s+)?reading|take\s+our\s+reading\s+from|today'?s\s+(?:bible\s+|scripture\s+)?reading\s+(?:is|comes)|stand\s+(?:up\s+)?for\s+the\s+reading\s+of|hear\s+the\s+word\s+of\s+the\s+lord|let'?s?\s+read\s+(?:from\s+)?the\s+(?:word|bible|scriptures?)|let\s+us\s+read\s+(?:from\s+)?(?:the\s+(?:word|bible|scriptures?)|together))\b/i.test(
+    /\b(?:scripture\s+reading|read(?:ing)?\s+(?:from\s+)?the\s+scriptures?|our\s+(?:bible|scripture)\s+reading(?:\s+is\s+from)?|(?:first|second|third|old\s+testament|new\s+testament|epistle|gospel|responsive|congregational)\s+(?:bible\s+|scripture\s+)?reading|take\s+our\s+reading\s+from|today'?s\s+(?:bible\s+|scripture\s+)?reading\s+(?:is|comes)|stand\s+(?:up\s+)?for\s+the\s+reading\s+of|hear\s+the\s+word\s+of\s+the\s+lord|let'?s?\s+read\s+(?:from\s+)?the\s+(?:word|bible|scriptures?)|let\s+us\s+read\s+(?:from\s+)?(?:the\s+(?:word|bible|scriptures?)|together)|open\s+(?:your|our)\s+bibles?\b|let\s+us\s+open\s+(?:your|our)\s+bibles?\b)\b/i.test(
       raw
     )
   ) {

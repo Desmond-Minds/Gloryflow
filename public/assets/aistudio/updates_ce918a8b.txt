@@ -1,0 +1,188 @@
+# Software Upgrade Requirements: Intelligent Automatic Bible Passage Detection, Projection and Performance Optimisation
+
+Upgrade the automatic Bible passage detection and projection system to provide a seamless church presentation experience, comparable to the scripture management and projection capabilities of EasyWorship and the automatic Bible display functionality of Aria Screen.
+
+The following features and improvements should be implemented.
+
+## 1. Automatic Mode and Scripture Matching Threshold
+
+In Automatic Mode, only detected statements or paraphrases that achieve at least **80% textual similarity to an identifiable Bible passage** should be broadcast directly to the stage.
+
+Any detected statement or paraphrase that falls below the 80% similarity threshold must remain in the Suggestion Channel for the operator to review. It must not be projected automatically.
+
+The system should distinguish between genuine biblical paraphrases and ordinary statements that merely resemble biblical language.
+
+## 2. Sermon Mode Detection and Projection Rules
+
+Sermon Mode should be configurable in two ways:
+
+- **Manual activation:** The operator can turn Sermon Mode on or off.
+- **Automatic detection:** The software should intelligently detect when the pastor has entered or left Sermon Mode.
+
+Scripture reading must also qualify as Sermon Mode. The system should recognise expressions such as "Let us read from the Scriptures", "Open your Bible", "Our Bible reading is from...", and similar contextual cues. It should recognise that a formal scripture reading may take place before the actual sermon begins.
+
+The projection rules must depend on whether Sermon Mode is active.
+
+**When Sermon Mode is active:**
+
+- Direct Bible quotations and references can be displayed automatically.
+- Paraphrases that meet the 80% similarity threshold can also be broadcast automatically.
+- Paraphrases below the threshold must remain in the Suggestion Channel.
+
+**When Sermon Mode is inactive:**
+
+- Bible paraphrases must never be projected automatically, regardless of their similarity score.
+- Only direct Bible quotations and identifiable scripture references should be eligible for automatic projection.
+- All paraphrased suggestions must remain in the Suggestion Channel for manual review.
+
+This distinction is important because pastors may casually quote or discuss Scripture outside the actual sermon. The system must not interpret every biblical paraphrase as an instruction to display a passage.
+
+## 3. Automatic Bible Translation Selection
+
+The system should intelligently recognise when the pastor is using or referring to a particular Bible translation, even when the translation is not explicitly named.
+
+For example, a pastor may begin by quoting a passage in the King James Version but later quote or paraphrase another passage using wording that clearly corresponds to the New International Version.
+
+The software should:
+
+- Identify the likely Bible translation from the pastor's wording.
+- Automatically switch to that translation when it is available in the installed Bible library.
+- Apply the selected translation to the passage being displayed.
+- Recognise translation changes throughout the sermon rather than remaining locked to the translation initially selected.
+
+The pastor should not need to explicitly announce, for example, "Read this in the NIV." The system should infer the preferred translation from the wording of the passage and switch automatically when there is sufficient confidence.
+
+If the inferred translation is unavailable, the software should retain the current available translation rather than attempting an unsupported switch.
+
+## 4. Context-Aware Navigation and Cue Words
+
+Navigation commands such as **"Next", "Next verse", "Previous verse",** and similar expressions must be tied exclusively to the last explicitly quoted or referenced Bible passage.
+
+They must not be influenced by paraphrased suggestions that the system has detected or displayed.
+
+For example:
+
+1. The pastor says, "Let us go to Exodus 12:3." The software identifies and displays Exodus 12:3.
+2. The pastor then paraphrases another Bible passage without explicitly referencing it. The system may identify this as a suggestion and display it according to the active Sermon Mode rules.
+3. The pastor subsequently says, "Next verse."
+
+At this point, the software must understand that the navigation command refers to the original explicit reference, **Exodus 12:3**, and not to the paraphrased passage detected in between.
+
+Consequently, it should display Exodus 12:4.
+
+If the pastor says "Next verse" again, the software should advance to Exodus 12:5, and continue sequentially with each subsequent navigation command.
+
+The underlying principle is that **paraphrase detection must never overwrite or reset the active scripture navigation reference.**
+
+Only a new explicit Bible quotation or identifiable scripture reference should establish a new navigation anchor.
+
+## 5. Manual Bible Reference Selection and Control on the Director Dashboard
+
+In addition to automatic Bible passage detection, introduce a complete manual Bible selection and management interface on the Director Dashboard, similar to the Bible navigation functionality available in EasyWorship.
+
+The operator must always have the ability to manually search for, select, display and return to any Bible passage, regardless of whether Automatic Mode or Sermon Mode is active.
+
+The Director Dashboard should provide dedicated selection controls for:
+
+- **Bible translation:** Select any available translation installed in the software.
+- **Book:** Select any book of the Bible, from Genesis to Revelation.
+- **Chapter:** Select the required chapter within the selected book.
+- **Verse:** Select an individual verse or a range of verses within the selected chapter.
+
+The selection process should be straightforward and interconnected. For example, selecting Genesis should display the available Genesis chapters. Selecting chapter 2 should then make its verses available for selection.
+
+The operator should be able to select a complete passage, such as John 3:16–18, rather than being restricted to individual verses.
+
+**Manual projection controls**
+
+The dashboard should provide clear controls to:
+
+- Preview the selected passage before projection.
+- Send the selected passage directly to the live stage.
+- Navigate to the next or previous verse manually.
+- Change the Bible translation without having to repeat the entire selection process.
+- Return to the previously selected or manually established Bible reference at any time.
+
+**Persistent reference and return functionality**
+
+The operator must be able to maintain a reference independently of whatever passages the automatic detection system identifies.
+
+For example, the operator may manually select Romans 8:28, send it live, and then allow the automatic system to detect and display other Bible passages throughout the sermon.
+
+The operator should always be able to return to Romans 8:28 instantly without having to search for it again.
+
+The software should therefore maintain a persistent active manual reference and provide a convenient way to revisit recently selected passages.
+
+**Manual and automatic control must work together.**
+
+Manual selection must never be disabled simply because Automatic Mode is running. The operator should always retain control over what appears on the stage.
+
+An automatically detected paraphrase or Bible reference must not silently overwrite the operator's manually selected reference. The system should maintain separate tracking for the active manual reference and automatically detected suggestions.
+
+The operator's manual projection command should take priority over automatic suggestions.
+
+The objective is to provide a genuinely seamless experience where the operator can switch between automatic scripture detection and manual Bible navigation without interrupting the presentation.
+
+## 6. Windows Application Performance and Button Responsiveness
+
+There is a significant performance issue in the downloaded and installed Windows version of the software.
+
+On several occasions, some of the **Go Live, Live, and other action buttons within the Suggestion Channel and Key Points sections become unresponsive or freeze completely**, even while the rest of the application continues functioning normally.
+
+This issue needs to be investigated and fixed at the application level.
+
+The problem should not be treated as a simple interface or visual glitch. The underlying cause of the unresponsive controls must be identified and resolved.
+
+**Required improvements:**
+
+- Every functional button and interactive control must respond immediately when clicked.
+- Go Live, Live, suggestion approval, rejection, key point projection, and other presentation commands must execute reliably.
+- Clicking one control must never cause other controls to become temporarily or permanently unresponsive.
+- Background processes such as speech recognition, AI processing, scripture matching and suggestion generation must not block the main user interface.
+- The application must remain responsive while several background processes are running simultaneously.
+- Repeated clicks must not cause buttons to become stuck, commands to be duplicated unintentionally, or the interface to freeze.
+- Every action should provide immediate visual feedback so the operator knows that the command has been received.
+- Failed actions must recover gracefully and provide useful feedback rather than leaving the button or interface in a frozen state.
+
+**Performance optimisation**
+
+Review the application's event handling, background processing, UI thread management, memory usage and internal communication between the various modules.
+
+Pay particular attention to the Suggestion Channel and Key Points sections, where the existing unresponsive-button problem has been observed.
+
+All interactive components should operate independently without unnecessarily blocking one another.
+
+As a performance target, button interactions should provide immediate visual feedback, ideally within 100 milliseconds. Longer operations should execute asynchronously without freezing the interface.
+
+**Testing and quality assurance**
+
+The Windows desktop installation must be thoroughly tested to ensure that:
+
+- All buttons remain responsive during extended use.
+- Go Live and Live commands work consistently across all relevant sections.
+- Suggestion and Key Points controls remain functional while speech recognition and AI processing are active.
+- Rapid interactions do not cause the application to hang.
+- The application can recover from temporary processing errors without requiring a restart.
+- No previously working functionality is broken by the upgrade.
+
+This must be tested on the actual downloaded and installed Windows application, not just in a browser-based development environment.
+
+The objective is to achieve a fast, stable and dependable desktop application where the operator never has to struggle with frozen or unresponsive controls while managing a live church service.
+
+## 7. Overall Behaviour and Expected Experience
+
+The system should maintain a clear distinction between:
+
+- Explicit Bible quotations and references.
+- Bible paraphrases that meet the automatic projection threshold.
+- Bible-related suggestions that do not meet the threshold.
+- Ordinary speech that should not trigger scripture projection.
+- Manually selected Bible passages that must remain accessible to the operator.
+
+All automatic projection decisions must respect the current Sermon Mode status, the selected Bible translation, and the active scripture navigation reference.
+
+Manual Bible navigation must remain available at all times and must work independently of automatic detection.
+
+The goal is to deliver an intelligent, seamless and reliable church presentation system that combines the convenience of automatic scripture recognition with the complete manual control of professional church presentation software.
+
+**Ultimately, the operator should remain in full control, automatic detection should be intelligent and context-aware, Bible navigation should be effortless, and every button should respond reliably without freezing during a live service.**

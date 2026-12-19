@@ -643,6 +643,30 @@ const TRANSLATION_ALIASES: TranslationAliasEntry[] = [
   { alias: 'new international', code: 'NIV' },
   { alias: 'english standard version', code: 'ESV' },
   { alias: 'english standard', code: 'ESV' },
+  { alias: 'new king jame version', code: 'NKJV' },
+  { alias: 'new king jame', code: 'NKJV' },
+  { alias: 'king jame version', code: 'KJV' },
+  { alias: 'king jame', code: 'KJV' },
+  { alias: 'amplifi bible', code: 'AMP' },
+  { alias: 'amplifi version', code: 'AMP' },
+  { alias: 'amplifi', code: 'AMP', needsContext: true },
+  { alias: 'good news translation', code: 'GNT' },
+  { alias: 'good news bible', code: 'GNT' },
+  { alias: 'good news version', code: 'GNT' },
+  { alias: 'good news', code: 'GNT', needsContext: true },
+  { alias: 'easy to read version', code: 'ERV' },
+  { alias: 'easy to read bible', code: 'ERV' },
+  { alias: 'easy to read', code: 'ERV', needsContext: true },
+  { alias: 'passion translation', code: 'TPT' },
+  { alias: 'the passion translation', code: 'TPT' },
+  { alias: 'holman christian standard bible', code: 'HCSB' },
+  { alias: 'holman christian standard', code: 'HCSB' },
+  { alias: 'complete jewish bible', code: 'CJB' },
+  { alias: 'new revised standard version', code: 'NRSV' },
+  { alias: 'new revised standard', code: 'NRSV' },
+  { alias: 'contemporary english version', code: 'CEV' },
+  { alias: 'living bible', code: 'TLB' },
+  { alias: 'new century version', code: 'NCV' },
   { alias: 'new living translation', code: 'NLT' },
   { alias: 'new living bible', code: 'NLT' },
   { alias: 'new living', code: 'NLT' },
@@ -700,28 +724,44 @@ const TRANSLATION_ALIASES: TranslationAliasEntry[] = [
   { alias: 'message bible', code: 'MSG' },
   { alias: 'message version', code: 'MSG' },
   { alias: 'message', code: 'MSG', needsContext: true, needsBibleNoun: true },
-  // Abbreviations & spaced letters (ASR output)
+  // Abbreviations, spaced letters & spoken phonetic spellings (ASR output)
+  { alias: 'en kay jay vee', code: 'NKJV' },
+  { alias: 'n k j b', code: 'NKJV' },
+  { alias: 'nkjb', code: 'NKJV' },
   { alias: 'nkjv', code: 'NKJV' },
   { alias: 'n k j v', code: 'NKJV' },
+  { alias: 'kay jay vee', code: 'KJV' },
+  { alias: 'k j b', code: 'KJV' },
   { alias: 'akjv', code: 'AKJV' },
   { alias: 'ukjv', code: 'UKJV' },
   { alias: 'mkjv', code: 'MKJV' },
   { alias: 'kjv', code: 'KJV' },
   { alias: 'k j v', code: 'KJV' },
+  { alias: 'en eye vee', code: 'NIV' },
+  { alias: 'en i v', code: 'NIV' },
   { alias: 'niv', code: 'NIV' },
   { alias: 'n i v', code: 'NIV' },
+  { alias: 'ee es vee', code: 'ESV' },
   { alias: 'esv', code: 'ESV' },
   { alias: 'e s v', code: 'ESV' },
+  { alias: 'en el tee', code: 'NLT' },
   { alias: 'nlt', code: 'NLT' },
   { alias: 'n l t', code: 'NLT' },
+  { alias: 'ay em pee', code: 'AMP', needsContext: true },
   { alias: 'amp', code: 'AMP', needsContext: true },
   { alias: 'a m p', code: 'AMP', needsContext: true },
+  { alias: 'bee es bee', code: 'BSB' },
   { alias: 'bsb', code: 'BSB' },
   { alias: 'b s b', code: 'BSB' },
+  { alias: 'en a s b', code: 'NASB' },
   { alias: 'nasb', code: 'NASB' },
+  { alias: 'ay es vee', code: 'ASV' },
   { alias: 'asv', code: 'ASV' },
+  { alias: 'ar es vee', code: 'RSV' },
   { alias: 'rsv', code: 'RSV' },
+  { alias: 'cee es bee', code: 'CSB' },
   { alias: 'csb', code: 'CSB' },
+  { alias: 'bee bee ee', code: 'BBE' },
   { alias: 'bbe', code: 'BBE' },
   { alias: 'ylt', code: 'YLT' },
   { alias: 'dby', code: 'DBY' },
@@ -731,6 +771,16 @@ const TRANSLATION_ALIASES: TranslationAliasEntry[] = [
   { alias: 'acv', code: 'ACV' },
   { alias: 'cpdv', code: 'CPDV' },
   { alias: 'webbe', code: 'WEBBE' },
+  { alias: 'gnt', code: 'GNT' },
+  { alias: 'gnb', code: 'GNT' },
+  { alias: 'erv', code: 'ERV' },
+  { alias: 'tpt', code: 'TPT' },
+  { alias: 'hcsb', code: 'HCSB' },
+  { alias: 'cjb', code: 'CJB' },
+  { alias: 'nrsv', code: 'NRSV' },
+  { alias: 'cev', code: 'CEV' },
+  { alias: 'tlb', code: 'TLB' },
+  { alias: 'ncv', code: 'NCV' },
   { alias: 'msg', code: 'MSG', needsContext: true },
   { alias: 'net', code: 'NET', needsContext: true },
   { alias: 'web', code: 'WEB', needsContext: true },
@@ -769,13 +819,96 @@ function normalizeForTranslation(raw: string): string {
     .trim();
 }
 
+function phoneticFoldTranslation(raw: string): string {
+  return raw
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\b(?:bible|version|translation|edition|the|of|in)\b/g, ' ')
+    .replace(/ph/g, 'f')
+    .replace(/tion/g, 'shn')
+    .replace(/sion/g, 'shn')
+    .replace(/sh/g, 's')
+    .replace(/ck/g, 'k')
+    .replace(/qu/g, 'kw')
+    .replace(/ee|ea/g, 'i')
+    .replace(/oo/g, 'u')
+    .replace(/y/g, 'i')
+    .replace(/([a-z])\1+/g, '$1')
+    .replace(/[^a-z0-9\s]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function editDistance(a: string, b: string): number {
+  const m = a.length;
+  const n = b.length;
+  if (Math.abs(m - n) > Math.max(4, Math.floor(Math.max(m, n) * 0.35))) return 999;
+  const dp: number[] = Array.from({ length: n + 1 }, (_, j) => j);
+  for (let i = 1; i <= m; i++) {
+    let prev = dp[0];
+    dp[0] = i;
+    for (let j = 1; j <= n; j++) {
+      const cur = dp[j];
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      dp[j] = Math.min(dp[j] + 1, dp[j - 1] + 1, prev + cost);
+      prev = cur;
+    }
+  }
+  return dp[n];
+}
+
+const PHONETIC_NAME_TARGETS: Array<{ code: string; name: string; folded: string }> = [
+  { code: 'NKJV', name: 'new king james version', folded: phoneticFoldTranslation('new king james version') },
+  { code: 'KJV', name: 'king james version', folded: phoneticFoldTranslation('king james version') },
+  { code: 'NIV', name: 'new international version', folded: phoneticFoldTranslation('new international version') },
+  { code: 'ESV', name: 'english standard version', folded: phoneticFoldTranslation('english standard version') },
+  { code: 'NLT', name: 'new living translation', folded: phoneticFoldTranslation('new living translation') },
+  { code: 'AMP', name: 'amplified bible', folded: phoneticFoldTranslation('amplified bible') },
+  { code: 'AMP', name: 'amplified', folded: phoneticFoldTranslation('amplified') },
+  { code: 'BSB', name: 'berean standard bible', folded: phoneticFoldTranslation('berean standard bible') },
+  { code: 'NASB', name: 'new american standard bible', folded: phoneticFoldTranslation('new american standard bible') },
+  { code: 'ASV', name: 'american standard version', folded: phoneticFoldTranslation('american standard version') },
+  { code: 'RSV', name: 'revised standard version', folded: phoneticFoldTranslation('revised standard version') },
+  { code: 'CSB', name: 'christian standard bible', folded: phoneticFoldTranslation('christian standard bible') },
+  { code: 'WEB', name: 'world english bible', folded: phoneticFoldTranslation('world english bible') },
+  { code: 'BBE', name: 'bible in basic english', folded: phoneticFoldTranslation('bible in basic english') },
+  { code: 'YLT', name: 'youngs literal translation', folded: phoneticFoldTranslation('youngs literal translation') },
+  { code: 'GNT', name: 'good news translation', folded: phoneticFoldTranslation('good news translation') },
+  { code: 'ERV', name: 'easy to read version', folded: phoneticFoldTranslation('easy to read version') },
+  { code: 'TPT', name: 'passion translation', folded: phoneticFoldTranslation('passion translation') },
+  { code: 'HCSB', name: 'holman christian standard', folded: phoneticFoldTranslation('holman christian standard') },
+  { code: 'CJB', name: 'complete jewish bible', folded: phoneticFoldTranslation('complete jewish bible') },
+  { code: 'NRSV', name: 'new revised standard', folded: phoneticFoldTranslation('new revised standard') },
+  { code: 'CEV', name: 'contemporary english version', folded: phoneticFoldTranslation('contemporary english version') },
+  { code: 'NCV', name: 'new century version', folded: phoneticFoldTranslation('new century version') },
+];
+
+function matchTranslationByPhoneticSimilarity(candidateRaw: string): string | null {
+  const folded = phoneticFoldTranslation(candidateRaw);
+  if (folded.length < 7) return null;
+  let bestCode: string | null = null;
+  let bestRatio = 0;
+  for (const target of PHONETIC_NAME_TARGETS) {
+    if (!target.folded) continue;
+    const maxLen = Math.max(folded.length, target.folded.length);
+    const dist = editDistance(folded, target.folded);
+    if (dist > 4) continue;
+    const ratio = 1 - dist / maxLen;
+    if (ratio >= 0.78 && ratio > bestRatio) {
+      bestRatio = ratio;
+      bestCode = target.code;
+    }
+  }
+  return bestCode;
+}
+
 /**
  * Extracts a spoken Bible translation name or code mentioned alongside a reference,
  * e.g. "John 3:16 in the Amplified", "Romans 8:28 King James", "Psalm 23:1 BSB".
  * Skips ambiguous everyday words ("net", "web", "amplify", "message") unless explicitly
  * tagged as a version/translation/bible or written in ALL CAPS (NET/WEB/AMP/MSG).
  */
-export function parseSpokenTranslationInContext(raw: string): string | null {
+export function parseSpokenTranslationInContext(raw: string, extraCodes: string[] = []): string | null {
   if (!raw) return null;
   const norm = normalizeForTranslation(raw);
   for (const entry of TRANSLATION_ALIASES) {
@@ -805,6 +938,26 @@ export function parseSpokenTranslationInContext(raw: string): string | null {
     }
     const re = new RegExp(`\\b${escaped}\\b`, 'i');
     if (re.test(norm)) return entry.code;
+  }
+
+  // Match any user-uploaded custom translation codes explicitly spoken alongside a reference
+  for (const code of extraCodes) {
+    const clean = (code || '').trim();
+    if (clean.length < 2 || clean.length > 16) continue;
+    if (['NET', 'WEB', 'MSG', 'AMP'].includes(clean.toUpperCase())) continue;
+    if (new RegExp(`\\b${escapeRegExp(clean)}\\b`, 'i').test(raw)) return clean;
+  }
+
+  // Careful phonetic fallback when explicitly introduced as a translation/version/bible
+  const ctxMatch = norm.match(/\b(?:in|from|using)\s+(?:the\s+)?([a-z\s]{7,36}?)(?:\s+(?:bible|version|translation))?(?:$|[.,!?])/i);
+  if (ctxMatch?.[1]) {
+    const fuzzy = matchTranslationByPhoneticSimilarity(ctxMatch[1]);
+    if (fuzzy) return fuzzy;
+  }
+  const nounMatch = norm.match(/\b([a-z\s]{7,32}?)\s+(?:bible|version|translation)\b/i);
+  if (nounMatch?.[1]) {
+    const fuzzy = matchTranslationByPhoneticSimilarity(nounMatch[1]);
+    if (fuzzy) return fuzzy;
   }
   return null;
 }
@@ -860,6 +1013,22 @@ const DEFAULT_SWITCH_PREFIXES = [
   'turn to',
   'jump to',
   'flip to',
+  'project it in',
+  'project that in',
+  'project this in',
+  'project in',
+  'project',
+  'display it in',
+  'display that in',
+  'display this in',
+  'display in',
+  'display',
+  'bring it up in',
+  'bring up',
+  'pull it up in',
+  'pull up',
+  'load',
+  'put on screen',
   'try',
   'use',
 ];
@@ -952,6 +1121,24 @@ export function parseSpokenTranslationSwitch(
     );
     if (standaloneRe.test(stripped)) {
       return { translation: entry.code, matchedPhrase: stripped };
+    }
+  }
+
+  // 3. Careful phonetic similarity fallback when preceded by an explicit switch verb (e.g. "project new king jame version", "give me amplifi bible")
+  const prefixPhraseMatch = norm.match(
+    new RegExp(`\\b(?:${prefixPattern})\\s+(?:the\\s+)?([a-z\\s]{7,38}?)(?:\\s+(?:bible|version|translation))?(?:\\s+(?:please|now|thank\\s+you))?(?:$|[.,!?])`, 'i')
+  );
+  if (prefixPhraseMatch?.[1]) {
+    const fuzzy = matchTranslationByPhoneticSimilarity(prefixPhraseMatch[1]);
+    if (fuzzy) {
+      return { translation: fuzzy, matchedPhrase: prefixPhraseMatch[0].trim() };
+    }
+  }
+  const standaloneNounMatch = stripped.match(/^(?:in\s+)?(?:the\s+)?([a-z\s]{7,32}?)\s+(?:bible|version|translation)$/i);
+  if (standaloneNounMatch?.[1]) {
+    const fuzzy = matchTranslationByPhoneticSimilarity(standaloneNounMatch[1]);
+    if (fuzzy) {
+      return { translation: fuzzy, matchedPhrase: stripped };
     }
   }
 

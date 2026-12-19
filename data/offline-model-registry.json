@@ -1,0 +1,14 @@
+{
+  "models": {
+    "whisper-cpp-standby": {
+      "role": "disabled"
+    },
+    "deepgram-nova": {
+      "role": "secondary"
+    },
+    "gemini-3.5-transcribe-live": {
+      "role": "primary"
+    }
+  },
+  "customModels": []
+}

@@ -100,6 +100,71 @@ export function isGeminiConfigured(): boolean {
   );
 }
 
+export interface EnvVarStatusItem {
+  key: string;
+  isSecret: boolean;
+  configured: boolean;
+  currentValue?: string;
+}
+
+const ENV_TEMPLATE_LINES = [
+  '# GLORYFLOW AI - Cloud & Local Open-Source AI Configuration',
+  '# Paste each API key immediately after = (no extra spaces), save, then click Reload Config in Settings.',
+  'GEMINI_API_KEY=',
+  'HUGGINGFACE_API_KEY=',
+  'OPENAI_API_KEY=',
+  'DEEPGRAM_API_KEY=',
+  'ASSEMBLYAI_API_KEY=',
+  'AZURE_SPEECH_KEY=',
+  'AZURE_SPEECH_REGION=eastus',
+  'OLLAMA_URL=http://127.0.0.1:11434',
+  'OLLAMA_MODEL=qwen2.5:7b',
+  'LOCAL_SD_URL=http://127.0.0.1:7860',
+  'COMFYUI_URL=http://127.0.0.1:8188',
+  'GLORYFLOW_WHISPER_LANG=en',
+];
+
+const SECRET_ENV_KEYS = new Set([
+  'GEMINI_API_KEY',
+  'HUGGINGFACE_API_KEY',
+  'OPENAI_API_KEY',
+  'DEEPGRAM_API_KEY',
+  'ASSEMBLYAI_API_KEY',
+  'AZURE_SPEECH_KEY',
+]);
+
+export function getEnvStatusSummary(): {
+  envFilePath: string;
+  envFileExists: boolean;
+  isDesktopDataDir: boolean;
+  template: string;
+  variables: EnvVarStatusItem[];
+} {
+  const candidates = getEnvCandidatePaths();
+  const existingPath = candidates.find((p) => fs.existsSync(p)) || null;
+  const targetPath = existingPath || candidates[0] || path.resolve(process.cwd(), '.env');
+
+  const variables: EnvVarStatusItem[] = Array.from(ALLOWED_ENV_KEYS).map((key) => {
+    const raw = (process.env[key] || '').trim();
+    const isSecret = SECRET_ENV_KEYS.has(key);
+    const configured =
+      key === 'GEMINI_API_KEY'
+        ? isGeminiConfigured()
+        : raw.length > 0 && raw !== 'MY_GEMINI_API_KEY';
+    return isSecret
+      ? { key, isSecret: true, configured }
+      : { key, isSecret: false, configured, currentValue: raw || undefined };
+  });
+
+  return {
+    envFilePath: targetPath,
+    envFileExists: Boolean(existingPath),
+    isDesktopDataDir: Boolean(process.env.GLORYFLOW_DATA_DIR),
+    template: ENV_TEMPLATE_LINES.join('\n'),
+    variables,
+  };
+}
+
 export function isHuggingFaceConfigured(): boolean {
   return Boolean(process.env.HUGGINGFACE_API_KEY && process.env.HUGGINGFACE_API_KEY.trim().length > 0);
 }

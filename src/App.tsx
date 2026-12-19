@@ -4,9 +4,11 @@ import { resolveSlideTheme } from '../shared/slideUtils.ts';
 import type {
   AnnouncementItem,
   AudioChannelRole,
+  CustomCueLibraryState,
   DesktopDisplaySnapshot,
   DictionaryEntry,
   DirectorBootstrapPayload,
+  ManualScriptureReference,
   PreparedSlide,
   ProjectionSlide,
   ServiceState,
@@ -17,6 +19,8 @@ import type {
   VoiceCueRule,
 } from '../shared/types.ts';
 import './desktopBridge.ts';
+import { type TranscriptSegmentMeta } from './components/AudioCapturePanel.tsx';
+import { CueManagerView } from './components/CueManagerView.tsx';
 import { DirectorWorkspace } from './components/DirectorWorkspace.tsx';
 import { ScriptureView } from './components/ScriptureView.tsx';
 import { SermonStudioView } from './components/SermonStudioView.tsx';
@@ -25,7 +29,7 @@ import { SlidesStudioView } from './components/SlidesStudioView.tsx';
 import { StageCanvas } from './components/StageCanvas.tsx';
 import { WorshipHymnalView } from './components/WorshipHymnalView.tsx';
 
-type NavTab = 'director' | 'slides' | 'worship' | 'scripture' | 'sermon' | 'settings';
+type NavTab = 'director' | 'slides' | 'worship' | 'scripture' | 'cues' | 'sermon' | 'settings';
 
 export interface StageLiveCaption {
   text: string;
@@ -50,19 +54,84 @@ export default function App() {
   const [stageCursorHidden, setStageCursorHidden] = useState(false);
   const [isListening, setIsListening] = useState(false);
   const [externalMicToggleSignal, setExternalMicToggleSignal] = useState(0);
+  const [pendingActions, setPendingActions] = useState<Set<string>>(() => new Set());
 
   const channelRef = useRef<BroadcastChannel | null>(null);
   const interimInFlightRef = useRef<boolean>(false);
   const refinementMapRef = useRef<Map<string, string>>(new Map());
+  const dismissedIdsRef = useRef<Map<string, number>>(new Map());
+  const manualActionTsRef = useRef<number>(0);
+  const pendingActionsRef = useRef<Set<string>>(new Set());
   const captionClearTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingCaptionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingCaptionRef = useRef<StageLiveCaption | null | undefined>(undefined);
   const lastCaptionBroadcastMsRef = useRef<number>(0);
   const showCaptionRef = useRef<boolean>(false);
+  const latestDataRef = useRef<DirectorBootstrapPayload | null>(null);
+  const latestCaptionRef = useRef<StageLiveCaption | null>(null);
   showCaptionRef.current = Boolean(data?.serviceState.showLiveTranscriptionOnStage);
+  latestDataRef.current = data;
+  latestCaptionRef.current = stageCaption;
+
+  const setActionPending = useCallback((key: string, active: boolean) => {
+    if (active) {
+      pendingActionsRef.current.add(key);
+    } else {
+      pendingActionsRef.current.delete(key);
+    }
+    setPendingActions(new Set(pendingActionsRef.current));
+  }, []);
+
+  const pruneDismissedSuggestions = useCallback((suggestions: ProjectionSlide[]): ProjectionSlide[] => {
+    const now = Date.now();
+    for (const [id, ts] of dismissedIdsRef.current.entries()) {
+      if (now - ts > 15_000) dismissedIdsRef.current.delete(id);
+    }
+    if (dismissedIdsRef.current.size === 0) return suggestions;
+    return suggestions.filter((s) => !dismissedIdsRef.current.has(s.id));
+  }, []);
+
+  const fetchJsonWithTimeout = useCallback(
+    async <T,>(url: string, init?: RequestInit, timeoutMs = 8000): Promise<{ ok: boolean; status: number; data: T | null; error?: string }> => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        const resp = await fetch(url, { ...init, signal: controller.signal });
+        let parsed: (T & { error?: string }) | null = null;
+        try {
+          parsed = (await resp.json()) as T & { error?: string };
+        } catch {
+          parsed = null;
+        }
+        if (!resp.ok) {
+          return {
+            ok: false,
+            status: resp.status,
+            data: parsed,
+            error: parsed?.error || `Request failed (${resp.status})`,
+          };
+        }
+        return { ok: true, status: resp.status, data: parsed };
+      } catch (err) {
+        const isAbort = err instanceof Error && err.name === 'AbortError';
+        return {
+          ok: false,
+          status: 0,
+          data: null,
+          error: isAbort ? 'Request timed out — please try again.' : 'Network error — please try again.',
+        };
+      } finally {
+        clearTimeout(timer);
+      }
+    },
+    []
+  );
 
   const broadcastStage = useCallback(
     (payload: {
       serviceState: DirectorBootstrapPayload['serviceState'];
       themes: VisualTheme[];
+      liveCaption?: StageLiveCaption | null;
     }) => {
       try {
         channelRef.current?.postMessage(payload);
@@ -73,18 +142,52 @@ export default function App() {
     []
   );
 
-  const broadcastCaption = useCallback((caption: StageLiveCaption | null, immediate = false) => {
-    const now = Date.now();
-    if (!immediate && caption?.isInterim && now - lastCaptionBroadcastMsRef.current < 120) {
-      return;
-    }
-    lastCaptionBroadcastMsRef.current = now;
+  const sendCaptionNow = useCallback((caption: StageLiveCaption | null) => {
+    lastCaptionBroadcastMsRef.current = Date.now();
     try {
       channelRef.current?.postMessage({ kind: 'caption', liveCaption: caption });
     } catch {
       // Ignore broadcast errors in restricted contexts
     }
-  }, []);
+    if (!isStageOutputWindow) {
+      void fetch('/api/director/caption', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(
+          caption ? { text: caption.text, isInterim: caption.isInterim } : { text: null }
+        ),
+      }).catch(() => {});
+    }
+  }, [isStageOutputWindow]);
+
+  const broadcastCaption = useCallback(
+    (caption: StageLiveCaption | null, immediate = false) => {
+      const now = Date.now();
+      const elapsed = now - lastCaptionBroadcastMsRef.current;
+      if (immediate || !caption?.isInterim || elapsed >= 120) {
+        if (pendingCaptionTimerRef.current) {
+          clearTimeout(pendingCaptionTimerRef.current);
+          pendingCaptionTimerRef.current = null;
+        }
+        pendingCaptionRef.current = undefined;
+        sendCaptionNow(caption);
+        return;
+      }
+      // Trailing flush guarantees the latest spoken interim phrase is never dropped
+      pendingCaptionRef.current = caption;
+      if (!pendingCaptionTimerRef.current) {
+        pendingCaptionTimerRef.current = setTimeout(() => {
+          pendingCaptionTimerRef.current = null;
+          const queued = pendingCaptionRef.current;
+          pendingCaptionRef.current = undefined;
+          if (queued !== undefined) {
+            sendCaptionNow(queued);
+          }
+        }, Math.max(25, 120 - elapsed));
+      }
+    },
+    [sendCaptionNow]
+  );
 
   const pushStageCaption = useCallback(
     (text: string | null, isInterim: boolean) => {
@@ -95,16 +198,19 @@ export default function App() {
       const clean = (text || '').replace(/\s+/g, ' ').trim();
       if (!clean) {
         setStageCaption(null);
+        latestCaptionRef.current = null;
         broadcastCaption(null, true);
         return;
       }
       const next: StageLiveCaption = { text: clean, isInterim, updatedAt: Date.now() };
       setStageCaption(next);
+      latestCaptionRef.current = next;
       if (showCaptionRef.current) {
         broadcastCaption(next, !isInterim);
       }
       captionClearTimerRef.current = setTimeout(() => {
         setStageCaption(null);
+        latestCaptionRef.current = null;
         broadcastCaption(null, true);
       }, 10_000);
     },
@@ -114,6 +220,7 @@ export default function App() {
   useEffect(() => {
     return () => {
       if (captionClearTimerRef.current) clearTimeout(captionClearTimerRef.current);
+      if (pendingCaptionTimerRef.current) clearTimeout(pendingCaptionTimerRef.current);
     };
   }, []);
 
@@ -123,11 +230,23 @@ export default function App() {
       if (!resp.ok) throw new Error('Failed to load GloryFlow AI state');
       const json = (await resp.json()) as DirectorBootstrapPayload;
       setData(json);
-      broadcastStage({ serviceState: json.serviceState, themes: json.visualThemes });
+      if (json.liveCaption) {
+        setStageCaption(json.liveCaption);
+        latestCaptionRef.current = json.liveCaption;
+      }
+      if (!isStageOutputWindow) {
+        broadcastStage({
+          serviceState: json.serviceState,
+          themes: json.visualThemes,
+          liveCaption: json.serviceState.showLiveTranscriptionOnStage
+            ? json.liveCaption ?? latestCaptionRef.current
+            : null,
+        });
+      }
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : 'Unable to reach backend server');
     }
-  }, [broadcastStage]);
+  }, [broadcastStage, isStageOutputWindow]);
 
   useEffect(() => {
     const bc = new BroadcastChannel(STAGE_CHANNEL_NAME);
@@ -150,12 +269,71 @@ export default function App() {
               ? { ...prev, serviceState: msg.serviceState!, visualThemes: msg.themes! }
               : prev
           );
+          if ('liveCaption' in msg) {
+            setStageCaption(msg.liveCaption ?? null);
+          }
+        }
+      };
+      // Ask any open Director window for an immediate full sync (including active live caption)
+      try {
+        bc.postMessage({ kind: 'stage_ready' });
+      } catch {
+        // Ignore restricted BroadcastChannel contexts
+      }
+    } else {
+      bc.onmessage = (event) => {
+        const msg = event.data as { kind?: string };
+        if (msg?.kind === 'stage_ready' && latestDataRef.current) {
+          broadcastStage({
+            serviceState: latestDataRef.current.serviceState,
+            themes: latestDataRef.current.visualThemes,
+            liveCaption: latestDataRef.current.serviceState.showLiveTranscriptionOnStage
+              ? latestCaptionRef.current
+              : null,
+          });
         }
       };
     }
     fetchBootstrap();
     return () => bc.close();
-  }, [fetchBootstrap, isStageOutputWindow]);
+  }, [fetchBootstrap, isStageOutputWindow, broadcastStage]);
+
+  // Dedicated server-sent event stream for Stage Output windows so live captions, slides,
+  // and caption settings transmit reliably even across isolated popups, refreshes, or LAN projectors.
+  useEffect(() => {
+    if (!isStageOutputWindow || typeof EventSource === 'undefined') return;
+    const es = new EventSource('/api/stage/stream');
+    es.addEventListener('state', (ev) => {
+      try {
+        const payload = JSON.parse((ev as MessageEvent).data) as {
+          serviceState?: DirectorBootstrapPayload['serviceState'];
+          visualThemes?: VisualTheme[];
+        };
+        if (payload?.serviceState && payload?.visualThemes) {
+          setData((prev) =>
+            prev
+              ? { ...prev, serviceState: payload.serviceState!, visualThemes: payload.visualThemes! }
+              : prev
+          );
+        }
+      } catch {
+        // ignore malformed SSE frame
+      }
+    });
+    es.addEventListener('caption', (ev) => {
+      try {
+        const payload = JSON.parse((ev as MessageEvent).data) as {
+          liveCaption?: StageLiveCaption | null;
+        };
+        setStageCaption(payload?.liveCaption ?? null);
+      } catch {
+        // ignore malformed SSE frame
+      }
+    });
+    return () => {
+      es.close();
+    };
+  }, [isStageOutputWindow]);
 
   const refreshDisplays = useCallback(() => {
     const bridge = typeof window !== 'undefined' ? window.gloryflowDesktop : undefined;
@@ -246,6 +424,15 @@ export default function App() {
             prevAnchor?.verse === nextAnchor?.verse;
           const sameCount = prev.visualThemes.length === json.visualThemes!.length;
           const sameAnn = !json.announcements || prev.announcements.length === json.announcements.length;
+          const sameCaptionCfg =
+            prev.serviceState.showLiveTranscriptionOnStage === json.serviceState!.showLiveTranscriptionOnStage &&
+            prev.serviceState.liveTranscriptionPosition === json.serviceState!.liveTranscriptionPosition;
+          const sameManualRef =
+            prev.serviceState.manualScriptureRef?.book === json.serviceState!.manualScriptureRef?.book &&
+            prev.serviceState.manualScriptureRef?.chapter === json.serviceState!.manualScriptureRef?.chapter &&
+            prev.serviceState.manualScriptureRef?.verseStart === json.serviceState!.manualScriptureRef?.verseStart &&
+            prev.serviceState.manualScriptureRef?.verseEnd === json.serviceState!.manualScriptureRef?.verseEnd &&
+            prev.serviceState.manualScriptureRef?.translation === json.serviceState!.manualScriptureRef?.translation;
           const sameQuotes =
             !json.sermon ||
             (prev.sermon.quotes.length === json.sermon.quotes.length &&
@@ -264,17 +451,28 @@ export default function App() {
             sameSermonManual &&
             sameTrans &&
             sameAnchor &&
+            sameManualRef &&
             sameCount &&
             sameAnn &&
+            sameCaptionCfg &&
             sameQuotes
           ) {
             return prev;
           }
           if (typeof json.version === 'number') lastVersion = json.version;
+          const sanitizedSuggestions = pruneDismissedSuggestions(
+            json.serviceState!.queuedSuggestions || []
+          );
+          const preserveManualLive = Date.now() - manualActionTsRef.current < 1500;
+          const mergedServiceState: ServiceState = {
+            ...json.serviceState!,
+            queuedSuggestions: sanitizedSuggestions,
+            liveSlide: preserveManualLive ? prev.serviceState.liveSlide : json.serviceState!.liveSlide,
+          };
           const next = {
             ...prev,
             visualThemes: json.visualThemes!,
-            serviceState: json.serviceState!,
+            serviceState: mergedServiceState,
             sermon: json.sermon || prev.sermon,
             announcements: json.announcements || prev.announcements,
           };
@@ -290,7 +488,7 @@ export default function App() {
       cancelled = true;
       clearInterval(timer);
     };
-  }, [shouldPollLiveTick, broadcastStage]);
+  }, [shouldPollLiveTick, broadcastStage, pruneDismissedSuggestions]);
 
   // Dedicated Fullscreen Stage Display Window (/?output=stage)
   if (isStageOutputWindow) {
@@ -531,7 +729,8 @@ export default function App() {
   function handleRefineTranscript(
     refinedText: string,
     channel: AudioChannelRole,
-    refinementId: string
+    refinementId: string,
+    meta?: { engineId?: string; confidence?: number }
   ) {
     const clean = refinedText.trim();
     if (!clean) return;
@@ -550,7 +749,11 @@ export default function App() {
       void fetch(`/api/transcripts/${encodeURIComponent(entryId)}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text: clean }),
+        body: JSON.stringify({
+          text: clean,
+          ...(meta?.engineId ? { engineId: meta.engineId } : {}),
+          ...(typeof meta?.confidence === 'number' ? { confidence: meta.confidence } : {}),
+        }),
       }).catch(() => {});
     }
 
@@ -558,7 +761,7 @@ export default function App() {
     void fetch('/api/analyze/interim', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text: clean, channel }),
+      body: JSON.stringify({ text: clean, channel, skipCaption: true }),
     })
       .then(async (resp) => {
         if (!resp.ok) return;
@@ -581,7 +784,8 @@ export default function App() {
   async function handleAnalyzeTranscript(
     text: string,
     channel: AudioChannelRole,
-    refinementId?: string
+    refinementId?: string,
+    meta?: TranscriptSegmentMeta
   ) {
     setLiveInterim(null);
     if (text.trim()) {
@@ -594,7 +798,11 @@ export default function App() {
       const instantResp = await fetch('/api/analyze/instant', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text, channel }),
+        body: JSON.stringify({
+          text,
+          channel,
+          ...(meta || {}),
+        }),
       });
       const instantJson = (await instantResp.json()) as {
         error?: string;
@@ -711,20 +919,180 @@ export default function App() {
   }
 
   async function handleProjectSlide(slide?: ProjectionSlide, target: 'live' | 'preview' = 'live') {
-    const resp = await fetch('/api/projection/live', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ slide, target }),
-    });
-    const json = (await resp.json()) as {
-      serviceState: DirectorBootstrapPayload['serviceState'];
-    };
-    setData((prev) => {
-      if (!prev) return prev;
-      const next = { ...prev, serviceState: json.serviceState };
-      broadcastStage({ serviceState: next.serviceState, themes: next.visualThemes });
-      return next;
-    });
+    const actionKey = slide?.id ? `proj:${target}:${slide.id}` : `proj:${target}:preview-promote`;
+    // Prevent accidental duplicate firing on the exact same button while never blocking other buttons
+    if (pendingActionsRef.current.has(actionKey)) return;
+    setActionPending(actionKey, true);
+    setErrorBanner(null);
+
+    const prevSnapshot = latestDataRef.current?.serviceState;
+    // Instant optimistic UI feedback (<16ms)
+    if (target === 'live') {
+      manualActionTsRef.current = Date.now();
+      if (slide?.id) dismissedIdsRef.current.set(slide.id, Date.now());
+      setData((prev) => {
+        if (!prev) return prev;
+        const promoted = slide || prev.serviceState.previewSlide;
+        const nextSuggestions = slide?.id
+          ? prev.serviceState.queuedSuggestions.filter(
+              (item) => item.id !== slide.id && !(item.type === slide.type && item.title === slide.title)
+            )
+          : prev.serviceState.queuedSuggestions;
+        const next = {
+          ...prev,
+          serviceState: {
+            ...prev.serviceState,
+            liveSlide: promoted,
+            previewSlide: slide || prev.serviceState.previewSlide,
+            queuedSuggestions: nextSuggestions,
+          },
+        };
+        broadcastStage({ serviceState: next.serviceState, themes: next.visualThemes });
+        return next;
+      });
+    } else if (slide) {
+      setData((prev) =>
+        prev
+          ? {
+              ...prev,
+              serviceState: { ...prev.serviceState, previewSlide: slide },
+            }
+          : prev
+      );
+    }
+
+    try {
+      const res = await fetchJsonWithTimeout<{ serviceState: DirectorBootstrapPayload['serviceState'] }>(
+        '/api/projection/live',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ slide, target }),
+        },
+        8000
+      );
+      if (!res.ok || !res.data?.serviceState) {
+        if (slide?.id) dismissedIdsRef.current.delete(slide.id);
+        if (prevSnapshot) {
+          setData((prev) => (prev ? { ...prev, serviceState: prevSnapshot } : prev));
+        }
+        setErrorBanner(res.error || 'Could not project slide — please try again.');
+        return;
+      }
+      setData((prev) => {
+        if (!prev) return prev;
+        const next = {
+          ...prev,
+          serviceState: {
+            ...res.data!.serviceState,
+            queuedSuggestions: pruneDismissedSuggestions(
+              res.data!.serviceState.queuedSuggestions || []
+            ),
+          },
+        };
+        broadcastStage({ serviceState: next.serviceState, themes: next.visualThemes });
+        return next;
+      });
+    } finally {
+      setActionPending(actionKey, false);
+    }
+  }
+
+  async function handleProjectManualPassage(params: {
+    book: string;
+    chapter: number;
+    verseStart: number;
+    verseEnd: number;
+    translation: string;
+    target: 'preview' | 'live';
+    pinManual?: boolean;
+  }) {
+    const actionKey = `manual:${params.target}`;
+    if (pendingActionsRef.current.has(actionKey)) return;
+    setActionPending(actionKey, true);
+    setErrorBanner(null);
+    if (params.target === 'live') manualActionTsRef.current = Date.now();
+    try {
+      const res = await fetchJsonWithTimeout<{ serviceState: ServiceState; error?: string }>(
+        '/api/bible/passage',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(params),
+        },
+        8000
+      );
+      if (!res.ok || !res.data?.serviceState) {
+        setErrorBanner(res.error || 'Could not load Bible passage.');
+        return;
+      }
+      setData((prev) => {
+        if (!prev) return prev;
+        const next = {
+          ...prev,
+          serviceState: {
+            ...res.data!.serviceState,
+            queuedSuggestions: pruneDismissedSuggestions(
+              res.data!.serviceState.queuedSuggestions || []
+            ),
+          },
+        };
+        broadcastStage({ serviceState: next.serviceState, themes: next.visualThemes });
+        return next;
+      });
+    } finally {
+      setActionPending(actionKey, false);
+    }
+  }
+
+  async function handleReturnManualRef(
+    target: 'preview' | 'live' = 'live',
+    ref?: ManualScriptureReference,
+    translation?: string
+  ) {
+    const actionKey = 'manual:return';
+    if (pendingActionsRef.current.has(actionKey)) return;
+    setActionPending(actionKey, true);
+    setErrorBanner(null);
+    if (target === 'live') manualActionTsRef.current = Date.now();
+    try {
+      const res = await fetchJsonWithTimeout<{ serviceState: ServiceState; error?: string }>(
+        '/api/bible/return-manual',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            target,
+            translation,
+            book: ref?.book,
+            chapter: ref?.chapter,
+            verseStart: ref?.verseStart,
+            verseEnd: ref?.verseEnd,
+          }),
+        },
+        8000
+      );
+      if (!res.ok || !res.data?.serviceState) {
+        setErrorBanner(res.error || 'No pinned manual reference available.');
+        return;
+      }
+      setData((prev) => {
+        if (!prev) return prev;
+        const next = {
+          ...prev,
+          serviceState: {
+            ...res.data!.serviceState,
+            queuedSuggestions: pruneDismissedSuggestions(
+              res.data!.serviceState.queuedSuggestions || []
+            ),
+          },
+        };
+        broadcastStage({ serviceState: next.serviceState, themes: next.visualThemes });
+        return next;
+      });
+    } finally {
+      setActionPending(actionKey, false);
+    }
   }
 
   async function handleProjectAndReturn(
@@ -849,20 +1217,59 @@ export default function App() {
   }
 
   async function handleDismissSuggestion(id: string) {
-    const resp = await fetch('/api/projection/dismiss-suggestion', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ id }),
-    });
-    const json = (await resp.json()) as { queuedSuggestions: ProjectionSlide[] };
+    const actionKey = `dismiss:${id}`;
+    if (pendingActionsRef.current.has(actionKey)) return;
+    setActionPending(actionKey, true);
+    dismissedIdsRef.current.set(id, Date.now());
+    const prevQueue = latestDataRef.current?.serviceState.queuedSuggestions;
+    // Instant optimistic removal (<16ms)
     setData((prev) =>
       prev
         ? {
             ...prev,
-            serviceState: { ...prev.serviceState, queuedSuggestions: json.queuedSuggestions },
+            serviceState: {
+              ...prev.serviceState,
+              queuedSuggestions: prev.serviceState.queuedSuggestions.filter((q) => q.id !== id),
+            },
           }
         : prev
     );
+    try {
+      const res = await fetchJsonWithTimeout<{ queuedSuggestions: ProjectionSlide[] }>(
+        '/api/projection/dismiss-suggestion',
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id }),
+        },
+        8000
+      );
+      if (!res.ok || !res.data?.queuedSuggestions) {
+        dismissedIdsRef.current.delete(id);
+        if (prevQueue) {
+          setData((prev) =>
+            prev
+              ? { ...prev, serviceState: { ...prev.serviceState, queuedSuggestions: prevQueue } }
+              : prev
+          );
+        }
+        setErrorBanner(res.error || 'Could not dismiss suggestion.');
+        return;
+      }
+      setData((prev) =>
+        prev
+          ? {
+              ...prev,
+              serviceState: {
+                ...prev.serviceState,
+                queuedSuggestions: pruneDismissedSuggestions(res.data!.queuedSuggestions),
+              },
+            }
+          : prev
+      );
+    } finally {
+      setActionPending(actionKey, false);
+    }
   }
 
   async function handleAddScheduleItem(item: Partial<DirectorBootstrapPayload['schedule'][0]>) {
@@ -892,43 +1299,105 @@ export default function App() {
   }
 
   async function handleAnnouncementStatus(id: string, status: AnnouncementItem['status']) {
-    const resp = await fetch(`/api/announcements/${id}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ status }),
-    });
-    const json = (await resp.json()) as {
-      announcements: AnnouncementItem[];
-      serviceState: DirectorBootstrapPayload['serviceState'];
-    };
-    setData((prev) => {
-      if (!prev) return prev;
-      const next = {
-        ...prev,
-        announcements: json.announcements,
-        serviceState: json.serviceState,
-      };
-      broadcastStage({ serviceState: next.serviceState, themes: next.visualThemes });
-      return next;
-    });
+    const actionKey = `ann:${id}`;
+    if (pendingActionsRef.current.has(actionKey)) return;
+    setActionPending(actionKey, true);
+    setErrorBanner(null);
+    if (status === 'projected') manualActionTsRef.current = Date.now();
+    const prevAnns = latestDataRef.current?.announcements;
+    setData((prev) =>
+      prev
+        ? {
+            ...prev,
+            announcements: prev.announcements.map((a) => (a.id === id ? { ...a, status } : a)),
+          }
+        : prev
+    );
+    try {
+      const res = await fetchJsonWithTimeout<{
+        announcements: AnnouncementItem[];
+        serviceState: DirectorBootstrapPayload['serviceState'];
+      }>(
+        `/api/announcements/${encodeURIComponent(id)}`,
+        {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ status }),
+        },
+        8000
+      );
+      if (!res.ok || !res.data?.serviceState) {
+        if (prevAnns) {
+          setData((prev) => (prev ? { ...prev, announcements: prevAnns } : prev));
+        }
+        setErrorBanner(res.error || 'Could not update announcement.');
+        return;
+      }
+      setData((prev) => {
+        if (!prev) return prev;
+        const next = {
+          ...prev,
+          announcements: res.data!.announcements,
+          serviceState: res.data!.serviceState,
+        };
+        broadcastStage({ serviceState: next.serviceState, themes: next.visualThemes });
+        return next;
+      });
+    } finally {
+      setActionPending(actionKey, false);
+    }
   }
 
   async function handleQuoteStatus(id: string, status: 'approved' | 'projected' | 'dismissed') {
-    const resp = await fetch(`/api/sermon/quotes/${id}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ status }),
-    });
-    const json = (await resp.json()) as {
-      sermon: DirectorBootstrapPayload['sermon'];
-      serviceState: DirectorBootstrapPayload['serviceState'];
-    };
-    setData((prev) => {
-      if (!prev) return prev;
-      const next = { ...prev, sermon: json.sermon, serviceState: json.serviceState };
-      broadcastStage({ serviceState: next.serviceState, themes: next.visualThemes });
-      return next;
-    });
+    const actionKey = `quote:${id}`;
+    if (pendingActionsRef.current.has(actionKey)) return;
+    setActionPending(actionKey, true);
+    setErrorBanner(null);
+    if (status === 'projected') manualActionTsRef.current = Date.now();
+    const prevQuotes = latestDataRef.current?.sermon.quotes;
+    // Instant optimistic status feedback (<16ms)
+    setData((prev) =>
+      prev
+        ? {
+            ...prev,
+            sermon: {
+              ...prev.sermon,
+              quotes: prev.sermon.quotes.map((q) => (q.id === id ? { ...q, status } : q)),
+            },
+          }
+        : prev
+    );
+    try {
+      const res = await fetchJsonWithTimeout<{
+        sermon: DirectorBootstrapPayload['sermon'];
+        serviceState: DirectorBootstrapPayload['serviceState'];
+      }>(
+        `/api/sermon/quotes/${encodeURIComponent(id)}`,
+        {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ status }),
+        },
+        8000
+      );
+      if (!res.ok || !res.data?.serviceState) {
+        if (prevQuotes) {
+          setData((prev) =>
+            prev ? { ...prev, sermon: { ...prev.sermon, quotes: prevQuotes } } : prev
+          );
+        }
+        setErrorBanner(res.error || 'Could not project key point / quote.');
+        return;
+      }
+      setData((prev) => {
+        if (!prev) return prev;
+        const next = { ...prev, sermon: res.data!.sermon, serviceState: res.data!.serviceState };
+        broadcastStage({ serviceState: next.serviceState, themes: next.visualThemes });
+        return next;
+      });
+    } finally {
+      setActionPending(actionKey, false);
+    }
   }
 
   async function handleTranslateLiveSlide(language: string) {
@@ -1060,6 +1529,7 @@ export default function App() {
               ['slides', 'Slides'],
               ['worship', 'Worship & Hymns'],
               ['scripture', 'Scripture'],
+              ['cues', 'Cue Manager'],
               ['sermon', 'Sermon Studio'],
               ['settings', 'Settings'],
             ] as const
@@ -1139,6 +1609,7 @@ export default function App() {
               <option value="slides">Slides</option>
               <option value="worship">Worship & Hymns</option>
               <option value="scripture">Scripture</option>
+              <option value="cues">Cue Manager</option>
               <option value="sermon">Sermon Studio</option>
               <option value="settings">Settings</option>
             </select>
@@ -1230,6 +1701,9 @@ export default function App() {
             onSendCommand={handleSendCommand}
             onUpdateSettings={updateSettings}
             onProjectSlide={handleProjectSlide}
+            onProjectManualPassage={handleProjectManualPassage}
+            onReturnManualRef={handleReturnManualRef}
+            pendingActions={pendingActions}
             onStepScripture={handleStepScripture}
             onMediaUpdated={handleMediaUpdated}
             onSetUniversalTheme={handleSetUniversalTheme}
@@ -1284,6 +1758,27 @@ export default function App() {
               updateSettings({ dualTranslationEnabled: !serviceState.dualTranslationEnabled })
             }
             onProjectSlide={handleProjectAndReturn}
+            onRefreshState={fetchBootstrap}
+          />
+        )}
+
+        {activeTab === 'cues' && (
+          <CueManagerView
+            customCueLibrary={
+              data.customCueLibrary || { packs: [], entries: [], updatedAt: null }
+            }
+            installedTranslations={data.bibleTranslations}
+            onLibraryChanged={(nextLib: CustomCueLibraryState, nextServiceState?: ServiceState) => {
+              setData((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      customCueLibrary: nextLib,
+                      serviceState: nextServiceState || prev.serviceState,
+                    }
+                  : prev
+              );
+            }}
             onRefreshState={fetchBootstrap}
           />
         )}

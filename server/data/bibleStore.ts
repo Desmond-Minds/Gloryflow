@@ -201,18 +201,25 @@ const INITIAL_VERSES: BibleVerseRecord[] = [
   { translation: 'KJV', book: 'Revelation', chapter: 21, verse: 4, text: 'And God shall wipe away all tears from their eyes; and there shall be no more death, neither sorrow, nor crying, neither shall there be any more pain: for the former things are passed away.' },
 ];
 
-export const LICENSED_FALLBACK_MAP: Record<string, string> = {
-  NIV: 'BSB',
-  ESV: 'BSB',
-  NKJV: 'MKJV',
-  NLT: 'BSB',
-  AMP: 'T4T',
-  NASB: 'ASV',
-  RSV: 'ASV',
-  MSG: 'FBV',
-  CSB: 'BSB',
-  NET: 'WEB',
-  PIDGIN: 'BBE',
+// Friendly display metadata used ONLY when the user uploads one of these offline Bible files
+const KNOWN_UPLOAD_METADATA: Record<string, { code: string; name: string; language: string }> = {
+  niv: { code: 'NIV', name: 'New International Version (Uploaded Offline)', language: 'English' },
+  esv: { code: 'ESV', name: 'English Standard Version (Uploaded Offline)', language: 'English' },
+  nkjv: { code: 'NKJV', name: 'New King James Version (Uploaded Offline)', language: 'English' },
+  nlt: { code: 'NLT', name: 'New Living Translation (Uploaded Offline)', language: 'English' },
+  amp: { code: 'AMP', name: 'Amplified Bible (Uploaded Offline)', language: 'English' },
+  nasb: { code: 'NASB', name: 'New American Standard Bible (Uploaded Offline)', language: 'English' },
+  rsv: { code: 'RSV', name: 'Revised Standard Version (Uploaded Offline)', language: 'English' },
+  nrsv: { code: 'NRSV', name: 'New Revised Standard Version (Uploaded Offline)', language: 'English' },
+  gnt: { code: 'GNT', name: 'Good News Translation (Uploaded Offline)', language: 'English' },
+  gnb: { code: 'GNB', name: 'Good News Bible (Uploaded Offline)', language: 'English' },
+  cev: { code: 'CEV', name: 'Contemporary English Version (Uploaded Offline)', language: 'English' },
+  msg: { code: 'MSG', name: 'The Message (Uploaded Offline)', language: 'English' },
+  csb: { code: 'CSB', name: 'Christian Standard Bible (Uploaded Offline)', language: 'English' },
+  hcsb: { code: 'HCSB', name: 'Holman Christian Standard Bible (Uploaded Offline)', language: 'English' },
+  net: { code: 'NET', name: 'New English Translation (Uploaded Offline)', language: 'English' },
+  tpt: { code: 'TPT', name: 'The Passion Translation (Uploaded Offline)', language: 'English' },
+  pidgin: { code: 'Pidgin', name: 'Nigerian Pidgin Bible (Uploaded Offline)', language: 'Nigerian Pidgin' },
 };
 
 export const BIBLE_TRANSLATION_CATALOG: Array<{
@@ -221,7 +228,7 @@ export const BIBLE_TRANSLATION_CATALOG: Array<{
   language: string;
   publicDomainApiSlug?: string;
 }> = [
-  // Core bundled English translations (Public Domain & CC-BY-SA 4.0)
+  // Core pre-installed offline English translations (Public Domain & CC-BY-SA 4.0)
   { code: 'KJV', name: 'King James Version (Full 66-Book Offline)', language: 'English', publicDomainApiSlug: 'kjv' },
   { code: 'BSB', name: 'Berean Standard Bible (Full 66-Book Offline)', language: 'English' },
   { code: 'WEB', name: 'World English Bible (Full 66-Book Offline)', language: 'English', publicDomainApiSlug: 'web' },
@@ -251,7 +258,7 @@ export const BIBLE_TRANSLATION_CATALOG: Array<{
   { code: 'CPDV', name: 'Catholic Public Domain Version (Full Offline)', language: 'English' },
   { code: 'OEB', name: 'Open English Bible (Offline Pack)', language: 'English', publicDomainApiSlug: 'oeb-us' },
 
-  // African & International bundled Bibles (Public Domain & CC-BY-SA 4.0)
+  // African & International pre-installed offline Bibles (Public Domain & CC-BY-SA 4.0)
   { code: 'Yoruba', name: 'Bibeli Mimọ (Full 66-Book Offline · CC-BY-SA)', language: 'Yoruba' },
   { code: 'Hausa', name: 'Littafi Mai Tsarki (Full 66-Book Offline · CC-BY-SA)', language: 'Hausa' },
   { code: 'Igbo', name: 'Baịbụl Nsọ (Full 66-Book Offline · CC-BY-SA)', language: 'Igbo' },
@@ -261,20 +268,11 @@ export const BIBLE_TRANSLATION_CATALOG: Array<{
   { code: 'Spanish', name: 'Reina Valera 1909 (Full 66-Book Offline)', language: 'Spanish' },
   { code: 'Portuguese', name: 'Almeida Livre (Full 66-Book Offline)', language: 'Portuguese' },
   { code: 'German', name: 'Schlachter 1951 (Full 66-Book Offline)', language: 'German' },
-
-  // Optional publisher-licensed modern translations (bring your own file; automatic offline fallback)
-  { code: 'NIV', name: 'New International Version (Licensed — BSB Fallback)', language: 'English' },
-  { code: 'ESV', name: 'English Standard Version (Licensed — BSB Fallback)', language: 'English' },
-  { code: 'NKJV', name: 'New King James Version (Licensed — MKJV Fallback)', language: 'English' },
-  { code: 'NLT', name: 'New Living Translation (Licensed — BSB Fallback)', language: 'English' },
-  { code: 'AMP', name: 'Amplified Bible (Licensed — T4T Fallback)', language: 'English' },
-  { code: 'NASB', name: 'New American Standard Bible (Licensed — ASV Fallback)', language: 'English' },
-  { code: 'RSV', name: 'Revised Standard Version (Licensed — ASV Fallback)', language: 'English' },
-  { code: 'MSG', name: 'The Message (Licensed — FBV Fallback)', language: 'English' },
-  { code: 'CSB', name: 'Christian Standard Bible (Licensed — BSB Fallback)', language: 'English' },
-  { code: 'NET', name: 'New English Translation (Licensed — WEB Fallback)', language: 'English' },
-  { code: 'Pidgin', name: 'Nigerian Pidgin Bible (Licensed — BBE Fallback)', language: 'Nigerian Pidgin' },
 ];
+
+const BUILT_IN_OFFLINE_CODES = new Set(
+  BIBLE_TRANSLATION_CATALOG.map((c) => c.code.toLowerCase())
+);
 
 type OfflineBibleMap = Record<string, Record<string, Record<string, string>>>;
 
@@ -632,6 +630,34 @@ export interface BibleQuoteMatch extends BibleVerseRecord {
   textualSimilarity: number;
   matchedKeywords: number;
   matchType: 'verbatim_quote' | 'paraphrase_quote';
+  reason?: string;
+}
+
+function isFuzzyTokenMatch(a: string, b: string): boolean {
+  const x = a.toLowerCase();
+  const y = b.toLowerCase();
+  if (x.length < 5 || y.length < 5) return false;
+  const maxDist = x.length >= 8 || y.length >= 8 ? 2 : 1;
+  if (Math.abs(x.length - y.length) > maxDist) return false;
+  const m = x.length;
+  const n = y.length;
+  const dp: number[][] = Array.from({ length: m + 1 }, () => new Array<number>(n + 1).fill(0));
+  for (let i = 0; i <= m; i++) dp[i][0] = i;
+  for (let j = 0; j <= n; j++) dp[0][j] = j;
+  for (let i = 1; i <= m; i++) {
+    let rowMin = maxDist + 1;
+    for (let j = 1; j <= n; j++) {
+      const cost = x[i - 1] === y[j - 1] ? 0 : 1;
+      let val = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost);
+      if (i > 1 && j > 1 && x[i - 1] === y[j - 2] && x[i - 2] === y[j - 1]) {
+        val = Math.min(val, dp[i - 2][j - 2] + 1);
+      }
+      dp[i][j] = val;
+      if (val < rowMin) rowMin = val;
+    }
+    if (rowMin > maxDist) return false;
+  }
+  return dp[m][n] <= maxDist;
 }
 
 export interface DetectedBibleTranslation {
@@ -750,6 +776,14 @@ export class VerifiedBibleStore {
   private verses: BibleVerseRecord[] = [...INITIAL_VERSES];
   private offlinePackCache = new Map<string, OfflineBibleMap>();
   private offlinePackCounts: Record<string, number> = {};
+  private customCatalog: Array<{
+    code: string;
+    name: string;
+    language: string;
+    isPublicDomainAutoFetch: boolean;
+    isUserUploaded?: boolean;
+  }> = [];
+  private customPackCodes = new Set<string>();
   private quoteEntries: QuoteIndexEntry[] = [];
   private quotePostings = new Map<string, number[]>();
   private quotePhoneticPostings = new Map<string, number[]>();
@@ -762,6 +796,24 @@ export class VerifiedBibleStore {
       if (fs.existsSync(idxFile)) {
         this.offlinePackCounts = JSON.parse(fs.readFileSync(idxFile, 'utf-8')) as Record<string, number>;
       }
+      const customCatFile = path.join(OFFLINE_BIBLES_DIR, 'custom-catalog.json');
+      if (fs.existsSync(customCatFile)) {
+        const parsed = JSON.parse(fs.readFileSync(customCatFile, 'utf-8')) as {
+          entries?: Array<{
+            code: string;
+            name: string;
+            language: string;
+            isPublicDomainAutoFetch: boolean;
+            isUserUploaded?: boolean;
+          }>;
+          importedCodes?: string[];
+        };
+        if (Array.isArray(parsed.entries)) this.customCatalog = parsed.entries;
+        if (Array.isArray(parsed.importedCodes)) {
+          for (const c of parsed.importedCodes) this.customPackCodes.add(c);
+        }
+      }
+      this.reconcileDiskOfflinePacks();
     } catch {
       this.offlinePackCounts = {};
     }
@@ -775,6 +827,129 @@ export class VerifiedBibleStore {
     if (typeof timer.unref === 'function') timer.unref();
   }
 
+  /**
+   * Ensures every *.json.gz file in data/offline-bibles/ is registered in offlinePackCounts
+   * and any non-built-in uploaded pack is tracked in customPackCodes & customCatalog even if
+   * index.json or custom-catalog.json fell out of sync across restarts.
+   */
+  private reconcileDiskOfflinePacks() {
+    if (!fs.existsSync(OFFLINE_BIBLES_DIR)) return;
+    let dirty = false;
+    const diskFiles = fs.readdirSync(OFFLINE_BIBLES_DIR).filter((f) => f.endsWith('.json.gz'));
+    const diskCodesLower = new Set<string>();
+
+    for (const file of diskFiles) {
+      const fileCode = file.replace(/\.json\.gz$/, '');
+      if (!fileCode) continue;
+      const lower = fileCode.toLowerCase();
+      diskCodesLower.add(lower);
+
+      const knownMeta = KNOWN_UPLOAD_METADATA[lower];
+      const baseMeta = BIBLE_TRANSLATION_CATALOG.find((c) => c.code.toLowerCase() === lower);
+      const canonicalCode = baseMeta?.code || knownMeta?.code || fileCode;
+
+      const existingCountKey = Object.keys(this.offlinePackCounts).find(
+        (k) => k.toLowerCase() === lower
+      );
+      if (!existingCountKey || !(this.offlinePackCounts[existingCountKey] > 0)) {
+        try {
+          const raw = zlib
+            .gunzipSync(fs.readFileSync(path.join(OFFLINE_BIBLES_DIR, file)))
+            .toString('utf-8');
+          const parsed = JSON.parse(raw) as OfflineBibleMap;
+          let count = 0;
+          for (const chapters of Object.values(parsed)) {
+            if (!chapters || typeof chapters !== 'object') continue;
+            for (const versesObj of Object.values(chapters)) {
+              if (!versesObj || typeof versesObj !== 'object') continue;
+              count += Object.keys(versesObj).length;
+            }
+          }
+          if (count > 0) {
+            this.offlinePackCounts[canonicalCode] = count;
+            dirty = true;
+          }
+        } catch {
+          // Skip unreadable pack
+        }
+      }
+
+      if (!BUILT_IN_OFFLINE_CODES.has(lower)) {
+        const hasCustomCode = Array.from(this.customPackCodes).some(
+          (c) => c.toLowerCase() === lower
+        );
+        if (!hasCustomCode) {
+          this.customPackCodes.add(canonicalCode);
+          dirty = true;
+        }
+        const hasCatalogEntry = this.customCatalog.some((c) => c.code.toLowerCase() === lower);
+        if (!hasCatalogEntry) {
+          this.customCatalog.push({
+            code: canonicalCode,
+            name: knownMeta?.name || `${canonicalCode} (Uploaded Offline Bible)`,
+            language: knownMeta?.language || 'Custom / Uploaded',
+            isPublicDomainAutoFetch: false,
+            isUserUploaded: true,
+          });
+          dirty = true;
+        }
+      }
+    }
+
+    // Remove stale entries whose .json.gz file no longer exists on disk
+    for (const key of Object.keys(this.offlinePackCounts)) {
+      if (!diskCodesLower.has(key.toLowerCase())) {
+        delete this.offlinePackCounts[key];
+        dirty = true;
+      }
+    }
+    for (const code of Array.from(this.customPackCodes)) {
+      const lower = code.toLowerCase();
+      if (!diskCodesLower.has(lower) && !BUILT_IN_OFFLINE_CODES.has(lower)) {
+        this.customPackCodes.delete(code);
+        dirty = true;
+      }
+    }
+    const filteredCustom = this.customCatalog.filter(
+      (c) => diskCodesLower.has(c.code.toLowerCase()) || BUILT_IN_OFFLINE_CODES.has(c.code.toLowerCase())
+    );
+    if (filteredCustom.length !== this.customCatalog.length) {
+      this.customCatalog = filteredCustom;
+      dirty = true;
+    }
+
+    if (dirty) {
+      this.saveCustomCatalogMetadata();
+    }
+  }
+
+  private saveCustomCatalogMetadata() {
+    try {
+      if (!fs.existsSync(OFFLINE_BIBLES_DIR)) {
+        fs.mkdirSync(OFFLINE_BIBLES_DIR, { recursive: true });
+      }
+      fs.writeFileSync(
+        path.join(OFFLINE_BIBLES_DIR, 'index.json'),
+        JSON.stringify(this.offlinePackCounts, null, 2),
+        'utf-8'
+      );
+      fs.writeFileSync(
+        path.join(OFFLINE_BIBLES_DIR, 'custom-catalog.json'),
+        JSON.stringify(
+          {
+            entries: this.customCatalog,
+            importedCodes: Array.from(this.customPackCodes),
+          },
+          null,
+          2
+        ),
+        'utf-8'
+      );
+    } catch {
+      // Non-fatal in read-only environments
+    }
+  }
+
   private getOfflinePack(code: string): OfflineBibleMap | null {
     const exactCode =
       Object.keys(this.offlinePackCounts).find((k) => k.toLowerCase() === code.toLowerCase()) ||
@@ -782,8 +957,13 @@ export class VerifiedBibleStore {
     if (this.offlinePackCache.has(exactCode)) {
       return this.offlinePackCache.get(exactCode) || null;
     }
-    const gzPath = path.join(OFFLINE_BIBLES_DIR, `${exactCode}.json.gz`);
-    if (!fs.existsSync(gzPath)) return null;
+    const safeCode = exactCode.replace(/[^A-Za-z0-9_-]/g, '');
+    const candidates = [path.join(OFFLINE_BIBLES_DIR, `${exactCode}.json.gz`)];
+    if (safeCode && safeCode !== exactCode) {
+      candidates.push(path.join(OFFLINE_BIBLES_DIR, `${safeCode}.json.gz`));
+    }
+    const gzPath = candidates.find((p) => fs.existsSync(p));
+    if (!gzPath) return null;
     try {
       const raw = zlib.gunzipSync(fs.readFileSync(gzPath)).toString('utf-8');
       const parsed = JSON.parse(raw) as OfflineBibleMap;
@@ -802,10 +982,16 @@ export class VerifiedBibleStore {
   ): BibleVerseRecord | null {
     const pack = this.getOfflinePack(translationCode);
     if (!pack) return null;
+    const lowerCode = translationCode.toLowerCase();
     const canonicalCode =
-      BIBLE_TRANSLATION_CATALOG.find((c) => c.code.toLowerCase() === translationCode.toLowerCase())
-        ?.code || translationCode;
-    const text = pack[book]?.[String(chapter)]?.[String(verse)];
+      BIBLE_TRANSLATION_CATALOG.find((c) => c.code.toLowerCase() === lowerCode)?.code ||
+      this.customCatalog.find((c) => c.code.toLowerCase() === lowerCode)?.code ||
+      KNOWN_UPLOAD_METADATA[lowerCode]?.code ||
+      translationCode;
+    const bookBucket =
+      pack[book] ||
+      Object.entries(pack).find(([k]) => k.toLowerCase() === book.toLowerCase())?.[1];
+    const text = bookBucket?.[String(chapter)]?.[String(verse)];
     if (!text) return null;
     return {
       translation: canonicalCode,
@@ -817,15 +1003,16 @@ export class VerifiedBibleStore {
   }
 
   getTranslations(): string[] {
-    const seeded = Array.from(new Set(this.verses.map((v) => v.translation)));
-    const catalogCodes = BIBLE_TRANSLATION_CATALOG.map((c) => c.code);
-    return Array.from(new Set([...catalogCodes, ...seeded]));
+    return this.getTranslationCatalog().map((c) => c.code);
   }
 
   isTranslationInstalled(code: string): boolean {
     if (!code) return false;
     const lower = code.trim().toLowerCase();
     if (!lower) return false;
+    for (const cc of this.customPackCodes) {
+      if (cc.toLowerCase() === lower) return true;
+    }
     const packKey = Object.keys(this.offlinePackCounts).find((k) => k.toLowerCase() === lower);
     if (packKey && (this.offlinePackCounts[packKey] || 0) >= 1000) return true;
     let customCount = 0;
@@ -840,6 +1027,9 @@ export class VerifiedBibleStore {
 
   private getInstalledUserImportedCodes(): string[] {
     const counts = new Map<string, { code: string; n: number }>();
+    for (const cc of this.customPackCodes) {
+      counts.set(cc.toLowerCase(), { code: cc, n: this.offlinePackCounts[cc] || 999 });
+    }
     for (let i = INITIAL_VERSES.length; i < this.verses.length; i++) {
       const code = this.verses[i].translation;
       const key = code.toLowerCase();
@@ -849,7 +1039,7 @@ export class VerifiedBibleStore {
     }
     const out: string[] = [];
     for (const { code, n } of counts.values()) {
-      if (n >= 5) out.push(code);
+      if (n >= 5 || this.customPackCodes.has(code)) out.push(code);
     }
     return out;
   }
@@ -1032,20 +1222,93 @@ export class VerifiedBibleStore {
     language: string;
     cachedVerseCount: number;
     isPublicDomainAutoFetch: boolean;
+    isUserUploaded?: boolean;
   }> {
-    return BIBLE_TRANSLATION_CATALOG.map((item) => {
-      const bundledCount = this.offlinePackCounts[item.code] || 0;
-      const inMemCount = this.verses.filter(
-        (v) => v.translation.toLowerCase() === item.code.toLowerCase()
-      ).length;
-      return {
+    const customLower = new Set(Array.from(this.customPackCodes).map((c) => c.toLowerCase()));
+    const customOverrideByCode = new Map(
+      this.customCatalog.map((c) => [c.code.toLowerCase(), c])
+    );
+
+    const getPackCount = (code: string): number => {
+      const lower = code.toLowerCase();
+      const packKey = Object.keys(this.offlinePackCounts).find((k) => k.toLowerCase() === lower);
+      const bundledCount = packKey ? this.offlinePackCounts[packKey] || 0 : 0;
+      const inMemCount = this.verses.filter((v) => v.translation.toLowerCase() === lower).length;
+      return Math.max(bundledCount, inMemCount);
+    };
+
+    const uploadedEntries: Array<{
+      code: string;
+      name: string;
+      language: string;
+      cachedVerseCount: number;
+      isPublicDomainAutoFetch: boolean;
+      isUserUploaded?: boolean;
+    }> = [];
+    const seenLower = new Set<string>();
+
+    // 1. User-uploaded offline Bibles first (always visible & ready)
+    for (const rawCode of this.customPackCodes) {
+      const lower = rawCode.toLowerCase();
+      if (BUILT_IN_OFFLINE_CODES.has(lower) || seenLower.has(lower)) continue;
+      const count = getPackCount(rawCode);
+      if (count <= 0) continue;
+      seenLower.add(lower);
+      const override = customOverrideByCode.get(lower);
+      const known = KNOWN_UPLOAD_METADATA[lower];
+      uploadedEntries.push({
+        code: override?.code || known?.code || rawCode,
+        name: override?.name || known?.name || `${rawCode} (Uploaded Offline Bible)`,
+        language: override?.language || known?.language || 'Custom / Uploaded',
+        cachedVerseCount: count,
+        isPublicDomainAutoFetch: false,
+        isUserUploaded: true,
+      });
+    }
+    for (const custom of this.customCatalog) {
+      const lower = custom.code.toLowerCase();
+      if (BUILT_IN_OFFLINE_CODES.has(lower) || seenLower.has(lower)) continue;
+      const count = getPackCount(custom.code);
+      if (count <= 0) continue;
+      seenLower.add(lower);
+      uploadedEntries.push({
+        code: custom.code,
+        name: custom.name,
+        language: custom.language,
+        cachedVerseCount: count,
+        isPublicDomainAutoFetch: false,
+        isUserUploaded: true,
+      });
+    }
+
+    // 2. Built-in installed offline Bibles only (no uninstalled/fallback placeholders)
+    const builtInEntries: Array<{
+      code: string;
+      name: string;
+      language: string;
+      cachedVerseCount: number;
+      isPublicDomainAutoFetch: boolean;
+      isUserUploaded?: boolean;
+    }> = [];
+    for (const item of BIBLE_TRANSLATION_CATALOG) {
+      const lower = item.code.toLowerCase();
+      if (seenLower.has(lower)) continue;
+      const count = getPackCount(item.code);
+      if (count <= 0) continue;
+      seenLower.add(lower);
+      const isUploaded = customLower.has(lower) && !BUILT_IN_OFFLINE_CODES.has(lower);
+      const override = customOverrideByCode.get(lower);
+      builtInEntries.push({
         code: item.code,
-        name: item.name,
-        language: item.language,
-        cachedVerseCount: Math.max(bundledCount, inMemCount),
+        name: override?.name || item.name,
+        language: override?.language || item.language,
+        cachedVerseCount: count,
         isPublicDomainAutoFetch: Boolean(item.publicDomainApiSlug),
-      };
-    });
+        isUserUploaded: isUploaded || undefined,
+      });
+    }
+
+    return [...uploadedEntries, ...builtInEntries];
   }
 
   getBooks(): string[] {
@@ -1061,15 +1324,18 @@ export class VerifiedBibleStore {
   }
 
   loadCustomVerses(extra: BibleVerseRecord[]) {
-    for (const v of extra) {
-      const exists = this.verses.some(
-        (cur) =>
-          cur.translation.toLowerCase() === v.translation.toLowerCase() &&
-          cur.book.toLowerCase() === v.book.toLowerCase() &&
-          cur.chapter === v.chapter &&
-          cur.verse === v.verse
+    if (!extra || extra.length === 0) return;
+    const existingKeys = new Set<string>();
+    for (let i = 0; i < this.verses.length; i++) {
+      const cur = this.verses[i];
+      existingKeys.add(
+        `${cur.translation.toLowerCase()}|${cur.book.toLowerCase()}|${cur.chapter}|${cur.verse}`
       );
-      if (!exists) {
+    }
+    for (const v of extra) {
+      const key = `${v.translation.toLowerCase()}|${v.book.toLowerCase()}|${v.chapter}|${v.verse}`;
+      if (!existingKeys.has(key)) {
+        existingKeys.add(key);
         this.verses.push(v);
       }
     }
@@ -1134,13 +1400,15 @@ export class VerifiedBibleStore {
 
   parseSpokenReference(query: string): { book: string; chapter: number; verse: number; translation?: string } | null {
     const normalized = this.normalizeSpokenNumbers(query);
-    let translation: string | undefined = parseSpokenTranslationInContext(query) || undefined;
+    const extraCodes = Array.from(this.customPackCodes);
+    let translation: string | undefined = parseSpokenTranslationInContext(query, extraCodes) || undefined;
     if (!translation) {
       const ambiguous = new Set(['NET', 'WEB', 'MSG', 'AMP']);
-      for (const item of BIBLE_TRANSLATION_CATALOG) {
-        if (ambiguous.has(item.code.toUpperCase())) continue;
-        if (new RegExp(`\\b${item.code}\\b`, 'i').test(query)) {
-          translation = item.code;
+      const allCodes = this.getTranslations();
+      for (const code of allCodes) {
+        if (ambiguous.has(code.toUpperCase())) continue;
+        if (new RegExp(`\\b${code.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(query)) {
+          translation = code;
           break;
         }
       }
@@ -1181,44 +1449,12 @@ export class VerifiedBibleStore {
     );
     if (exact) return exact;
 
-    const bundledExact = this.lookupInOfflinePack(canonicalBook, chapter, verse, translation);
-    if (bundledExact) return bundledExact;
-
-    const catalogEntry = BIBLE_TRANSLATION_CATALOG.find(
-      (c) => c.code.toLowerCase() === translation.toLowerCase()
-    );
-    if (catalogEntry?.publicDomainApiSlug) {
-      return null;
-    }
-
-    // For licensed translations without custom import, fallback locally to closest installed Bible with transparent label
-    const preferredFallbackCode = LICENSED_FALLBACK_MAP[translation.toUpperCase()] || 'KJV';
-    const bundledFallback =
-      this.lookupInOfflinePack(canonicalBook, chapter, verse, preferredFallbackCode) ||
-      this.lookupInOfflinePack(canonicalBook, chapter, verse, 'KJV');
-    if (bundledFallback) {
-      return {
-        ...bundledFallback,
-        translation: `${bundledFallback.translation} (Fallback for ${translation})`,
-      };
-    }
-
-    const fallback = this.verses.find(
-      (v) =>
-        v.book.toLowerCase() === canonicalBook.toLowerCase() &&
-        v.chapter === chapter &&
-        v.verse === verse
-    );
-    if (!fallback) return null;
-    return {
-      ...fallback,
-      translation: `${fallback.translation} (Fallback for ${translation})`,
-    };
+    return this.lookupInOfflinePack(canonicalBook, chapter, verse, translation);
   }
 
   /**
-   * Verified Lookup checking local imported verses + 20 bundled 66-book offline Bibles first (<2ms),
-   * then live public-domain Bible verification fallback (bible-api.com).
+   * Verified Lookup checking ONLY the exact selected offline Bible (pre-installed or user-uploaded).
+   * Never silently substitutes a fallback translation when a verse or book is missing.
    */
   async lookupVerseVerified(
     book: string,
@@ -1236,89 +1472,7 @@ export class VerifiedBibleStore {
     );
     if (exact) return exact;
 
-    const bundledExact = this.lookupInOfflinePack(canonicalBook, chapter, verse, translation);
-    if (bundledExact) return bundledExact;
-
-    const catalogEntry = BIBLE_TRANSLATION_CATALOG.find(
-      (c) => c.code.toLowerCase() === translation.toLowerCase()
-    );
-
-    // If it's a licensed unimported translation, return immediate local fallback from closest bundled Bible (<2ms)
-    if (catalogEntry && !catalogEntry.publicDomainApiSlug && !this.offlinePackCounts[catalogEntry.code]) {
-      const fbCode = LICENSED_FALLBACK_MAP[catalogEntry.code.toUpperCase()] || 'KJV';
-      const bundledFb =
-        this.lookupInOfflinePack(canonicalBook, chapter, verse, fbCode) ||
-        this.lookupInOfflinePack(canonicalBook, chapter, verse, 'KJV');
-      if (bundledFb) {
-        return {
-          ...bundledFb,
-          translation: `${bundledFb.translation} (Fallback for ${catalogEntry.code})`,
-        };
-      }
-    }
-
-    const transSlug =
-      catalogEntry?.publicDomainApiSlug ||
-      (translation.toUpperCase() === 'NLT' || translation.toUpperCase() === 'MSG' ? 'web' : 'kjv');
-    const cacheCode = catalogEntry?.publicDomainApiSlug ? catalogEntry.code : transSlug.toUpperCase();
-
-    try {
-      const refUrl = `https://bible-api.com/${encodeURIComponent(
-        `${canonicalBook} ${chapter}:${verse}`
-      )}?translation=${transSlug}`;
-      const resp = await fetch(refUrl, { signal: AbortSignal.timeout(3500) });
-      if (resp.ok) {
-        const data = (await resp.json()) as {
-          verses?: Array<{ book_name: string; chapter: number; verse: number; text: string }>;
-          text?: string;
-        };
-        const first = data.verses?.[0];
-        const verseText = (first?.text || data.text || '').replace(/\s+/g, ' ').trim();
-        if (verseText) {
-          const cachedRec: BibleVerseRecord = {
-            translation: cacheCode,
-            book: first?.book_name || canonicalBook,
-            chapter: first?.chapter || chapter,
-            verse: first?.verse || verse,
-            text: verseText,
-          };
-          this.loadCustomVerses([cachedRec]);
-          if (catalogEntry && !catalogEntry.publicDomainApiSlug) {
-            return {
-              ...cachedRec,
-              translation: `${cacheCode} (Fallback for ${catalogEntry.code})`,
-            };
-          }
-          return cachedRec;
-        }
-      }
-    } catch {
-      // Network offline or timeout; fall back to bundled offline packs
-    }
-
-    const bundledKjv = this.lookupInOfflinePack(canonicalBook, chapter, verse, 'KJV');
-    if (bundledKjv) {
-      return {
-        ...bundledKjv,
-        translation:
-          bundledKjv.translation.toLowerCase() === translation.toLowerCase()
-            ? bundledKjv.translation
-            : `${bundledKjv.translation} (Offline Fallback for ${translation})`,
-      };
-    }
-
-    const fallback = this.verses.find(
-      (v) =>
-        v.book.toLowerCase() === canonicalBook.toLowerCase() &&
-        v.chapter === chapter &&
-        v.verse === verse
-    );
-    if (!fallback) return null;
-    if (fallback.translation.toLowerCase() === translation.toLowerCase()) return fallback;
-    return {
-      ...fallback,
-      translation: `${fallback.translation} (Offline Fallback for ${translation})`,
-    };
+    return this.lookupInOfflinePack(canonicalBook, chapter, verse, translation);
   }
 
   async downloadOfflinePack(translationCode = 'KJV'): Promise<{
@@ -1386,6 +1540,127 @@ export class VerifiedBibleStore {
       }
     }
     return best;
+  }
+
+  private chapterStructureCache = new Map<string, number[]>();
+
+  /**
+   * Returns an array where index `i` is the exact verse count of chapter `i + 1`
+   * for any of the 66 canonical books using the installed offline Bible pack (instant & cached).
+   */
+  getBookChapterStructure(book: string, translation = 'KJV'): { book: string; translation: string; chapters: number[] } {
+    const canonicalBook = this.normalizeBook(book) || 'Genesis';
+    const pref = (translation || 'KJV').trim();
+    const cacheKey = `${pref.toUpperCase()}|${canonicalBook}`;
+    const cached = this.chapterStructureCache.get(cacheKey);
+    if (cached && cached.length > 0) {
+      return { book: canonicalBook, translation: pref, chapters: cached };
+    }
+
+    const pack = this.getOfflinePack(pref);
+    const chapters: number[] = [];
+
+    if (pack) {
+      const bookBucket =
+        pack[canonicalBook] ||
+        Object.entries(pack).find(([k]) => k.toLowerCase() === canonicalBook.toLowerCase())?.[1];
+      if (bookBucket) {
+        const chapNums = Object.keys(bookBucket)
+          .map((k) => Number(k))
+          .filter((n) => Number.isFinite(n) && n >= 1)
+          .sort((a, b) => a - b);
+        const maxChap = chapNums[chapNums.length - 1] || 0;
+        for (let c = 1; c <= maxChap; c++) {
+          const verseMap = bookBucket[String(c)];
+          if (verseMap) {
+            const vNums = Object.keys(verseMap)
+              .map((k) => Number(k))
+              .filter((n) => Number.isFinite(n) && n >= 1);
+            chapters.push(vNums.length > 0 ? Math.max(...vNums) : 0);
+          } else {
+            chapters.push(0);
+          }
+        }
+      }
+    }
+
+    // Fallback: inspect custom/in-memory verses for this exact translation only
+    if (chapters.length === 0) {
+      const maxByChap = new Map<number, number>();
+      for (const v of this.getCustomVerses()) {
+        if (v.translation.toLowerCase() !== pref.toLowerCase()) continue;
+        if (v.book.toLowerCase() !== canonicalBook.toLowerCase()) continue;
+        const cur = maxByChap.get(v.chapter) || 0;
+        if (v.verse > cur) maxByChap.set(v.chapter, v.verse);
+      }
+      if (maxByChap.size > 0) {
+        const maxChap = Math.max(...Array.from(maxByChap.keys()));
+        for (let c = 1; c <= maxChap; c++) chapters.push(maxByChap.get(c) || 1);
+      }
+    }
+
+    if (chapters.length > 0) {
+      this.chapterStructureCache.set(cacheKey, chapters);
+    }
+    return { book: canonicalBook, translation: pref, chapters };
+  }
+
+  async lookupPassageRangeVerified(
+    book: string,
+    chapter: number,
+    verseStart: number,
+    verseEnd?: number,
+    translation = 'KJV'
+  ): Promise<{
+    book: string;
+    chapter: number;
+    verseStart: number;
+    verseEnd: number;
+    translation: string;
+    referenceLabel: string;
+    combinedText: string;
+    verses: BibleVerseRecord[];
+    fallbackFrom?: string;
+  } | null> {
+    const canonicalBook = this.normalizeBook(book);
+    if (!canonicalBook) return null;
+    const ch = Math.max(1, Math.round(chapter));
+    const vStart = Math.max(1, Math.round(verseStart));
+    const vEnd = Math.min(vStart + 11, Math.max(vStart, Math.round(verseEnd ?? vStart)));
+
+    const verses: BibleVerseRecord[] = [];
+    for (let v = vStart; v <= vEnd; v++) {
+      const rec = await this.lookupVerseVerified(canonicalBook, ch, v, translation);
+      if (rec) verses.push(rec);
+      else if (v > vStart) break;
+    }
+    if (verses.length === 0) return null;
+
+    const actualStart = verses[0].verse;
+    const actualEnd = verses[verses.length - 1].verse;
+    const actualTrans = verses[0].translation || translation;
+    const referenceLabel =
+      actualStart === actualEnd
+        ? `${canonicalBook} ${ch}:${actualStart}`
+        : `${canonicalBook} ${ch}:${actualStart}–${actualEnd}`;
+    const combinedText =
+      verses.length === 1
+        ? verses[0].text
+        : verses.map((v) => `${v.verse} ${v.text}`).join(' ');
+    const fallbackFrom =
+      actualTrans.toLowerCase() !== translation.toLowerCase() ? translation : undefined;
+
+    return {
+      book: canonicalBook,
+      chapter: ch,
+      verseStart: actualStart,
+      verseEnd: actualEnd,
+      translation: actualTrans,
+      referenceLabel,
+      combinedText,
+      verses,
+      fallbackFrom,
+    };
   }
 
   async lookupAdjacentVerseVerified(
@@ -1494,21 +1769,21 @@ export class VerifiedBibleStore {
     ingestPack(webPack, 'other');
     ingestPack(fbvPack, 'other');
 
-    // Also include custom/seeded English verses (including user-imported licensed Bibles)
+    // Include ALL user-uploaded offline packs (e.g. NIV, NKJV, AMP, ESV, or custom translations)
+    for (const userCode of this.customPackCodes) {
+      if (['KJV', 'BSB', 'WEB', 'FBV'].includes(userCode.toUpperCase())) continue;
+      ingestPack(this.getOfflinePack(userCode), 'other');
+    }
+
+    // Also include custom/seeded verses (any translation)
     for (const v of this.verses) {
-      if (
-        ['KJV', 'WEB', 'ASV', 'BBE', 'BSB', 'DBY', 'YLT', 'FBV', 'MKJV', 'NIV', 'ESV', 'NKJV', 'NLT', 'AMP', 'NASB', 'CSB', 'NET', 'RSV', 'MSG'].includes(
-          v.translation.toUpperCase()
-        )
-      ) {
-        ingestVerse(
-          v.book,
-          v.chapter,
-          v.verse,
-          v.text,
-          v.translation === 'BSB' ? 'bsb' : v.translation === 'KJV' ? 'kjv' : 'other'
-        );
-      }
+      ingestVerse(
+        v.book,
+        v.chapter,
+        v.verse,
+        v.text,
+        v.translation === 'BSB' ? 'bsb' : v.translation === 'KJV' ? 'kjv' : 'other'
+      );
     }
 
     this.quoteEntries = Array.from(entryMap.values());
@@ -1674,6 +1949,7 @@ export class VerifiedBibleStore {
             textualSimilarity: rule.score,
             matchedKeywords: rule.kw,
             matchType: rule.verbatim ? 'verbatim_quote' : 'paraphrase_quote',
+            reason: rule.verbatim ? 'Exact canonical Bible phrase' : 'Recognized canonical paraphrase',
           });
         }
       }
@@ -1821,13 +2097,14 @@ export class VerifiedBibleStore {
             exactStemHits++;
           }
         } else {
-          // Check accent/ASR phonetic match against entry tokens
+          // Check accent/ASR phonetic or bounded fuzzy edit-distance match against entry tokens
           const hitPhonetic = grp.some((tok) => {
             if (tok.length < 5) return false;
             const pk = phoneticFoldToken(tok);
-            if (pk.length < 4) return false;
             for (const et of entry.tokenSet) {
-              if (et.length >= 5 && phoneticFoldToken(et) === pk) return true;
+              if (et.length < 5) continue;
+              if (pk.length >= 4 && phoneticFoldToken(et) === pk) return true;
+              if (isFuzzyTokenMatch(tok, et)) return true;
             }
             return false;
           });
@@ -1970,6 +2247,9 @@ export class VerifiedBibleStore {
           textualSimilarity: item.score,
           matchedKeywords: item.matchedKeywords,
           matchType: item.verbatim ? 'verbatim_quote' : 'paraphrase_quote',
+          reason: item.verbatim
+            ? `Verbatim match (${Math.round(item.score * 100)}%, ${item.matchedKeywords} keywords)`
+            : `Fuzzy/phonetic paraphrase (${Math.round(item.score * 100)}%, ${item.matchedKeywords} keywords)`,
         });
       }
     }
@@ -1982,7 +2262,44 @@ export class VerifiedBibleStore {
     translation = 'KJV',
     limit = 6
   ): Promise<Array<BibleVerseRecord & { score: number }>> {
-    const parsed = this.parseSpokenReference(query);
+    const trimmed = query.trim();
+
+    // Explicit verse range e.g. "John 3:16-18" or "Psalms 23:1–6"
+    const rangeMatch = trimmed.match(/^(.+?)\s+(\d{1,3})\s*:\s*(\d{1,3})\s*[-–—]\s*(\d{1,3})$/);
+    if (rangeMatch) {
+      const bookName = this.normalizeBook(rangeMatch[1].trim());
+      const chap = Number(rangeMatch[2]);
+      const vStart = Number(rangeMatch[3]);
+      const vEnd = Number(rangeMatch[4]);
+      if (bookName && chap >= 1 && vStart >= 1 && vEnd >= vStart) {
+        const rangeOut: Array<BibleVerseRecord & { score: number }> = [];
+        for (let v = vStart; v <= Math.min(vEnd, vStart + 50); v++) {
+          const rec = await this.lookupVerseVerified(bookName, chap, v, translation);
+          if (rec) rangeOut.push({ ...rec, score: 1.0 });
+        }
+        if (rangeOut.length > 0) return rangeOut;
+      }
+    }
+
+    // Whole-chapter query e.g. "John 3" or "Psalms 23" (no verse number)
+    const chapterOnlyMatch = trimmed.match(/^([1-3]?\s*[a-z][a-z\s.'-]+?)\s+(\d{1,3})$/i);
+    if (chapterOnlyMatch) {
+      const bookName = this.normalizeBook(chapterOnlyMatch[1].trim());
+      const chap = Number(chapterOnlyMatch[2]);
+      if (bookName && chap >= 1) {
+        const structure = this.getBookChapterStructure(bookName, translation);
+        const maxV = structure.chapters[chap - 1] || 0;
+        if (maxV === 0) return [];
+        const chapterVerses: Array<BibleVerseRecord & { score: number }> = [];
+        for (let v = 1; v <= Math.min(maxV, 180); v++) {
+          const rec = await this.lookupVerseVerified(bookName, chap, v, translation);
+          if (rec) chapterVerses.push({ ...rec, score: 1.0 });
+        }
+        return chapterVerses;
+      }
+    }
+
+    const parsed = this.parseSpokenReference(trimmed);
     if (parsed) {
       const direct = await this.lookupVerseVerified(
         parsed.book,
@@ -1990,20 +2307,71 @@ export class VerifiedBibleStore {
         parsed.verse,
         parsed.translation || translation
       );
-      if (direct) {
-        return [{ ...direct, score: 1.0 }];
+      return direct ? [{ ...direct, score: 1.0 }] : [];
+    }
+    const bookOnly = this.normalizeBook(trimmed);
+    if (bookOnly) {
+      const opening: Array<BibleVerseRecord & { score: number }> = [];
+      for (let v = 1; v <= Math.min(limit, 12); v++) {
+        const rec = await this.lookupVerseVerified(bookOnly, 1, v, translation);
+        if (rec) opening.push({ ...rec, score: 1.0 });
+        else if (opening.length > 0) break;
       }
+      return opening;
     }
     return this.searchByTextOrPhrase(query, translation, limit);
   }
 
   searchByTextOrPhrase(query: string, translation = 'KJV', limit = 6): Array<BibleVerseRecord & { score: number }> {
-    const parsed = this.parseSpokenReference(query);
+    const trimmed = query.trim();
+
+    const rangeMatch = trimmed.match(/^(.+?)\s+(\d{1,3})\s*:\s*(\d{1,3})\s*[-–—]\s*(\d{1,3})$/);
+    if (rangeMatch) {
+      const bookName = this.normalizeBook(rangeMatch[1].trim());
+      const chap = Number(rangeMatch[2]);
+      const vStart = Number(rangeMatch[3]);
+      const vEnd = Number(rangeMatch[4]);
+      if (bookName && chap >= 1 && vStart >= 1 && vEnd >= vStart) {
+        const rangeOut: Array<BibleVerseRecord & { score: number }> = [];
+        for (let v = vStart; v <= Math.min(vEnd, vStart + 50); v++) {
+          const rec = this.lookupVerse(bookName, chap, v, translation);
+          if (rec) rangeOut.push({ ...rec, score: 1.0 });
+        }
+        return rangeOut;
+      }
+    }
+
+    const chapterOnlyMatch = trimmed.match(/^([1-3]?\s*[a-z][a-z\s.'-]+?)\s+(\d{1,3})$/i);
+    if (chapterOnlyMatch) {
+      const bookName = this.normalizeBook(chapterOnlyMatch[1].trim());
+      const chap = Number(chapterOnlyMatch[2]);
+      if (bookName && chap >= 1) {
+        const structure = this.getBookChapterStructure(bookName, translation);
+        const maxV = structure.chapters[chap - 1] || 0;
+        if (maxV === 0) return [];
+        const chapterVerses: Array<BibleVerseRecord & { score: number }> = [];
+        for (let v = 1; v <= Math.min(maxV, 180); v++) {
+          const rec = this.lookupVerse(bookName, chap, v, translation);
+          if (rec) chapterVerses.push({ ...rec, score: 1.0 });
+        }
+        return chapterVerses;
+      }
+    }
+
+    const parsed = this.parseSpokenReference(trimmed);
     if (parsed) {
       const direct = this.lookupVerse(parsed.book, parsed.chapter, parsed.verse, parsed.translation || translation);
-      if (direct) {
-        return [{ ...direct, score: 1.0 }];
+      return direct ? [{ ...direct, score: 1.0 }] : [];
+    }
+    const bookOnly = this.normalizeBook(trimmed);
+    if (bookOnly) {
+      const opening: Array<BibleVerseRecord & { score: number }> = [];
+      for (let v = 1; v <= Math.min(limit, 12); v++) {
+        const rec = this.lookupVerse(bookOnly, 1, v, translation);
+        if (rec) opening.push({ ...rec, score: 1.0 });
+        else if (opening.length > 0) break;
       }
+      return opening;
     }
 
     const quoteMatches = this.findPossibleVersesFromQuote(query, translation, limit, {
@@ -2044,54 +2412,1001 @@ export class VerifiedBibleStore {
       addCandidate(v);
     }
 
-    return scored.sort((a, b) => b.score - a.score).slice(0, limit);
-  }
-
-  importFromContent(
-    format: 'json' | 'csv' | 'usfm' | 'osis',
-    translationName: string,
-    rawContent: string
-  ): number {
-    const imported: BibleVerseRecord[] = [];
-    if (format === 'json') {
-      const parsed = JSON.parse(rawContent) as Array<Partial<BibleVerseRecord>>;
-      for (const item of parsed) {
-        if (item.book && item.chapter && item.verse && item.text) {
-          imported.push({
-            translation: item.translation || translationName,
-            book: this.normalizeBook(item.book) || item.book,
-            chapter: Number(item.chapter),
-            verse: Number(item.verse),
-            text: String(item.text).trim(),
-          });
-        }
-      }
-    } else if (format === 'csv') {
-      const lines = rawContent.split(/\r?\n/).filter(Boolean);
-      for (const line of lines) {
-        const parts = line.split(/,(?=(?:[^"]*"[^"]*")*[^"]*$)/);
-        if (parts.length >= 4) {
-          const [book, ch, vs, ...rest] = parts;
-          const chapter = Number(ch.trim());
-          const verse = Number(vs.trim());
-          if (!Number.isNaN(chapter) && !Number.isNaN(verse)) {
-            imported.push({
-              translation: translationName,
-              book: this.normalizeBook(book.replace(/"/g, '')) || book.replace(/"/g, '').trim(),
-              chapter,
-              verse,
-              text: rest.join(',').replace(/^"|"$/g, '').trim(),
-            });
+    // Also scan full offline/uploaded packs directly (for >2000-verse packs kept out of this.verses)
+    if (translation && scored.length < limit) {
+      const pack = this.getOfflinePack(translation);
+      if (pack) {
+        const canonicalTrans =
+          BIBLE_TRANSLATION_CATALOG.find((c) => c.code.toLowerCase() === translation.toLowerCase())
+            ?.code || translation;
+        for (const [bName, chapters] of Object.entries(pack)) {
+          for (const [cStr, versesObj] of Object.entries(chapters)) {
+            for (const [vStr, text] of Object.entries(versesObj)) {
+              const lower = text.toLowerCase();
+              let hits = 0;
+              for (const tok of qTokens) {
+                if (lower.includes(tok)) hits++;
+              }
+              if (hits === 0) continue;
+              const score = Number((hits / Math.max(qTokens.length, 2)).toFixed(2));
+              if (score < 0.34) continue;
+              const key = `${bName}-${cStr}-${vStr}`;
+              if (seenKeys.has(key)) continue;
+              seenKeys.add(key);
+              scored.push({
+                translation: canonicalTrans,
+                book: bName,
+                chapter: Number(cStr),
+                verse: Number(vStr),
+                text,
+                score: Math.min(1, score),
+              });
+            }
           }
         }
       }
-    } else if (format === 'usfm') {
+    }
+
+    return scored.sort((a, b) => b.score - a.score).slice(0, limit);
+  }
+
+  private decodeXmlEntities(raw: string): string {
+    return raw
+      .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
+      .replace(/<[^>]+>/g, '')
+      .replace(/&amp;/g, '&')
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/&quot;/g, '"')
+      .replace(/&apos;/g, "'")
+      .replace(/&#(\d+);/g, (_m, n) => String.fromCharCode(Number(n)))
+      .replace(/&#x([0-9a-f]+);/gi, (_m, h) => String.fromCharCode(parseInt(h, 16)))
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  private resolveImportBook(raw: string): string | null {
+    const IMPORT_BOOK_CODES: Record<string, string> = {
+      ge: 'Genesis', gn: 'Genesis', gen: 'Genesis',
+      ex: 'Exodus', exo: 'Exodus', exod: 'Exodus',
+      le: 'Leviticus', lv: 'Leviticus', lev: 'Leviticus',
+      nu: 'Numbers', nm: 'Numbers', nb: 'Numbers', num: 'Numbers',
+      dt: 'Deuteronomy', deu: 'Deuteronomy', deut: 'Deuteronomy',
+      jos: 'Joshua', jsh: 'Joshua', josh: 'Joshua',
+      jdg: 'Judges', jg: 'Judges', jgs: 'Judges', judg: 'Judges',
+      ru: 'Ruth', rth: 'Ruth', rut: 'Ruth',
+      '1sa': '1 Samuel', '1sm': '1 Samuel', '1sam': '1 Samuel',
+      '2sa': '2 Samuel', '2sm': '2 Samuel', '2sam': '2 Samuel',
+      '1ki': '1 Kings', '1kg': '1 Kings', '1kgs': '1 Kings', '1kin': '1 Kings',
+      '2ki': '2 Kings', '2kg': '2 Kings', '2kgs': '2 Kings', '2kin': '2 Kings',
+      '1ch': '1 Chronicles', '1chr': '1 Chronicles', '1chron': '1 Chronicles',
+      '2ch': '2 Chronicles', '2chr': '2 Chronicles', '2chron': '2 Chronicles',
+      ezr: 'Ezra', ez: 'Ezra',
+      ne: 'Nehemiah', neh: 'Nehemiah',
+      es: 'Esther', est: 'Esther', esth: 'Esther',
+      jb: 'Job', job: 'Job',
+      ps: 'Psalms', psa: 'Psalms', psm: 'Psalms', pss: 'Psalms', psalm: 'Psalms', psalms: 'Psalms',
+      pr: 'Proverbs', pro: 'Proverbs', prv: 'Proverbs', prov: 'Proverbs',
+      ec: 'Ecclesiastes', ecc: 'Ecclesiastes', eccl: 'Ecclesiastes', qoh: 'Ecclesiastes', qoheleth: 'Ecclesiastes',
+      so: 'Song of Solomon', sos: 'Song of Solomon', sol: 'Song of Solomon', sng: 'Song of Solomon',
+      song: 'Song of Solomon', cant: 'Song of Solomon', canticles: 'Song of Solomon', 'song of songs': 'Song of Solomon',
+      is: 'Isaiah', isa: 'Isaiah',
+      je: 'Jeremiah', jr: 'Jeremiah', jer: 'Jeremiah',
+      la: 'Lamentations', lam: 'Lamentations',
+      ezk: 'Ezekiel', eze: 'Ezekiel', ezek: 'Ezekiel',
+      da: 'Daniel', dn: 'Daniel', dan: 'Daniel',
+      ho: 'Hosea', hos: 'Hosea',
+      jl: 'Joel', joe: 'Joel', jol: 'Joel',
+      am: 'Amos', amo: 'Amos',
+      ob: 'Obadiah', oba: 'Obadiah', obad: 'Obadiah',
+      jon: 'Jonah', jnh: 'Jonah',
+      mi: 'Micah', mic: 'Micah',
+      na: 'Nahum', nam: 'Nahum', nah: 'Nahum',
+      hb: 'Habakkuk', hab: 'Habakkuk',
+      zp: 'Zephaniah', zep: 'Zephaniah', zeph: 'Zephaniah',
+      hg: 'Haggai', hag: 'Haggai',
+      zc: 'Zechariah', zec: 'Zechariah', zech: 'Zechariah',
+      ml: 'Malachi', mal: 'Malachi',
+      mt: 'Matthew', mat: 'Matthew', matt: 'Matthew',
+      mk: 'Mark', mr: 'Mark', mar: 'Mark', mrk: 'Mark',
+      lk: 'Luke', lu: 'Luke', luk: 'Luke',
+      jn: 'John', joh: 'John', jhn: 'John',
+      ac: 'Acts', act: 'Acts', acts: 'Acts',
+      ro: 'Romans', rm: 'Romans', rom: 'Romans',
+      '1co': '1 Corinthians', '1cor': '1 Corinthians',
+      '2co': '2 Corinthians', '2cor': '2 Corinthians',
+      ga: 'Galatians', gal: 'Galatians',
+      ep: 'Ephesians', eph: 'Ephesians',
+      php: 'Philippians', phl: 'Philippians', phil: 'Philippians',
+      col: 'Colossians',
+      '1th': '1 Thessalonians', '1thess': '1 Thessalonians', '1thes': '1 Thessalonians',
+      '2th': '2 Thessalonians', '2thess': '2 Thessalonians', '2thes': '2 Thessalonians',
+      '1ti': '1 Timothy', '1tm': '1 Timothy', '1tim': '1 Timothy',
+      '2ti': '2 Timothy', '2tm': '2 Timothy', '2tim': '2 Timothy',
+      ti: 'Titus', tit: 'Titus',
+      phm: 'Philemon', phlm: 'Philemon', philem: 'Philemon',
+      he: 'Hebrews', heb: 'Hebrews',
+      jm: 'James', jas: 'James', jam: 'James',
+      '1pe': '1 Peter', '1pt': '1 Peter', '1pet': '1 Peter',
+      '2pe': '2 Peter', '2pt': '2 Peter', '2pet': '2 Peter',
+      '1jo': '1 John', '1jn': '1 John', '1jhn': '1 John',
+      '2jo': '2 John', '2jn': '2 John', '2jhn': '2 John',
+      '3jo': '3 John', '3jn': '3 John', '3jhn': '3 John',
+      jd: 'Jude', jud: 'Jude', jde: 'Jude',
+      re: 'Revelation', rv: 'Revelation', rev: 'Revelation', apoc: 'Revelation', apocalypse: 'Revelation',
+    };
+
+    const stripped = raw
+      .replace(/^[\s#*=_\-\[\(\{<>•·]+/, '')
+      .replace(/[\s#*=_\-\]\)\}<>:.,;!?]+$/, '')
+      .replace(/^(?:book\s+)?0?\d{1,2}[a-z]?\s*[\.\-:)\]]\s*/i, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!stripped) return null;
+
+    if (/^\d{1,2}$/.test(stripped)) {
+      const n = Number(stripped);
+      if (n >= 1 && n <= CANONICAL_BOOKS.length) return CANONICAL_BOOKS[n - 1];
+    }
+
+    const low = stripped
+      .toLowerCase()
+      .replace(/\./g, '')
+      .replace(/^iii\s+/, '3 ')
+      .replace(/^ii\s+/, '2 ')
+      .replace(/^i\s+/, '1 ')
+      .replace(/\b1st\b/g, '1')
+      .replace(/\b2nd\b/g, '2')
+      .replace(/\b3rd\b/g, '3')
+      .replace(/\bfirst\b/g, '1')
+      .replace(/\bsecond\b/g, '2')
+      .replace(/\bthird\b/g, '3')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+    const compact = low.replace(/\s+/g, '');
+    if (IMPORT_BOOK_CODES[low]) return IMPORT_BOOK_CODES[low];
+    if (IMPORT_BOOK_CODES[compact]) return IMPORT_BOOK_CODES[compact];
+
+    // Insert space between leading digit and letters (e.g. "1corinthians" -> "1 corinthians")
+    const spacedNum = low.replace(/^([1-3])([a-z])/, '$1 $2');
+    const directNorm = this.normalizeBook(spacedNum);
+    if (directNorm) {
+      // Guard: "The Lamentations of Jeremiah" must resolve to Lamentations, not Jeremiah
+      if (/\blamentations\b/.test(low)) return 'Lamentations';
+      if (/\b(?:song\s+of\s+solomon|song\s+of\s+songs|canticle)\b/.test(low)) return 'Song of Solomon';
+      if (/\brevelation\b/.test(low)) return 'Revelation';
+      return directNorm;
+    }
+
+    // Classic KJV / Gutenberg long book headings
+    if (/\blamentations\b/.test(low)) return 'Lamentations';
+    if (/\b(?:song\s+of\s+solomon|song\s+of\s+songs|canticle)\b/.test(low)) return 'Song of Solomon';
+    if (/\becclesiastes\b/.test(low)) return 'Ecclesiastes';
+    if (/\brevelation\b/.test(low)) return 'Revelation';
+    if (/\bacts\s+of\s+the\s+apostles\b/.test(low)) return 'Acts';
+    const numberedTitleMatch = low.match(
+      /\b([1-3])\s+(?:book|epistle|letter)\b.*?\b(samuel|kings|chronicles|corinthians|thessalonians|timothy|peter|john)\b/
+    );
+    if (numberedTitleMatch) {
+      return this.normalizeBook(`${numberedTitleMatch[1]} ${numberedTitleMatch[2]}`);
+    }
+    const calledMatch = low.match(/\b(?:called|according\s+to(?:\s+(?:st|saint))?|epistle\s+(?:of\s+paul.*?)?to(?:\s+the)?|epistle\s+of)\s+([a-z\s]+)$/);
+    if (calledMatch) {
+      const target = calledMatch[1].trim();
+      return IMPORT_BOOK_CODES[target] || this.normalizeBook(target);
+    }
+
+    return null;
+  }
+
+  private resolveBookByNumberOrName(name?: string | null, num?: number | null): string | null {
+    if (name && name.trim()) {
+      const resolved = this.resolveImportBook(name.trim());
+      if (resolved) return resolved;
+    }
+    if (typeof num === 'number' && Number.isFinite(num) && num >= 1 && num <= CANONICAL_BOOKS.length) {
+      return CANONICAL_BOOKS[num - 1];
+    }
+    return name && name.trim() ? name.trim() : null;
+  }
+
+  detectImportFormat(
+    rawContent: string,
+    fileName?: string
+  ): 'json' | 'xml' | 'usfm' | 'csv' | 'tsv' | 'txt' {
+    const ext = (fileName || '').split('.').pop()?.toLowerCase() || '';
+    const sample = rawContent.replace(/^\uFEFF/, '').trim().slice(0, 2000);
+    if (ext === 'json' || sample.startsWith('{') || sample.startsWith('[')) return 'json';
+    if (
+      ext === 'xml' ||
+      ext === 'osis' ||
+      ext === 'usx' ||
+      ext === 'zefania' ||
+      sample.startsWith('<?xml') ||
+      /<(?:osis|XMLBIBLE|bible|BIBLEBOOK|BOOK|book|usx)\b/i.test(sample)
+    ) {
+      return 'xml';
+    }
+    if (ext === 'usfm' || ext === 'sfm' || /^\\(?:id|c|v)\s+/m.test(sample)) return 'usfm';
+    if (ext === 'tsv' || (sample.includes('\t') && /^[^\t]+\t\d+\t\d+\t/m.test(sample))) return 'tsv';
+    if (ext === 'csv' || /^[^,\n]+,\s*\d+\s*,\s*\d+\s*,/m.test(sample)) return 'csv';
+    return 'txt';
+  }
+
+  private parseJsonBible(rawContent: string, translationName: string): BibleVerseRecord[] {
+    const imported: BibleVerseRecord[] = [];
+    const clean = rawContent.replace(/^\uFEFF/, '').trim();
+    const parsed = JSON.parse(clean) as unknown;
+
+    const pushVerse = (
+      bookRaw: unknown,
+      chRaw: unknown,
+      vRaw: unknown,
+      textRaw: unknown,
+      transRaw?: unknown
+    ) => {
+      const chapter = Number(chRaw);
+      const verse = Number(vRaw);
+      const text = typeof textRaw === 'string' ? textRaw.replace(/<[^>]+>/g, '').trim() : '';
+      const bookName =
+        typeof bookRaw === 'number'
+          ? this.resolveBookByNumberOrName(null, bookRaw)
+          : typeof bookRaw === 'string'
+          ? this.resolveBookByNumberOrName(bookRaw, null)
+          : null;
+      if (!bookName || !Number.isFinite(chapter) || !Number.isFinite(verse) || chapter < 1 || verse < 1 || !text) {
+        return;
+      }
+      imported.push({
+        translation: typeof transRaw === 'string' && transRaw.trim() ? transRaw.trim() : translationName,
+        book: bookName,
+        chapter,
+        verse,
+        text,
+      });
+    };
+
+    const parseChapterEntry = (bName: string, chNum: number, chVal: unknown) => {
+      if (Array.isArray(chVal)) {
+        for (let vi = 0; vi < chVal.length; vi++) {
+          const vItem = chVal[vi];
+          if (typeof vItem === 'string') {
+            pushVerse(bName, chNum, vi + 1, vItem);
+          } else if (vItem && typeof vItem === 'object') {
+            const vo = vItem as Record<string, unknown>;
+            pushVerse(bName, chNum, vo.verse ?? vo.v ?? vo.num ?? vi + 1, vo.text ?? vo.t ?? vo.verse_text);
+          }
+        }
+      } else if (chVal && typeof chVal === 'object') {
+        const co = chVal as Record<string, unknown>;
+        if (Array.isArray(co.verses)) {
+          const explicitCh = Number(co.chapter ?? co.c ?? co.num ?? chNum);
+          parseChapterEntry(bName, Number.isFinite(explicitCh) && explicitCh >= 1 ? explicitCh : chNum, co.verses);
+        } else if (co.verses && typeof co.verses === 'object') {
+          const explicitCh = Number(co.chapter ?? co.c ?? co.num ?? chNum);
+          const targetCh = Number.isFinite(explicitCh) && explicitCh >= 1 ? explicitCh : chNum;
+          for (const [vKey, vVal] of Object.entries(co.verses as Record<string, unknown>)) {
+            pushVerse(bName, targetCh, vKey, vVal);
+          }
+        } else {
+          // Chapter map: { "1": "verse text", "2": "..." } OR single nested key { "1": { "1": "..." } }
+          for (const [vKey, vVal] of Object.entries(co)) {
+            if (typeof vVal === 'string') {
+              pushVerse(bName, chNum, vKey, vVal);
+            } else if (vVal && typeof vVal === 'object' && !Array.isArray(vVal)) {
+              const nestedCh = Number(vKey);
+              if (Number.isFinite(nestedCh) && nestedCh >= 1) {
+                for (const [nvKey, nvVal] of Object.entries(vVal as Record<string, unknown>)) {
+                  pushVerse(bName, nestedCh, nvKey, nvVal);
+                }
+              }
+            } else if (Array.isArray(vVal)) {
+              const nestedCh = Number(vKey);
+              if (Number.isFinite(nestedCh) && nestedCh >= 1) {
+                parseChapterEntry(bName, nestedCh, vVal);
+              }
+            }
+          }
+        }
+      }
+    };
+
+    const parseBookMap = (obj: Record<string, unknown>): number => {
+      const before = imported.length;
+      for (const [bookKey, bookVal] of Object.entries(obj)) {
+        if (!bookVal || typeof bookVal !== 'object') continue;
+        const resolvedBook = this.resolveImportBook(bookKey);
+        if (!resolvedBook) continue;
+        if (Array.isArray(bookVal)) {
+          // Format: { "Genesis": [["v1", "v2"], ["ch2v1", ...]] } or [{ chapter, verses }]
+          for (let ci = 0; ci < bookVal.length; ci++) {
+            const chEntry = bookVal[ci];
+            if (chEntry && typeof chEntry === 'object' && !Array.isArray(chEntry)) {
+              const co = chEntry as Record<string, unknown>;
+              const chNum = Number(co.chapter ?? co.c ?? co.num ?? ci + 1);
+              parseChapterEntry(resolvedBook, Number.isFinite(chNum) && chNum >= 1 ? chNum : ci + 1, co);
+            } else {
+              parseChapterEntry(resolvedBook, ci + 1, chEntry);
+            }
+          }
+        } else {
+          for (const [chKey, chVal] of Object.entries(bookVal as Record<string, unknown>)) {
+            const chNum = Number(chKey);
+            if (!Number.isFinite(chNum) || chNum < 1) continue;
+            parseChapterEntry(resolvedBook, chNum, chVal);
+          }
+        }
+      }
+      return imported.length - before;
+    };
+
+    const parseArray = (arr: unknown[]) => {
+      for (let idx = 0; idx < arr.length; idx++) {
+        const item = arr[idx];
+        if (!item || typeof item !== 'object') continue;
+        const obj = item as Record<string, unknown>;
+
+        // Nested book schema (e.g. [{ name, abbrev, chapters: [[...]] }] or { chapters: { "1": { "1": "..." } } })
+        if (Array.isArray(obj.chapters)) {
+          const bName =
+            (typeof obj.name === 'string' && obj.name) ||
+            (typeof obj.book === 'string' && obj.book) ||
+            (typeof obj.book_name === 'string' && obj.book_name) ||
+            (typeof obj.abbrev === 'string' && obj.abbrev) ||
+            CANONICAL_BOOKS[idx] ||
+            null;
+          if (!bName) continue;
+          const chapters = obj.chapters as unknown[];
+          for (let ci = 0; ci < chapters.length; ci++) {
+            const chEntry = chapters[ci];
+            if (chEntry && typeof chEntry === 'object' && !Array.isArray(chEntry)) {
+              const co = chEntry as Record<string, unknown>;
+              const chNum = Number(co.chapter ?? co.c ?? co.num ?? ci + 1);
+              parseChapterEntry(bName, Number.isFinite(chNum) && chNum >= 1 ? chNum : ci + 1, co);
+            } else {
+              parseChapterEntry(bName, ci + 1, chEntry);
+            }
+          }
+          continue;
+        }
+        if (obj.chapters && typeof obj.chapters === 'object') {
+          const bName =
+            (typeof obj.name === 'string' && obj.name) ||
+            (typeof obj.book === 'string' && obj.book) ||
+            (typeof obj.book_name === 'string' && obj.book_name) ||
+            (typeof obj.abbrev === 'string' && obj.abbrev) ||
+            CANONICAL_BOOKS[idx] ||
+            null;
+          if (!bName) continue;
+          for (const [chKey, chVal] of Object.entries(obj.chapters as Record<string, unknown>)) {
+            const chNum = Number(chKey);
+            if (!Number.isFinite(chNum) || chNum < 1) continue;
+            parseChapterEntry(bName, chNum, chVal);
+          }
+          continue;
+        }
+
+        // SQL-export row schema: { field: [id, bookNum, chapter, verse, text] }
+        if (Array.isArray(obj.field) && obj.field.length >= 5) {
+          pushVerse(obj.field[1], obj.field[2], obj.field[3], obj.field[4]);
+          continue;
+        }
+
+        // Flat verse object schema
+        pushVerse(
+          obj.book ?? obj.book_name ?? obj.bookName ?? obj.b ?? obj.bname ?? obj.abbrev ?? obj.book_id,
+          obj.chapter ?? obj.chapter_number ?? obj.c ?? obj.ch,
+          obj.verse ?? obj.verse_number ?? obj.v ?? obj.vs,
+          obj.text ?? obj.t ?? obj.verse_text ?? obj.content,
+          obj.translation
+        );
+      }
+    };
+
+    const parseNode = (node: unknown, depth: number) => {
+      if (depth > 3 || !node) return;
+      if (Array.isArray(node)) {
+        parseArray(node);
+        return;
+      }
+      if (typeof node !== 'object') return;
+      const root = node as Record<string, unknown>;
+
+      // SQL-export JSON: { resultset: { row: [{ field: [id, bookNum, ch, v, text] }] } }
+      if (root.resultset && typeof root.resultset === 'object') {
+        const rs = root.resultset as Record<string, unknown>;
+        if (Array.isArray(rs.row)) {
+          parseArray(rs.row);
+          if (imported.length > 0) return;
+        }
+      }
+
+      // Direct array wrappers
+      for (const arrKey of ['verses', 'books', 'rows', 'records', 'items']) {
+        if (Array.isArray(root[arrKey])) {
+          parseArray(root[arrKey] as unknown[]);
+          if (imported.length > 0) return;
+        }
+      }
+
+      // Direct book map at this level
+      if (parseBookMap(root) > 0) return;
+
+      // Known container wrappers: { data: ... }, { bible: ... }, { translation: ... }, { content: ... }, { books: { ... } }
+      for (const wrapKey of ['books', 'data', 'bible', 'translation', 'content', 'scripture', 'old_testament', 'new_testament']) {
+        if (root[wrapKey] && typeof root[wrapKey] === 'object') {
+          parseNode(root[wrapKey], depth + 1);
+          if (imported.length > 0 && wrapKey !== 'old_testament' && wrapKey !== 'new_testament') return;
+        }
+      }
+      if (imported.length > 0) return;
+
+      // Single-key translation wrapper: { "NIV": { "Genesis": { "1": { "1": "..." } } } } or { "NKJV": [...] }
+      const objKeys = Object.keys(root).filter(
+        (k) => root[k] && typeof root[k] === 'object'
+      );
+      if (objKeys.length >= 1 && objKeys.length <= 3) {
+        for (const k of objKeys) {
+          const val = root[k];
+          if (val && typeof val === 'object') {
+            parseNode(val, depth + 1);
+            if (imported.length > 0) return;
+          }
+        }
+      }
+    };
+
+    parseNode(parsed, 0);
+    return imported;
+  }
+
+  private parseXmlBible(rawContent: string, translationName: string): BibleVerseRecord[] {
+    const imported: BibleVerseRecord[] = [];
+    const pushXml = (bookRaw: string | null, ch: number, v: number, rawText: string) => {
+      const text = this.decodeXmlEntities(rawText);
+      if (!bookRaw || !Number.isFinite(ch) || !Number.isFinite(v) || ch < 1 || v < 1 || !text) return;
+      imported.push({ translation: translationName, book: bookRaw, chapter: ch, verse: v, text });
+    };
+
+    // 1. OSIS standard <verse osisID="Gen.1.1">...</verse>
+    const osisRx = /<verse\b[^>]*osisID=["']([^"'.]+)\.(\d+)\.(\d+)["'][^>]*>([\s\S]*?)<\/verse>/gi;
+    let m: RegExpExecArray | null;
+    while ((m = osisRx.exec(rawContent)) !== null) {
+      pushXml(this.resolveImportBook(m[1]) || m[1], Number(m[2]), Number(m[3]), m[4]);
+    }
+    if (imported.length > 0) return imported;
+
+    // 2. OSIS milestone <verse osisID="Gen.1.1" sID="..."/>text<verse eID="..."/>
+    const osisMilestoneRx =
+      /<verse\b[^>]*osisID=["']([^"'.]+)\.(\d+)\.(\d+)["'][^>]*\/>([\s\S]*?)<verse\b[^>]*eID=["'][^"']+["'][^>]*\/>/gi;
+    while ((m = osisMilestoneRx.exec(rawContent)) !== null) {
+      pushXml(this.resolveImportBook(m[1]) || m[1], Number(m[2]), Number(m[3]), m[4]);
+    }
+    if (imported.length > 0) return imported;
+
+    // 3. Zefania / Generic / OpenSong / EasyWorship / ProPresenter XML:
+    //    <BIBLEBOOK|BOOK|book|b ...><CHAPTER|CH|chapter|c ...><VERS|VS|verse|v ...>text</...></...></...>
+    //    Also supports self-closing verse tags with text="..." attribute: <v n="1" text="..."/>
+    const bookBlockRx = /<(BIBLEBOOK|BOOK|book|b)\b([^>]*)>([\s\S]*?)<\/\1>/gi;
+    while ((m = bookBlockRx.exec(rawContent)) !== null) {
+      const attrs = m[2];
+      const nameMatch = attrs.match(/(?:bname|bsname|name|n|id|title|code)=["']([^"']+)["']/i);
+      const numMatch = attrs.match(/(?:bnumber|number|num|b)=["'](\d+)["']/i);
+      const book = this.resolveBookByNumberOrName(
+        nameMatch?.[1] || null,
+        numMatch ? Number(numMatch[1]) : null
+      );
+      if (!book) continue;
+      const chRx = /<(CHAPTER|CH|chapter|c)\b([^>]*)>([\s\S]*?)<\/\1>/gi;
+      let cm: RegExpExecArray | null;
+      while ((cm = chRx.exec(m[3])) !== null) {
+        const chAttr = cm[2].match(/(?:cnumber|number|num|n|c|id)=["'](\d+)["']/i);
+        if (!chAttr) continue;
+        const ch = Number(chAttr[1]);
+        const vRx = /<(VERS|VS|verse|v)\b([^>]*?)(?:\/>|>([\s\S]*?)<\/\1>)/gi;
+        let vm: RegExpExecArray | null;
+        while ((vm = vRx.exec(cm[3])) !== null) {
+          const vAttrs = vm[2];
+          const vNumAttr = vAttrs.match(/(?:vnumber|number|num|n|v|id)=["'](\d+)["']/i);
+          if (!vNumAttr) continue;
+          const vText =
+            typeof vm[3] === 'string' && vm[3].trim()
+              ? vm[3]
+              : vAttrs.match(/(?:text|t)=["']([^"']+)["']/i)?.[1] || '';
+          pushXml(book, ch, Number(vNumAttr[1]), vText);
+        }
+      }
+    }
+    if (imported.length > 0) return imported;
+
+    // 4. Flat standalone XML verses: <verse|v book="Genesis" chapter="1" verse="1" text="..."/> or <verse ...>...</verse>
+    const flatRx = /<(verse|v|VERS)\b([^>]*?)(?:\/>|>([\s\S]*?)<\/\1>)/gi;
+    while ((m = flatRx.exec(rawContent)) !== null) {
+      const attrs = m[2];
+      const bAttr = attrs.match(/(?:book|bname|b)=["']([^"']+)["']/i);
+      const cAttr = attrs.match(/(?:chapter|c|ch)=["'](\d+)["']/i);
+      const vAttr = attrs.match(/(?:verse|vnumber|num|n|v)=["'](\d+)["']/i);
+      if (!bAttr || !cAttr || !vAttr) continue;
+      const vText =
+        typeof m[3] === 'string' && m[3].trim()
+          ? m[3]
+          : attrs.match(/(?:text|t)=["']([^"']+)["']/i)?.[1] || '';
+      const book = this.resolveBookByNumberOrName(bAttr[1], null);
+      pushXml(book, Number(cAttr[1]), Number(vAttr[1]), vText);
+    }
+    if (imported.length > 0) return imported;
+
+    // 5. USX XML: <book code="GEN"/> ... <chapter number="1"/> ... <verse number="1"/>text<verse .../>
+    const bookCodeMatch = rawContent.match(/<book\b[^>]*code=["']([A-Z0-9]+)["']/i);
+    if (bookCodeMatch && /<verse\b[^>]*number=["']\d+["']/i.test(rawContent)) {
+      let currentBook = this.resolveImportBook(bookCodeMatch[1]) || bookCodeMatch[1];
+      let currentChapter = 1;
+      const tokenRx = /<(book|chapter|verse)\b([^>]*)\/?>/gi;
+      let lastEnd = 0;
+      let pendingVerse = 0;
+      let tm: RegExpExecArray | null;
+      while ((tm = tokenRx.exec(rawContent)) !== null) {
+        if (pendingVerse > 0) {
+          pushXml(currentBook, currentChapter, pendingVerse, rawContent.slice(lastEnd, tm.index));
+          pendingVerse = 0;
+        }
+        const tag = tm[1].toLowerCase();
+        const attr = tm[2];
+        if (tag === 'book') {
+          const cm = attr.match(/code=["']([A-Z0-9]+)["']/i);
+          if (cm) currentBook = this.resolveImportBook(cm[1]) || cm[1];
+        } else if (tag === 'chapter') {
+          const cm = attr.match(/number=["'](\d+)["']/i);
+          if (cm) currentChapter = Number(cm[1]);
+        } else if (tag === 'verse') {
+          if (/eid=/i.test(attr)) {
+            pendingVerse = 0;
+          } else {
+            const vm = attr.match(/number=["'](\d+)["']/i);
+            if (vm) {
+              pendingVerse = Number(vm[1]);
+              lastEnd = tokenRx.lastIndex;
+            }
+          }
+        }
+      }
+    }
+
+    return imported;
+  }
+
+  private parsePlainTextBible(rawContent: string, translationName: string): BibleVerseRecord[] {
+    const imported: BibleVerseRecord[] = [];
+    const SUPERSCRIPT_MAP: Record<string, string> = {
+      '⁰': '0', '¹': '1', '²': '2', '³': '3', '⁴': '4',
+      '⁵': '5', '⁶': '6', '⁷': '7', '⁸': '8', '⁹': '9',
+    };
+    const normalizeSuperscripts = (line: string): string =>
+      line.replace(/[⁰¹²³⁴⁵⁶⁷⁸⁹]+/g, (seq) => {
+        const digits = seq
+          .split('')
+          .map((ch) => SUPERSCRIPT_MAP[ch] ?? '')
+          .join('');
+        return ` [${digits}] `;
+      });
+
+    const lines = rawContent.replace(/^\uFEFF/, '').split(/\r?\n/);
+
+    // Pass 1: Delimited plain text inside .txt (pipe "|", tab "\t", or semicolon ";")
+    // e.g. "Genesis|1|1|In the beginning...", "1|1|1|In the beginning...", "KJV|Gen|1|1|..."
+    let delimitedHits = 0;
+    const delimitedOut: BibleVerseRecord[] = [];
+    for (const rawLine of lines) {
+      const line = rawLine.trim();
+      if (!line) continue;
+      const sep = line.includes('|') ? '|' : line.includes('\t') ? '\t' : line.includes(';') ? ';' : null;
+      if (!sep) continue;
+      const parts = line.split(sep).map((p) => p.replace(/^"|"$/g, '').trim());
+      if (parts.length >= 4) {
+        // Support both [book, ch, v, text...] and [translation/id, book, ch, v, text...]
+        let bookCandidate = parts[0];
+        let ch = Number(parts[1]);
+        let vs = Number(parts[2]);
+        let textParts = parts.slice(3);
+        if ((!Number.isFinite(ch) || !Number.isFinite(vs)) && parts.length >= 5) {
+          bookCandidate = parts[1];
+          ch = Number(parts[2]);
+          vs = Number(parts[3]);
+          textParts = parts.slice(4);
+        }
+        const book = this.resolveImportBook(bookCandidate);
+        const text = textParts.join(sep === '\t' ? ' ' : sep).trim();
+        if (book && Number.isFinite(ch) && Number.isFinite(vs) && ch >= 1 && vs >= 1 && text) {
+          delimitedHits++;
+          delimitedOut.push({ translation: translationName, book, chapter: ch, verse: vs, text });
+        }
+      }
+    }
+    const nonEmptyCount = lines.reduce((n, l) => (l.trim() ? n + 1 : n), 0);
+    if (delimitedHits >= 3 || (delimitedHits >= 1 && nonEmptyCount <= 10)) {
+      return delimitedOut;
+    }
+
+    // Pass 2: Flexible state-machine plain-text Bible parser
+    // Handles:
+    //  - "Genesis 1:1 In the beginning..." / "1Cor 13:4 ..." / "[Gen 1:1] ..." / "Gen 1.1 ..." / "01O Genesis 1:1 ..."
+    //  - "Genesis 1:1" on one line, verse text on the next line(s)
+    //  - Heading-based Bibles: Book heading + Chapter heading ("Chapter 1" / "Genesis 1" / "PSALM 23") + numbered verses ("1 ...", "1. ...", "[1] ...", "(1) ...", "¹...", inline "1 ... 2 ... 3 ...")
+    //  - Project Gutenberg / KJV / NIV / NKJV style: Book heading + "1:1 In the beginning..." with multi-line wrapped continuations & multiple inline "1:1 ... 1:2 ..."
+    let currentBook: string | null = null;
+    let currentChapter = 0;
+    let lastVerseNum = 0;
+    const parseState: { activeVerse: BibleVerseRecord | null } = { activeVerse: null };
+    let pendingRefOnly: { book: string; chapter: number; verse: number } | null = null;
+
+    const commitVerse = (book: string, chapter: number, verse: number, text: string) => {
+      const cleanText = text.replace(/\s+/g, ' ').trim();
+      if (!book || chapter < 1 || verse < 1 || verse > 200 || !cleanText) return;
+      const rec: BibleVerseRecord = {
+        translation: translationName,
+        book,
+        chapter,
+        verse,
+        text: cleanText,
+      };
+      imported.push(rec);
+      parseState.activeVerse = rec;
+      currentBook = book;
+      currentChapter = chapter;
+      lastVerseNum = verse;
+      pendingRefOnly = null;
+    };
+
+    // Safely split inline sequential verse markers inside a single paragraph
+    // e.g. "1 In the beginning... 2 Now the earth... 3 And God said..."
+    // or "[1] In the beginning... [2] Now the earth..."
+    const emitInlineNumberedVerses = (book: string, chapter: number, startVerse: number, body: string) => {
+      let curV = startVerse;
+      let rest = body.trim();
+      while (rest) {
+        const next1 = curV + 1;
+        const next2 = curV + 2;
+        // Match either bracketed/superscript marker [N] / (N) or whitespace-bounded sequential verse number followed by text
+        const rx = new RegExp(
+          `(?:\\s+(?:\\[|\\()(${next1}|${next2})(?:\\]|\\))\\s+|(?:^|[.!?;:"'”’\\)])\\s+(${next1}|${next2})(?:\\.|\\))?\\s+(?=[A-Za-z“"‘'(]))`
+        );
+        const match = rx.exec(rest);
+        if (!match || match.index === 0) {
+          commitVerse(book, chapter, curV, rest);
+          break;
+        }
+        const matchedNum = Number(match[1] || match[2]);
+        const cutEnd = match[2] ? match.index + (match[0].match(/^[.!?;:"'”’\)]/) ? 1 : 0) : match.index;
+        const segment = rest.slice(0, cutEnd).trim();
+        if (segment) {
+          commitVerse(book, chapter, curV, segment);
+        }
+        curV = matchedNum;
+        rest = rest.slice(match.index + match[0].length).trim();
+      }
+    };
+
+    // Full reference on a line: optional prefix ("01O "), optional brackets, book, chapter[:.]verse(-end)?, text
+    const fullRefWithTextRx =
+      /^(?:[0-9]{2}[A-Z]?\s+)?[\[\(\{]?\s*((?:[1-3]\s*|I{1,3}\s+)?[A-Za-z][A-Za-z0-9\s.'-]{0,30}?)\s+(\d{1,3})[:.](\d{1,3})(?:-\d{1,3})?\s*[\]\)\}]?[\s\t\-–—:|]+(.+)$/;
+    const fullRefOnlyRx =
+      /^(?:[0-9]{2}[A-Z]?\s+)?[\[\(\{]?\s*((?:[1-3]\s*|I{1,3}\s+)?[A-Za-z][A-Za-z0-9\s.'-]{0,30}?)\s+(\d{1,3})[:.](\d{1,3})(?:-\d{1,3})?\s*[\]\)\}]?[:.\s]*$/;
+    const bookAndChapterHeadingRx =
+      /^[\s#*=_\-\[\(]*((?:(?:[1-3]\s*|I{1,3}\s+)?[A-Za-z][A-Za-z\s.'-]{1,36}?))\s+(?:(?:chapter|ch\.?|psalm|ps\.?)\s+)?(\d{1,3})[\s#*=_\-\]\):.]*$/i;
+    const chapterOnlyHeadingRx =
+      /^[\s#*=_\-\[\(]*(?:chapter|ch\.?|psalm|ps\.?)\s+(\d{1,3})[\s#*=_\-\]\):.]*$/i;
+    const chVerseInlineRx = /(?:^|\s)[\[\(]?(\d{1,3}):(\d{1,3})(?:-\d{1,3})?[\]\)]?[\s\t\-–—:]+/g;
+    const verseNumStartRx = /^(?:[\[\(\{](\d{1,3})[\]\)\}]|(?:v\.?\s*)?(\d{1,3})(?:[\.\):]|\s+))\s*(.+)$/i;
+
+    for (const rawLine of lines) {
+      const normalized = normalizeSuperscripts(rawLine).trim();
+      if (!normalized) {
+        if (!pendingRefOnly) parseState.activeVerse = null;
+        continue;
+      }
+
+      // 1. Full reference + verse text on one line (e.g. "Genesis 1:1 In the beginning...", "1Cor 13:4 Love is patient...")
+      const fullMatch = normalized.match(fullRefWithTextRx);
+      if (fullMatch) {
+        const book = this.resolveImportBook(fullMatch[1]);
+        const ch = Number(fullMatch[2]);
+        const vs = Number(fullMatch[3]);
+        if (book && ch >= 1 && ch <= 150 && vs >= 1 && vs <= 200) {
+          commitVerse(book, ch, vs, fullMatch[4]);
+          continue;
+        }
+      }
+
+      // 2. Full reference alone on a line (verse text follows on the next line)
+      const refOnlyMatch = normalized.match(fullRefOnlyRx);
+      if (refOnlyMatch) {
+        const book = this.resolveImportBook(refOnlyMatch[1]);
+        const ch = Number(refOnlyMatch[2]);
+        const vs = Number(refOnlyMatch[3]);
+        if (book && ch >= 1 && ch <= 150 && vs >= 1 && vs <= 200) {
+          pendingRefOnly = { book, chapter: ch, verse: vs };
+          parseState.activeVerse = null;
+          currentBook = book;
+          currentChapter = ch;
+          continue;
+        }
+      }
+
+      // If previous line was a standalone reference ("Genesis 1:1"), consume this line as its text
+      if (pendingRefOnly) {
+        commitVerse(pendingRefOnly.book, pendingRefOnly.chapter, pendingRefOnly.verse, normalized);
+        continue;
+      }
+
+      // 3. Chapter-only heading ("Chapter 1", "CHAPTER 23", "Ch. 3")
+      const chOnlyMatch = normalized.match(chapterOnlyHeadingRx);
+      if (chOnlyMatch && currentBook) {
+        const ch = Number(chOnlyMatch[1]);
+        if (ch >= 1 && ch <= 150) {
+          currentChapter = ch;
+          lastVerseNum = 0;
+          parseState.activeVerse = null;
+          continue;
+        }
+      }
+
+      // 4. Book + Chapter heading ("Genesis 1", "Genesis Chapter 1", "PSALM 23", "1 Corinthians 13")
+      if (normalized.length <= 64) {
+        const bcMatch = normalized.match(bookAndChapterHeadingRx);
+        if (bcMatch) {
+          const book = this.resolveImportBook(bcMatch[1]);
+          const ch = Number(bcMatch[2]);
+          if (book && ch >= 1 && ch <= 150) {
+            currentBook = book;
+            currentChapter = ch;
+            lastVerseNum = 0;
+            parseState.activeVerse = null;
+            continue;
+          }
+        }
+      }
+
+      // 5. Book-only heading ("Genesis", "THE BOOK OF GENESIS", "The First Book of Moses: Called Genesis")
+      if (normalized.length <= 80 && !/\d+:\d+/.test(normalized)) {
+        const bookOnly = this.resolveImportBook(normalized);
+        if (bookOnly) {
+          currentBook = bookOnly;
+          currentChapter = 0;
+          lastVerseNum = 0;
+          parseState.activeVerse = null;
+          continue;
+        }
+      }
+
+      // 6. Within an active book, handle "1:1 In the beginning... 1:2 Now the earth..." (Gutenberg / Study Bible style)
+      if (currentBook && /^[\[\(]?\d{1,3}:\d{1,3}/.test(normalized)) {
+        chVerseInlineRx.lastIndex = 0;
+        const markers: Array<{ ch: number; vs: number; matchStart: number; textStart: number }> = [];
+        let mm: RegExpExecArray | null;
+        while ((mm = chVerseInlineRx.exec(normalized)) !== null) {
+          const ch = Number(mm[1]);
+          const vs = Number(mm[2]);
+          if (ch >= 1 && ch <= 150 && vs >= 1 && vs <= 200) {
+            markers.push({ ch, vs, matchStart: mm.index, textStart: chVerseInlineRx.lastIndex });
+          }
+        }
+        if (markers.length > 0) {
+          for (let i = 0; i < markers.length; i++) {
+            const cur = markers[i];
+            const nextStart = i + 1 < markers.length ? markers[i + 1].matchStart : normalized.length;
+            const seg = normalized.slice(cur.textStart, nextStart).trim();
+            if (seg) {
+              commitVerse(currentBook, cur.ch, cur.vs, seg);
+            }
+          }
+          continue;
+        }
+      }
+
+      // 7. Standalone chapter number right under a Book heading (e.g. "Genesis\n1\n1 In the beginning...")
+      if (currentBook && /^\d{1,3}$/.test(normalized)) {
+        const num = Number(normalized);
+        if (num >= 1 && num <= 150 && (currentChapter === 0 || num === currentChapter + 1)) {
+          currentChapter = num;
+          lastVerseNum = 0;
+          parseState.activeVerse = null;
+          continue;
+        }
+      }
+
+      // 8. Numbered verse line inside an active book/chapter ("1 In the beginning...", "1. ...", "[1] ...", "(1) ...")
+      if (currentBook) {
+        const vStart = normalized.match(verseNumStartRx);
+        if (vStart) {
+          const vNum = Number(vStart[1] || vStart[2]);
+          const vBody = (vStart[3] || '').trim();
+          const targetChapter = currentChapter >= 1 ? currentChapter : 1;
+          if (vNum >= 1 && vNum <= 200 && vBody && /[A-Za-z]/.test(vBody)) {
+            // If verse resets to 1 after we already saw verses in this chapter and no chapter heading intervened,
+            // advance chapter only if it's a fresh chapter start (e.g. unlabelled chapter breaks)
+            const effectiveCh =
+              vNum === 1 && lastVerseNum >= 3 && currentChapter >= 1 ? currentChapter + 1 : targetChapter;
+            emitInlineNumberedVerses(currentBook, effectiveCh, vNum, vBody);
+            continue;
+          }
+        }
+      }
+
+      // 9. Multi-line wrapped continuation of the currently open verse
+      const openVerse = parseState.activeVerse;
+      if (openVerse && normalized.length > 0) {
+        // Avoid appending obvious section banners like "THE OLD TESTAMENT"
+        const isAllCapsHeading =
+          normalized.length <= 50 &&
+          normalized === normalized.toUpperCase() &&
+          /[A-Z]{4,}/.test(normalized) &&
+          !/[.?!,;:]$/.test(normalized);
+        if (!isAllCapsHeading) {
+          // Check if wrapped continuation line contains mid-line ch:vs markers (e.g. "...the deep. 1:3 And God said...")
+          if (currentBook && /\b\d{1,3}:\d{1,3}\b/.test(normalized)) {
+            chVerseInlineRx.lastIndex = 0;
+            const midMarkers: Array<{ ch: number; vs: number; matchStart: number; textStart: number }> = [];
+            let mm: RegExpExecArray | null;
+            while ((mm = chVerseInlineRx.exec(normalized)) !== null) {
+              const ch = Number(mm[1]);
+              const vs = Number(mm[2]);
+              if (
+                ch >= 1 &&
+                ch <= 150 &&
+                vs >= 1 &&
+                vs <= 200 &&
+                (currentChapter === 0 || ch === currentChapter || ch === currentChapter + 1)
+              ) {
+                midMarkers.push({ ch, vs, matchStart: mm.index, textStart: chVerseInlineRx.lastIndex });
+              }
+            }
+            if (midMarkers.length > 0) {
+              const prefix = normalized.slice(0, midMarkers[0].matchStart).trim();
+              if (prefix) {
+                openVerse.text = `${openVerse.text} ${prefix}`.replace(/\s+/g, ' ').trim();
+              }
+              for (let i = 0; i < midMarkers.length; i++) {
+                const cur = midMarkers[i];
+                const nextStart = i + 1 < midMarkers.length ? midMarkers[i + 1].matchStart : normalized.length;
+                const seg = normalized.slice(cur.textStart, nextStart).trim();
+                if (seg) commitVerse(currentBook, cur.ch, cur.vs, seg);
+              }
+              continue;
+            }
+          }
+
+          // Check if wrapped continuation line itself contains inline sequential verses (e.g. "...earth. 2 Now...")
+          const next1 = lastVerseNum + 1;
+          const next2 = lastVerseNum + 2;
+          const inlineNextRx = new RegExp(
+            `(?:\\s+(?:\\[|\\()(${next1}|${next2})(?:\\]|\\))\\s+|[.!?;:"'”’\\)]\\s+(${next1}|${next2})(?:\\.|\\))?\\s+(?=[A-Za-z“"‘'(]))`
+          );
+          const inlineHit = inlineNextRx.exec(normalized);
+          if (inlineHit && currentBook && currentChapter >= 1) {
+            const matchedNum = Number(inlineHit[1] || inlineHit[2]);
+            const cutEnd = inlineHit[2]
+              ? inlineHit.index + (inlineHit[0].match(/^[.!?;:"'”’\)]/) ? 1 : 0)
+              : inlineHit.index;
+            const tailOfPrev = normalized.slice(0, cutEnd).trim();
+            if (tailOfPrev) {
+              openVerse.text = `${openVerse.text} ${tailOfPrev}`.replace(/\s+/g, ' ').trim();
+            }
+            const remainder = normalized.slice(inlineHit.index + inlineHit[0].length).trim();
+            emitInlineNumberedVerses(currentBook, currentChapter, matchedNum, remainder);
+          } else {
+            openVerse.text = `${openVerse.text} ${normalized}`.replace(/\s+/g, ' ').trim();
+          }
+        }
+      }
+    }
+
+    return imported;
+  }
+
+  private buildImportDiagnosticHint(effectiveFormat: string, rawContent: string): string {
+    const sample = rawContent.replace(/^\uFEFF/, '').trim();
+    if (effectiveFormat === 'json') {
+      try {
+        const parsed = JSON.parse(sample) as unknown;
+        if (Array.isArray(parsed)) {
+          const first = parsed[0];
+          const keys =
+            first && typeof first === 'object' ? Object.keys(first as Record<string, unknown>).slice(0, 6).join(', ') : typeof first;
+          return ` Detected JSON array (length ${parsed.length}, first item keys: ${keys || 'none'}).`;
+        }
+        if (parsed && typeof parsed === 'object') {
+          const keys = Object.keys(parsed as Record<string, unknown>).slice(0, 8).join(', ');
+          return ` Detected top-level JSON keys: ${keys || 'none'}.`;
+        }
+      } catch (e) {
+        return ` Invalid JSON syntax: ${e instanceof Error ? e.message : 'parse error'}.`;
+      }
+    }
+    if (['xml', 'osis', 'zefania', 'usx'].includes(effectiveFormat)) {
+      const tags = Array.from(sample.slice(0, 1500).matchAll(/<([A-Za-z_][A-Za-z0-9:_-]*)\b/g))
+        .map((match) => match[1])
+        .filter((t, i, arr) => arr.indexOf(t) === i)
+        .slice(0, 8);
+      if (tags.length > 0) {
+        return ` Detected XML tags: ${tags.map((t) => `<${t}>`).join(', ')}.`;
+      }
+    }
+    const previewLines = sample
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean)
+      .slice(0, 3)
+      .map((l) => (l.length > 60 ? `${l.slice(0, 60)}…` : l));
+    if (previewLines.length > 0) {
+      return ` First lines seen: "${previewLines.join(' | ')}".`;
+    }
+    return '';
+  }
+
+  importFromContent(
+    format: 'auto' | 'json' | 'xml' | 'csv' | 'tsv' | 'usfm' | 'osis' | 'zefania' | 'usx' | 'txt',
+    translationName: string,
+    rawContent: string,
+    fileName?: string,
+    options?: { replace?: boolean }
+  ): number {
+    const cleanTrans = translationName.trim();
+    if (!cleanTrans) throw new Error('Translation name/code is required.');
+    // Reject obvious binary payloads (SQLite, ZIP, PDF, EXE) with a clear explanation
+    if (rawContent.includes('\u0000')) {
+      throw new Error(
+        'This file appears to be binary (e.g. SQLite, ZIP, or PDF). Please upload a text-based Bible format: JSON, XML (OSIS, Zefania, USX, OpenSong), USFM, CSV, TSV, or TXT.'
+      );
+    }
+
+    const effectiveFormat =
+      format === 'auto' ? this.detectImportFormat(rawContent, fileName) : format;
+    let imported: BibleVerseRecord[] = [];
+
+    if (effectiveFormat === 'json') {
+      imported = this.parseJsonBible(rawContent, cleanTrans);
+    } else if (
+      effectiveFormat === 'xml' ||
+      effectiveFormat === 'osis' ||
+      effectiveFormat === 'zefania' ||
+      effectiveFormat === 'usx'
+    ) {
+      imported = this.parseXmlBible(rawContent, cleanTrans);
+    } else if (effectiveFormat === 'csv' || effectiveFormat === 'tsv') {
+      const delimiter = effectiveFormat === 'tsv' ? '\t' : ',';
+      const lines = rawContent.replace(/^\uFEFF/, '').split(/\r?\n/).filter(Boolean);
+      for (const line of lines) {
+        const parts =
+          delimiter === '\t'
+            ? line.split('\t')
+            : line.split(/,(?=(?:[^"]*"[^"]*")*[^"]*$)/);
+        if (parts.length >= 4) {
+          const [book, ch, vs, ...rest] = parts;
+          const chapter = Number(ch.replace(/"/g, '').trim());
+          const verse = Number(vs.replace(/"/g, '').trim());
+          if (Number.isFinite(chapter) && Number.isFinite(verse) && chapter >= 1 && verse >= 1) {
+            const cleanBook = book.replace(/^"|"$/g, '').trim();
+            const text = rest.join(delimiter).replace(/^"|"$/g, '').replace(/""/g, '"').trim();
+            if (text) {
+              imported.push({
+                translation: cleanTrans,
+                book: this.resolveImportBook(cleanBook) || cleanBook,
+                chapter,
+                verse,
+                text,
+              });
+            }
+          }
+        }
+      }
+    } else if (effectiveFormat === 'usfm') {
       let currentBook = 'Unknown';
       let currentChapter = 1;
-      for (const line of rawContent.split(/\r?\n/)) {
+      for (const line of rawContent.replace(/^\uFEFF/, '').split(/\r?\n/)) {
         const idMatch = line.match(/^\\id\s+([A-Z0-9]+)/i);
         if (idMatch) {
-          currentBook = this.normalizeBook(idMatch[1]) || idMatch[1];
+          currentBook = this.resolveImportBook(idMatch[1]) || idMatch[1];
         }
         const chMatch = line.match(/^\\c\s+(\d+)/);
         if (chMatch) {
@@ -2100,7 +3415,7 @@ export class VerifiedBibleStore {
         const vMatch = line.match(/^\\v\s+(\d+)\s+(.+)/);
         if (vMatch) {
           imported.push({
-            translation: translationName,
+            translation: cleanTrans,
             book: currentBook,
             chapter: currentChapter,
             verse: Number(vMatch[1]),
@@ -2108,22 +3423,277 @@ export class VerifiedBibleStore {
           });
         }
       }
-    } else if (format === 'osis') {
-      const verseRx = /<verse[^>]*osisID="([^".]+)\.(\d+)\.(\d+)"[^>]*>([\s\S]*?)<\/verse>/gi;
-      let m: RegExpExecArray | null;
-      while ((m = verseRx.exec(rawContent)) !== null) {
-        imported.push({
-          translation: translationName,
-          book: this.normalizeBook(m[1]) || m[1],
-          chapter: Number(m[2]),
-          verse: Number(m[3]),
-          text: m[4].replace(/<[^>]+>/g, '').trim(),
-        });
+    } else if (effectiveFormat === 'txt') {
+      imported = this.parsePlainTextBible(rawContent, cleanTrans);
+    }
+
+    if (imported.length === 0) {
+      const hint = this.buildImportDiagnosticHint(effectiveFormat, rawContent);
+      throw new Error(
+        `No verses could be parsed from this ${effectiveFormat.toUpperCase()} file.${hint} Check that it follows a standard Bible JSON, XML (OSIS, Zefania, USX, OpenSong), USFM, CSV, TSV, or TXT layout.`
+      );
+    }
+
+    // Canonicalize code to match existing catalog or well-known casing if present (e.g. "nkjv" -> "NKJV")
+    const knownMeta = KNOWN_UPLOAD_METADATA[cleanTrans.toLowerCase()];
+    const canonicalCode =
+      BIBLE_TRANSLATION_CATALOG.find((c) => c.code.toLowerCase() === cleanTrans.toLowerCase())?.code ||
+      knownMeta?.code ||
+      cleanTrans;
+
+    // Persist uploaded Bible directly as a compressed offline pack (data/offline-bibles/<code>.json.gz)
+    // so it behaves identically to pre-installed offline Bibles without bloating state.json
+    const shouldReplace = Boolean(options?.replace);
+    const isBuiltInPreinstalled = BUILT_IN_OFFLINE_CODES.has(canonicalCode.toLowerCase());
+    if (shouldReplace && isBuiltInPreinstalled) {
+      throw new Error(
+        `"${canonicalCode}" is a built-in pre-installed Bible and cannot be overwritten. Use a different translation code.`
+      );
+    }
+
+    const existingPack = shouldReplace ? null : this.getOfflinePack(canonicalCode);
+    const mergedPack: OfflineBibleMap = existingPack ? { ...existingPack } : {};
+    if (shouldReplace) {
+      this.verses = [
+        ...this.verses.slice(0, INITIAL_VERSES.length),
+        ...this.verses
+          .slice(INITIAL_VERSES.length)
+          .filter((v) => v.translation.toLowerCase() !== canonicalCode.toLowerCase()),
+      ];
+    }
+    let totalCount = 0;
+    for (const v of imported) {
+      v.translation = canonicalCode;
+      if (!mergedPack[v.book]) mergedPack[v.book] = {};
+      const chKey = String(v.chapter);
+      if (!mergedPack[v.book][chKey]) mergedPack[v.book][chKey] = {};
+      mergedPack[v.book][chKey][String(v.verse)] = v.text;
+    }
+    for (const chapters of Object.values(mergedPack)) {
+      for (const versesObj of Object.values(chapters)) {
+        totalCount += Object.keys(versesObj).length;
       }
     }
 
-    this.loadCustomVerses(imported);
+    const safeFileCode = canonicalCode.replace(/[^A-Za-z0-9_-]/g, '');
+    try {
+      if (safeFileCode) {
+        if (!fs.existsSync(OFFLINE_BIBLES_DIR)) {
+          fs.mkdirSync(OFFLINE_BIBLES_DIR, { recursive: true });
+        }
+        const gzTarget = path.join(OFFLINE_BIBLES_DIR, `${safeFileCode}.json.gz`);
+        const gzData = zlib.gzipSync(Buffer.from(JSON.stringify(mergedPack), 'utf-8'));
+        fs.writeFileSync(gzTarget, gzData);
+      }
+    } catch {
+      // Fall back to in-memory only if filesystem is read-only
+    }
+
+    this.offlinePackCache.set(canonicalCode, mergedPack);
+    this.offlinePackCounts[canonicalCode] = totalCount;
+    if (!isBuiltInPreinstalled) {
+      this.customPackCodes.add(canonicalCode);
+      const existingMeta = this.customCatalog.find(
+        (c) => c.code.toLowerCase() === canonicalCode.toLowerCase()
+      );
+      if (!existingMeta) {
+        this.customCatalog.push({
+          code: canonicalCode,
+          name: knownMeta?.name || `${canonicalCode} (Uploaded Offline Bible)`,
+          language: knownMeta?.language || 'Custom / Uploaded',
+          isPublicDomainAutoFetch: false,
+          isUserUploaded: true,
+        });
+      }
+    }
+    this.saveCustomCatalogMetadata();
+
+    // Also load smaller imports into memory; full packs are already in offlinePackCache (<1ms lookup)
+    if (imported.length <= 2000) {
+      this.loadCustomVerses(imported);
+    }
+
+    this.rebuildIndicesForCodes([canonicalCode]);
     return imported.length;
+  }
+
+  isUserUploadedTranslation(code: string): boolean {
+    if (!code) return false;
+    const lower = code.trim().toLowerCase();
+    for (const c of this.customPackCodes) {
+      if (c.toLowerCase() === lower) return true;
+    }
+    return false;
+  }
+
+  private rebuildIndicesForCodes(codes: string[]) {
+    for (const code of codes) {
+      const cachePrefix = `${code.toUpperCase()}|`;
+      for (const key of Array.from(this.chapterStructureCache.keys())) {
+        if (key.startsWith(cachePrefix)) this.chapterStructureCache.delete(key);
+      }
+    }
+    this.quoteIndexBuilt = false;
+    this.quoteEntries = [];
+    this.quotePostings.clear();
+    this.quotePhoneticPostings.clear();
+    this.quoteDf.clear();
+    this.ensureQuoteIndex();
+  }
+
+  updateUploadedTranslation(
+    oldCodeRaw: string,
+    updates: { newCode?: string; name?: string; language?: string }
+  ): { code: string; name: string; language: string; cachedVerseCount: number } {
+    const oldLower = oldCodeRaw.trim().toLowerCase();
+    const exactOldCode = Array.from(this.customPackCodes).find(
+      (c) => c.toLowerCase() === oldLower
+    );
+    if (!exactOldCode) {
+      throw new Error(
+        `Only user-uploaded offline Bibles can be modified ("${oldCodeRaw}" is not an uploaded Bible).`
+      );
+    }
+
+    const requestedCode = (updates.newCode ?? exactOldCode).trim();
+    if (!requestedCode || requestedCode.length > 24 || !/^[A-Za-z0-9][A-Za-z0-9 _-]{0,23}$/.test(requestedCode)) {
+      throw new Error('Translation code must be 1–24 letters, numbers, spaces, hyphens, or underscores.');
+    }
+
+    const targetKnown = KNOWN_UPLOAD_METADATA[requestedCode.toLowerCase()];
+    const targetCode =
+      BIBLE_TRANSLATION_CATALOG.find((c) => c.code.toLowerCase() === requestedCode.toLowerCase())?.code ||
+      targetKnown?.code ||
+      requestedCode;
+    const isRenaming = targetCode.toLowerCase() !== exactOldCode.toLowerCase();
+
+    if (isRenaming) {
+      const targetAlreadyInstalled = this.isTranslationInstalled(targetCode);
+      if (targetAlreadyInstalled) {
+        throw new Error(
+          `Cannot rename to "${targetCode}" because an offline Bible with that code is already installed.`
+        );
+      }
+
+      const existingPack = this.getOfflinePack(exactOldCode);
+      const count = this.offlinePackCounts[exactOldCode] || 0;
+      const oldSafe = exactOldCode.replace(/[^A-Za-z0-9_-]/g, '');
+      const newSafe = targetCode.replace(/[^A-Za-z0-9_-]/g, '');
+      try {
+        if (oldSafe && newSafe) {
+          const oldPath = path.join(OFFLINE_BIBLES_DIR, `${oldSafe}.json.gz`);
+          const newPath = path.join(OFFLINE_BIBLES_DIR, `${newSafe}.json.gz`);
+          if (fs.existsSync(oldPath)) {
+            fs.renameSync(oldPath, newPath);
+          } else if (existingPack) {
+            fs.writeFileSync(
+              newPath,
+              zlib.gzipSync(Buffer.from(JSON.stringify(existingPack), 'utf-8'))
+            );
+          }
+        }
+      } catch {
+        // Non-fatal in read-only environments
+      }
+
+      this.offlinePackCache.delete(exactOldCode);
+      if (existingPack) this.offlinePackCache.set(targetCode, existingPack);
+      delete this.offlinePackCounts[exactOldCode];
+      if (count > 0) this.offlinePackCounts[targetCode] = count;
+      this.customPackCodes.delete(exactOldCode);
+      this.customPackCodes.add(targetCode);
+
+      for (let i = INITIAL_VERSES.length; i < this.verses.length; i++) {
+        if (this.verses[i].translation.toLowerCase() === oldLower) {
+          this.verses[i].translation = targetCode;
+        }
+      }
+    }
+
+    const baseInfo = BIBLE_TRANSLATION_CATALOG.find(
+      (c) => c.code.toLowerCase() === targetCode.toLowerCase()
+    );
+    const existingMetaIdx = this.customCatalog.findIndex(
+      (c) =>
+        c.code.toLowerCase() === oldLower ||
+        c.code.toLowerCase() === targetCode.toLowerCase()
+    );
+    const prevMeta = existingMetaIdx >= 0 ? this.customCatalog[existingMetaIdx] : null;
+    const defaultName =
+      targetKnown?.name || baseInfo?.name || `${targetCode} (Uploaded Offline Bible)`;
+    const nextName =
+      typeof updates.name === 'string' && updates.name.trim()
+        ? updates.name.trim().slice(0, 120)
+        : prevMeta && !isRenaming
+        ? prevMeta.name
+        : defaultName;
+    const nextLang =
+      typeof updates.language === 'string' && updates.language.trim()
+        ? updates.language.trim().slice(0, 48)
+        : prevMeta?.language || targetKnown?.language || baseInfo?.language || 'Custom / Uploaded';
+
+    const nextEntry = {
+      code: targetCode,
+      name: nextName,
+      language: nextLang,
+      isPublicDomainAutoFetch: false,
+      isUserUploaded: true,
+    };
+
+    // Remove stale entries matching oldCode or targetCode before inserting updated entry
+    this.customCatalog = this.customCatalog.filter(
+      (c) => c.code.toLowerCase() !== oldLower && c.code.toLowerCase() !== targetCode.toLowerCase()
+    );
+    this.customCatalog.push(nextEntry);
+
+    this.saveCustomCatalogMetadata();
+    this.rebuildIndicesForCodes(isRenaming ? [exactOldCode, targetCode] : [targetCode]);
+
+    return {
+      code: targetCode,
+      name: nextName,
+      language: nextLang,
+      cachedVerseCount: this.offlinePackCounts[targetCode] || 0,
+    };
+  }
+
+  deleteUploadedTranslation(codeRaw: string): { deletedCode: string; removedVerses: number } {
+    const lower = codeRaw.trim().toLowerCase();
+    const exactCode = Array.from(this.customPackCodes).find((c) => c.toLowerCase() === lower);
+    if (!exactCode) {
+      throw new Error(
+        `Only user-uploaded offline Bibles can be deleted ("${codeRaw}" is a built-in Bible or does not exist).`
+      );
+    }
+
+    const removedVerses = this.offlinePackCounts[exactCode] || 0;
+    const safeCode = exactCode.replace(/[^A-Za-z0-9_-]/g, '');
+    try {
+      if (safeCode) {
+        const gzPath = path.join(OFFLINE_BIBLES_DIR, `${safeCode}.json.gz`);
+        if (fs.existsSync(gzPath)) {
+          fs.unlinkSync(gzPath);
+        }
+      }
+    } catch {
+      // Ignore filesystem delete errors
+    }
+
+    this.offlinePackCache.delete(exactCode);
+    delete this.offlinePackCounts[exactCode];
+    this.customPackCodes.delete(exactCode);
+    this.customCatalog = this.customCatalog.filter((c) => c.code.toLowerCase() !== lower);
+    this.verses = [
+      ...this.verses.slice(0, INITIAL_VERSES.length),
+      ...this.verses
+        .slice(INITIAL_VERSES.length)
+        .filter((v) => v.translation.toLowerCase() !== lower),
+    ];
+
+    this.saveCustomCatalogMetadata();
+    this.rebuildIndicesForCodes([exactCode]);
+
+    return { deletedCode: exactCode, removedVerses };
   }
 }
 

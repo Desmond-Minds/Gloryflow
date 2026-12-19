@@ -1,6 +1,8 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   BookA,
+  Check,
+  Copy,
   Cpu,
   Download,
   FileText,
@@ -30,6 +32,7 @@ import type {
 } from '../../shared/types.ts';
 import '../desktopBridge.ts';
 import { LocalAiUploadCard } from './LocalAiUploadCard.tsx';
+import { MultiModelRegistryCard } from './MultiModelRegistryCard.tsx';
 import { StageDisplaySettingsCard } from './StageDisplaySettingsCard.tsx';
 import { ThemeLibraryBrowser } from './ThemeLibraryBrowser.tsx';
 import { VoiceCueManager } from './VoiceCueManager.tsx';
@@ -112,9 +115,48 @@ export function SettingsView({
   const [bundleStatus, setBundleStatus] = useState<string | null>(null);
   const [reloadingEnv, setReloadingEnv] = useState(false);
   const [envStatus, setEnvStatus] = useState<string | null>(null);
+  const [envSummary, setEnvSummary] = useState<{
+    envFilePath: string;
+    envFileExists: boolean;
+    isDesktopDataDir: boolean;
+    template: string;
+    variables: Array<{
+      key: string;
+      isSecret: boolean;
+      configured: boolean;
+      currentValue?: string;
+    }>;
+  } | null>(null);
+  const [showEnvTemplate, setShowEnvTemplate] = useState(false);
+  const [copiedEnvKey, setCopiedEnvKey] = useState<string | null>(null);
   const [localAiRefreshTick, setLocalAiRefreshTick] = useState(0);
 
   const isDesktopApp = Boolean(typeof window !== 'undefined' && window.gloryflowDesktop?.isDesktop);
+
+  async function refreshEnvSummary() {
+    try {
+      const resp = await fetch('/api/settings/env-status');
+      if (!resp.ok) return;
+      const json = (await resp.json()) as NonNullable<typeof envSummary>;
+      setEnvSummary(json);
+    } catch {
+      // ignore transient status errors
+    }
+  }
+
+  useEffect(() => {
+    void refreshEnvSummary();
+  }, []);
+
+  async function handleCopyEnvText(text: string, label: string) {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedEnvKey(label);
+      setTimeout(() => setCopiedEnvKey((prev) => (prev === label ? null : prev)), 1800);
+    } catch {
+      setEnvStatus('Clipboard copy was blocked by the browser.');
+    }
+  }
 
   async function handleOpenEnvFile() {
     if (!window.gloryflowDesktop?.openEnvFile) return;
@@ -126,6 +168,7 @@ export function SettingsView({
           ? `Opened ${res.path}. Save your changes, then click Reload Config.`
           : 'Opened local .env file. Save your changes, then click Reload Config.'
       );
+      void refreshEnvSummary();
     } else {
       setEnvStatus(res.error || 'Could not open .env file.');
     }
@@ -141,6 +184,7 @@ export function SettingsView({
     setEnvStatus(null);
     try {
       const res = await onReloadEnv();
+      await refreshEnvSummary();
       setLocalAiRefreshTick((n) => n + 1);
       if (res.ok) {
         setEnvStatus(
@@ -492,11 +536,19 @@ export function SettingsView({
                     API Key &amp; Open-Source Local AI Links (Built-In Offline Engines Included)
                   </p>
                   <span className="text-[11px] text-neutral-400">
-                    Desktop path: <span className="font-mono text-neutral-200">%AppData%\gloryflow-ai\.env</span>
+                    {isDesktopApp ? 'Desktop .env: ' : 'Local .env: '}
+                    <span className="font-mono text-neutral-200">
+                      {envSummary?.envFilePath || '%AppData%\\gloryflow-ai\\.env'}
+                    </span>
+                    {envSummary && (
+                      <span className={`ml-1.5 ${envSummary.envFileExists ? 'text-emerald-400' : 'text-neutral-500'}`}>
+                        ({envSummary.envFileExists ? 'Found' : 'Not created yet'})
+                      </span>
+                    )}
                   </span>
                 </div>
                 <p className="text-[11px] text-neutral-400 leading-relaxed">
-                  Built-in Offline Sanctuary Art, Extractive Sermon Summarization, 20 offline Bibles, 9,572 hymns &amp; SS&amp;S, Bible quote detection, and Dual-Stage Offline Whisper work immediately with zero keys. You can also connect local open-source <span className="text-neutral-200">Ollama</span> / <span className="text-neutral-200">Stable Diffusion Forge</span> 100% offline, or paste cloud keys into <span className="font-mono text-neutral-200">%AppData%\gloryflow-ai\.env</span> and click <span className="text-neutral-200">Reload Config</span> (no restart needed).
+                  Built-in Offline Sanctuary Art, Extractive Sermon Summarization, offline Bibles, 9,572 hymns &amp; SS&amp;S, Bible quote detection, and Dual-Stage Offline Whisper work immediately with zero keys. To add cloud API keys securely: in <span className="text-neutral-200">web preview</span>, paste them into <span className="text-neutral-200">Settings → Secrets</span>; in the <span className="text-neutral-200">Windows desktop app</span>, click <span className="text-neutral-200">Open .env in Notepad</span>, paste each key after <span className="font-mono text-neutral-200">=</span>, save, and click <span className="text-neutral-200">Reload Config</span> (no restart needed).
                 </p>
                 <div className="flex flex-wrap items-center gap-2 pt-0.5">
                   {isDesktopApp && (
@@ -528,41 +580,114 @@ export function SettingsView({
                     <RefreshCw className={`w-3.5 h-3.5 ${reloadingEnv ? 'animate-spin' : ''}`} />
                     {reloadingEnv ? 'Reloading…' : 'Reload Config'}
                   </button>
+                  {envSummary?.template && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => void handleCopyEnvText(envSummary.template, 'TEMPLATE')}
+                        className="px-2.5 py-1.5 rounded bg-white/5 hover:bg-white/10 border border-white/10 text-neutral-200 text-[11px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap"
+                      >
+                        {copiedEnvKey === 'TEMPLATE' ? (
+                          <Check className="w-3.5 h-3.5 text-emerald-400" />
+                        ) : (
+                          <Copy className="w-3.5 h-3.5" />
+                        )}
+                        {copiedEnvKey === 'TEMPLATE' ? 'Copied Template' : 'Copy .env Template'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setShowEnvTemplate((v) => !v)}
+                        className="px-2.5 py-1.5 rounded bg-white/5 hover:bg-white/10 border border-white/10 text-neutral-300 text-[11px] font-medium whitespace-nowrap"
+                      >
+                        {showEnvTemplate ? 'Hide .env Template' : 'View .env Template'}
+                      </button>
+                    </>
+                  )}
                 </div>
+                {showEnvTemplate && envSummary?.template && (
+                  <div className="bg-[#12151D] border border-white/10 rounded p-2.5 space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[10px] text-neutral-400">
+                        Placeholder-only template (live secret values are never displayed here)
+                      </span>
+                    </div>
+                    <pre className="text-[10px] font-mono text-neutral-300 whitespace-pre-wrap leading-relaxed select-all">
+                      {envSummary.template}
+                    </pre>
+                  </div>
+                )}
                 <p className="text-[10px] text-neutral-500">
-                  For security, API keys are stored in your local <span className="font-mono text-neutral-300">.env</span> file rather than browser fields.
+                  For security, secret API keys are kept strictly server-side in environment variables (<span className="font-mono text-neutral-300">Settings → Secrets</span> or local <span className="font-mono text-neutral-300">.env</span>) and never entered or exposed in browser fields.
                 </p>
                 {envStatus && <p className="text-[11px] text-emerald-400">{envStatus}</p>}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
-                  {providerKeyGuides.map((g) => (
-                    <div
-                      key={g.label}
-                      className="bg-[#12151D] border border-white/10 rounded px-3 py-2 flex items-center justify-between gap-2"
-                    >
-                      <div className="min-w-0">
-                        <p className="text-xs font-medium text-white truncate">
-                          {g.label}{' '}
-                          <span
-                            className={`text-[10px] font-normal ${
-                              g.configured ? 'text-emerald-400' : 'text-neutral-500'
-                            }`}
-                          >
-                            ({g.configured && g.envVar.includes('_KEY') ? 'Configured' : g.envVar})
-                          </span>
-                        </p>
-                        <p className="text-[10px] text-neutral-400 truncate">{g.note}</p>
-                      </div>
-                      <a
-                        href={g.url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="px-2.5 py-1 rounded bg-[#D4A853]/15 hover:bg-[#D4A853]/25 border border-[#D4A853]/40 text-[#D4A853] text-[11px] font-semibold whitespace-nowrap shrink-0"
+                  {providerKeyGuides.map((g) => {
+                    const isKeyVar = g.envVar.includes('_KEY');
+                    const statusEntry = isKeyVar
+                      ? envSummary?.variables.find((v) => v.key === g.envVar)
+                      : undefined;
+                    const isConfigured = statusEntry ? statusEntry.configured : g.configured;
+                    return (
+                      <div
+                        key={g.label}
+                        className="bg-[#12151D] border border-white/10 rounded px-3 py-2 flex items-center justify-between gap-2"
                       >
-                        {g.actionLabel}
-                      </a>
-                    </div>
-                  ))}
+                        <div className="min-w-0">
+                          <p className="text-xs font-medium text-white truncate">
+                            {g.label}{' '}
+                            <span
+                              className={`text-[10px] font-normal ${
+                                isConfigured ? 'text-emerald-400' : 'text-neutral-500'
+                              }`}
+                            >
+                              ({isKeyVar ? (isConfigured ? 'Configured' : 'Not set') : g.envVar})
+                            </span>
+                          </p>
+                          <p className="text-[10px] text-neutral-400 truncate">{g.note}</p>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {isKeyVar && (
+                            <button
+                              type="button"
+                              onClick={() => void handleCopyEnvText(`${g.envVar}=`, g.envVar)}
+                              title={`Copy ${g.envVar}=`}
+                              className="px-2 py-1 rounded bg-white/5 hover:bg-white/10 border border-white/10 text-neutral-300 text-[10px] inline-flex items-center gap-1 whitespace-nowrap"
+                            >
+                              {copiedEnvKey === g.envVar ? (
+                                <Check className="w-3 h-3 text-emerald-400" />
+                              ) : (
+                                <Copy className="w-3 h-3" />
+                              )}
+                              {copiedEnvKey === g.envVar ? 'Copied' : g.envVar}
+                            </button>
+                          )}
+                          <a
+                            href={g.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="px-2.5 py-1 rounded bg-[#D4A853]/15 hover:bg-[#D4A853]/25 border border-[#D4A853]/40 text-[#D4A853] text-[11px] font-semibold whitespace-nowrap"
+                          >
+                            {g.actionLabel}
+                          </a>
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
+                {envSummary && (
+                  <div className="flex flex-wrap gap-x-4 gap-y-1 pt-1 text-[10px] text-neutral-400 border-t border-white/5">
+                    {envSummary.variables
+                      .filter((v) => !v.isSecret)
+                      .map((v) => (
+                        <span key={v.key} className="font-mono">
+                          <span className="text-neutral-300">{v.key}</span>=
+                          <span className={v.currentValue ? 'text-emerald-400' : 'text-neutral-500'}>
+                            {v.currentValue || '(default)'}
+                          </span>
+                        </span>
+                      ))}
+                  </div>
+                )}
               </div>
             );
           })()}
@@ -636,6 +761,12 @@ export function SettingsView({
 
         {/* Local Open-Source AI Models (100% Offline, Free) */}
         <LocalAiUploadCard isDesktopApp={isDesktopApp} refreshTrigger={localAiRefreshTick} />
+
+        {/* Multi-Model Registry, Failover Supervisor & Projection Thresholds */}
+        <MultiModelRegistryCard
+          serviceState={serviceState}
+          onUpdateSettings={onUpdateSettings}
+        />
 
         {/* Stage Output Display (HDMI Auto-Detect) & Editable Bold Full-Screen Typography */}
         <StageDisplaySettingsCard

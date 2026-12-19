@@ -14,6 +14,15 @@ import type {
   AudioChannelRole,
   ProviderModelOption,
 } from '../../shared/types.ts';
+import { deduplicateOverlapText, RollingAudioBuffer } from '../audio/rollingAudioBuffer.ts';
+
+export interface TranscriptSegmentMeta {
+  startMs?: number;
+  endMs?: number;
+  engineId?: string;
+  confidence?: number;
+  latencyMs?: number;
+}
 
 export type VoiceEngineType =
   | 'auto_online'
@@ -135,10 +144,16 @@ interface AudioCapturePanelProps {
     text: string,
     channel: AudioChannelRole,
     isFinal: boolean,
-    refinementId?: string
+    refinementId?: string,
+    meta?: TranscriptSegmentMeta
   ) => void;
   onInterimTranscript?: (text: string, channel: AudioChannelRole, runCueCheck?: boolean) => void;
-  onRefineTranscript?: (text: string, channel: AudioChannelRole, refinementId: string) => void;
+  onRefineTranscript?: (
+    text: string,
+    channel: AudioChannelRole,
+    refinementId: string,
+    meta?: { engineId?: string; confidence?: number }
+  ) => void;
   onListeningStateChange?: (listening: boolean) => void;
   onErrorChange?: (err: { message: string; showOfflineOffer: boolean } | null) => void;
   onAudioSignal?: (signal: {
@@ -403,6 +418,15 @@ export function AudioCapturePanel({
   const lastInterimSentRef = useRef<{ text: string; at: number }>({ text: '', at: 0 });
   const interimThrottleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const latestInterimRef = useRef<string>('');
+  const rollingBufferRef = useRef<RollingAudioBuffer>(
+    new RollingAudioBuffer({ sampleRate: SAMPLE_RATE, maxRetentionMs: 30_000, targetChunkMs: 2000 })
+  );
+  const lastConfirmedAudioMsRef = useRef<number>(0);
+  const lastSupervisorSyncRef = useRef<number>(0);
+  const lastTailWordsRef = useRef<string>('');
+  const lastFragmentMetaRef = useRef<TranscriptSegmentMeta | null>(null);
+  const pendingOnlineReplayRef = useRef<Int16Array | null>(null);
+  const whisperFailoverActiveRef = useRef<boolean>(false);
   const prevSignalRef = useRef<number>(externalToggleSignal);
   const prevEngineModeRef = useRef<AIEngineMode>(engineMode);
   const prevSelectedLiveModelRef = useRef<string | undefined>(selectedLiveModel);
@@ -521,31 +545,74 @@ export function AudioCapturePanel({
     return prev.text === clean && Date.now() - prev.at < 1500;
   }
 
+  function reportSupervisor(payload: Record<string, unknown>) {
+    void fetch('/api/supervisor/event', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }).catch(() => {});
+  }
+
   function flushTranscriptBuffer() {
     if (flushTimerRef.current) {
       clearTimeout(flushTimerRef.current);
       flushTimerRef.current = null;
     }
-    const text = finalBufferRef.current.trim();
+    const raw = finalBufferRef.current.trim();
     finalBufferRef.current = '';
+    const text = deduplicateOverlapText(lastTailWordsRef.current, raw);
     if (text && !isDuplicateRecent(text)) {
       lastDispatchedRef.current = { text, at: Date.now() };
-      onTranscriptRef.current(text, activeChannelRef.current, true);
+      lastTailWordsRef.current = `${lastTailWordsRef.current} ${text}`.trim().split(/\s+/).slice(-24).join(' ');
+      const meta = lastFragmentMetaRef.current || undefined;
+      lastFragmentMetaRef.current = null;
+      const endMs =
+        typeof meta?.endMs === 'number'
+          ? meta.endMs
+          : rollingBufferRef.current.getStats().lastAudioMs;
+      lastConfirmedAudioMsRef.current = Math.max(lastConfirmedAudioMsRef.current, endMs);
+      onTranscriptRef.current(text, activeChannelRef.current, true, undefined, {
+        ...meta,
+        engineId: meta?.engineId || activeEngineRef.current,
+        endMs: endMs || undefined,
+      });
+    } else {
+      lastFragmentMetaRef.current = null;
     }
   }
 
-  function queueFinalFragment(fragment: string, refinementId?: string) {
+  function queueFinalFragment(fragment: string, refinementId?: string, meta?: TranscriptSegmentMeta) {
     const clean = fragment.trim();
     if (!clean) return;
     activeSpeechMsRef.current = 0;
 
     if (refinementId) {
       flushTranscriptBuffer();
-      if (!isDuplicateRecent(clean)) {
-        lastDispatchedRef.current = { text: clean, at: Date.now() };
-        onTranscriptRef.current(clean, activeChannelRef.current, true, refinementId);
+      const deduped = deduplicateOverlapText(lastTailWordsRef.current, clean);
+      if (deduped && !isDuplicateRecent(deduped)) {
+        lastDispatchedRef.current = { text: deduped, at: Date.now() };
+        lastTailWordsRef.current = `${lastTailWordsRef.current} ${deduped}`.trim().split(/\s+/).slice(-24).join(' ');
+        const endMs =
+          typeof meta?.endMs === 'number'
+            ? meta.endMs
+            : rollingBufferRef.current.getStats().lastAudioMs;
+        if (endMs > 0) {
+          lastConfirmedAudioMsRef.current = Math.max(lastConfirmedAudioMsRef.current, endMs);
+        }
+        onTranscriptRef.current(deduped, activeChannelRef.current, true, refinementId, {
+          ...meta,
+          engineId: meta?.engineId || activeEngineRef.current,
+          endMs: endMs || undefined,
+        });
       }
       return;
+    }
+
+    if (meta) {
+      lastFragmentMetaRef.current = {
+        ...lastFragmentMetaRef.current,
+        ...meta,
+      };
     }
 
     finalBufferRef.current = `${finalBufferRef.current} ${clean}`.trim();
@@ -698,25 +765,58 @@ export function AudioCapturePanel({
       return;
     }
 
+    const replayWin = rollingBufferRef.current.getReplayWindow(
+      lastConfirmedAudioMsRef.current,
+      2000,
+      12_000
+    );
+    const bufStats = rollingBufferRef.current.getStats();
+    reportSupervisor({
+      kind: 'failover',
+      fromEngine: failedEngine,
+      toEngine: next,
+      reason,
+      recoveredFromMs: replayWin.fromMs,
+      replayedChunks: replayWin.chunks.length,
+      durationMs: replayWin.durationMs,
+      bufferDurationSec: bufStats.durationSec,
+      bufferChunkCount: bufStats.chunkCount,
+    });
+
     setErrorMsg(null);
     setShowOfflineOffer(false);
     setFailoverNote(
-      `Switched from ${ENGINE_LABELS[failedEngine]} to ${ENGINE_LABELS[next]} (${reason}).`
+      `Switched from ${ENGINE_LABELS[failedEngine]} to ${ENGINE_LABELS[next]} (${reason})${
+        replayWin.merged.length >= VAD_MIN_CHUNK_SAMPLES ? ' · replaying buffered audio.' : '.'
+      }`
     );
     closeTransportOnly();
-    attachTransport(next, sessionTokenRef.current);
+    if (ONLINE_STREAM_ENGINES.has(next)) {
+      pendingOnlineReplayRef.current =
+        replayWin.merged.length >= VAD_MIN_CHUNK_SAMPLES ? replayWin.merged : null;
+      attachTransport(next, sessionTokenRef.current);
+    } else {
+      pendingOnlineReplayRef.current = null;
+      attachTransport(next, sessionTokenRef.current);
+      if (ONLINE_CHUNK_ENGINES.has(next) && replayWin.merged.length >= VAD_MIN_CHUNK_SAMPLES) {
+        const tok = sessionTokenRef.current;
+        setTimeout(() => void dispatchVadChunk(replayWin.merged, tok, true), 120);
+      }
+    }
   }
 
-  async function dispatchVadChunk(samples: Int16Array, token: number) {
+  async function dispatchVadChunk(samples: Int16Array, token: number, isReplay = false) {
     if (!isStreamingRef.current || token !== sessionTokenRef.current) return;
     if (vadInFlightRef.current) {
-      vadQueuedRef.current = samples;
+      if (!isReplay) vadQueuedRef.current = samples;
       return;
     }
     const engine = activeEngineRef.current;
     if (!ONLINE_CHUNK_ENGINES.has(engine)) return;
 
     vadInFlightRef.current = true;
+    const reqStartedAt = Date.now();
+    const chunkEndMs = rollingBufferRef.current.getStats().lastAudioMs;
     const controller = new AbortController();
     chunkAbortRef.current = controller;
     const timer = setTimeout(() => controller.abort(), 20_000);
@@ -743,6 +843,8 @@ export function AudioCapturePanel({
         providerUsed?: string;
         providerId?: string;
         failoverNote?: string;
+        failedFromProviderId?: string;
+        latencyMs?: number;
         error?: string;
         allOnlineFailed?: boolean;
       } = {};
@@ -762,9 +864,28 @@ export function AudioCapturePanel({
           );
           if (wsAlt) {
             markEngineCooldown(engine, 120_000);
+            const replayWin = rollingBufferRef.current.getReplayWindow(
+              lastConfirmedAudioMsRef.current,
+              2000,
+              12_000
+            );
+            const bufStats = rollingBufferRef.current.getStats();
+            reportSupervisor({
+              kind: 'failover',
+              fromEngine: engine,
+              toEngine: wsAlt,
+              reason: data.error || 'HTTP speech API exhausted',
+              recoveredFromMs: replayWin.fromMs,
+              replayedChunks: replayWin.chunks.length,
+              durationMs: replayWin.durationMs,
+              bufferDurationSec: bufStats.durationSec,
+              bufferChunkCount: bufStats.chunkCount,
+            });
             setFailoverNote(
               `Switched from ${ENGINE_LABELS[engine]} to ${ENGINE_LABELS[wsAlt]} after HTTP speech error.`
             );
+            pendingOnlineReplayRef.current =
+              replayWin.merged.length >= VAD_MIN_CHUNK_SAMPLES ? replayWin.merged : null;
             closeTransportOnly();
             attachTransport(wsAlt, token);
             return;
@@ -775,6 +896,19 @@ export function AudioCapturePanel({
         failoverToAnotherOnline(engine, data.error || `HTTP ${resp.status}`, 90_000);
         return;
       }
+
+      const latencyMs = typeof data.latencyMs === 'number' ? data.latencyMs : Date.now() - reqStartedAt;
+      const usedEngine = data.providerId || engine;
+      const bufStats = rollingBufferRef.current.getStats();
+      reportSupervisor({
+        kind: 'heartbeat',
+        activeEngine: usedEngine,
+        standbyEngine: pickNextOnlineEngine(undefined, engine) || null,
+        latencyMs,
+        lastConfirmedAudioMs: chunkEndMs || undefined,
+        bufferDurationSec: bufStats.durationSec,
+        bufferChunkCount: bufStats.chunkCount,
+      });
 
       setWsConnected(true);
       setErrorMsg(null);
@@ -787,7 +921,11 @@ export function AudioCapturePanel({
       if (data.transcript && data.transcript.trim()) {
         setInterimText('');
         emitLiveInterim('');
-        queueFinalFragment(data.transcript.trim());
+        queueFinalFragment(data.transcript.trim(), undefined, {
+          engineId: usedEngine,
+          endMs: chunkEndMs || undefined,
+          latencyMs,
+        });
       }
     } catch (err) {
       if (!isStreamingRef.current || token !== sessionTokenRef.current) return;
@@ -915,9 +1053,25 @@ export function AudioCapturePanel({
               dictionary: dictionaryTermsRef.current || [],
             })
           );
+          if (lastConfirmedAudioMsRef.current > 0) {
+            ws.send(
+              JSON.stringify({
+                type: 'replay_from',
+                audioMs: lastConfirmedAudioMsRef.current,
+              })
+            );
+          }
         } catch {
           // ignore transient close
         }
+        const bufStats = rollingBufferRef.current.getStats();
+        reportSupervisor({
+          kind: 'heartbeat',
+          activeEngine: 'faster-whisper-base',
+          standbyEngine: 'windows-os-speech',
+          bufferDurationSec: bufStats.durationSec,
+          bufferChunkCount: bufStats.chunkCount,
+        });
       }
     };
 
@@ -947,9 +1101,45 @@ export function AudioCapturePanel({
           setShowOfflineOffer(false);
           wsConnectedAtRef.current = Date.now();
           wsReconnectAttemptsRef.current = 0;
+
+          if (ONLINE_STREAM_ENGINES.has(engine)) {
+            const bufStats = rollingBufferRef.current.getStats();
+            reportSupervisor({
+              kind: 'heartbeat',
+              activeEngine: engine,
+              standbyEngine: pickNextOnlineEngine(undefined, engine) || null,
+              bufferDurationSec: bufStats.durationSec,
+              bufferChunkCount: bufStats.chunkCount,
+            });
+            // Replay any rolling-buffer PCM captured during online failover into the new stream
+            const replayPcm = pendingOnlineReplayRef.current;
+            pendingOnlineReplayRef.current = null;
+            if (replayPcm && replayPcm.length > 0 && ws.readyState === WebSocket.OPEN) {
+              const FRAME = 4096;
+              for (let off = 0; off < replayPcm.length; off += FRAME) {
+                if (ws.bufferedAmount > WS_MAX_BUFFERED_BYTES) break;
+                const slice = replayPcm.subarray(off, Math.min(replayPcm.length, off + FRAME));
+                const b64 = bytesToBase64(new Uint8Array(slice.buffer, slice.byteOffset, slice.byteLength));
+                try {
+                  ws.send(JSON.stringify({ audio: b64 }));
+                } catch {
+                  break;
+                }
+              }
+            }
+          }
         } else if (msg.type === 'reconnect') {
           // Proactive 9-min Gemini Live session refresh or clean upstream recycle
           intentionalReconnect = true;
+          if (ONLINE_STREAM_ENGINES.has(engine)) {
+            const replayWin = rollingBufferRef.current.getReplayWindow(
+              lastConfirmedAudioMsRef.current,
+              2000,
+              6000
+            );
+            pendingOnlineReplayRef.current =
+              replayWin.merged.length >= VAD_MIN_CHUNK_SAMPLES ? replayWin.merged : null;
+          }
           try {
             ws.close(1000, msg.reason || 'reconnect');
           } catch {
@@ -965,9 +1155,33 @@ export function AudioCapturePanel({
         } else if (msg.type === 'final' && msg.text) {
           setInterimText('');
           emitLiveInterim('');
-          queueFinalFragment(msg.text, msg.refinementId);
+          const msgAny = msg as {
+            type: string;
+            text?: string;
+            message?: string;
+            code?: string;
+            reason?: string;
+            refinementId?: string;
+            startMs?: number;
+            endMs?: number;
+            confidence?: number;
+            latencyMs?: number;
+            engineId?: string;
+          };
+          const fallbackEndMs = rollingBufferRef.current.getStats().lastAudioMs;
+          queueFinalFragment(msgAny.text || msg.text, msg.refinementId, {
+            startMs: msgAny.startMs,
+            endMs: typeof msgAny.endMs === 'number' ? msgAny.endMs : fallbackEndMs || undefined,
+            confidence: msgAny.confidence,
+            latencyMs: msgAny.latencyMs,
+            engineId: msgAny.engineId || engine,
+          });
         } else if (msg.type === 'refine' && msg.text && msg.refinementId) {
-          onRefineRef.current?.(msg.text.trim(), activeChannelRef.current, msg.refinementId);
+          const msgRef = msg as { engineId?: string; confidence?: number };
+          onRefineRef.current?.(msg.text.trim(), activeChannelRef.current, msg.refinementId, {
+            engineId: msgRef.engineId,
+            confidence: msgRef.confidence,
+          });
         } else if (msg.type === 'error' && msg.message) {
           if (ONLINE_STREAM_ENGINES.has(engine)) {
             const isKey = msg.code === 'NO_GEMINI_KEY' || /api key|401|403|permission/i.test(msg.message);
@@ -1021,6 +1235,33 @@ export function AudioCapturePanel({
 
       const delayMs = Math.min(15_000, 1000 * Math.pow(2, Math.min(nextAttempt, 4)));
       if (engine === 'local_whisper' && !opened && nextAttempt >= 2) {
+        const hasOsOrWebSpeech = Boolean(
+          (typeof window !== 'undefined' && window.gloryflowDesktop?.startOsSpeech) ||
+            (typeof window !== 'undefined' && (window.SpeechRecognition || window.webkitSpeechRecognition))
+        );
+        if (hasOsOrWebSpeech && !whisperFailoverActiveRef.current) {
+          whisperFailoverActiveRef.current = true;
+          const replayWin = rollingBufferRef.current.getReplayWindow(
+            lastConfirmedAudioMsRef.current,
+            2000
+          );
+          reportSupervisor({
+            kind: 'failover',
+            fromEngine: 'faster-whisper-base',
+            toEngine: 'windows-os-speech',
+            reason: 'Offline Whisper sidecar unreachable — activated warm secondary speech engine',
+            recoveredFromMs: replayWin.fromMs,
+            replayedChunks: replayWin.chunks.length,
+            bufferDurationSec: rollingBufferRef.current.getStats().durationSec,
+            bufferChunkCount: rollingBufferRef.current.getStats().chunkCount,
+          });
+          setFailoverNote(
+            'Offline Whisper sidecar unavailable — seamlessly switched to secondary OS/Browser Speech while keeping the rolling audio buffer active.'
+          );
+          closeTransportOnly();
+          attachTransport('instant_local', token);
+          return;
+        }
         setErrorMsg(
           'Reconnecting to Offline Whisper sidecar at ws://127.0.0.1:8765… Make sure the desktop app (or desktop/whisper-sidecar.py) is running.'
         );
@@ -1328,6 +1569,22 @@ export function AudioCapturePanel({
       const raw = e.inputBuffer.getChannelData(0);
       const samples16k = downsampleTo16k(raw, audioCtx.sampleRate);
 
+      // Continuously push 16kHz PCM into the engine-independent circular rolling buffer (30s)
+      const pcmAll = floatToInt16(samples16k);
+      rollingBufferRef.current.push(pcmAll, Date.now());
+      const nowBuf = Date.now();
+      if (nowBuf - lastSupervisorSyncRef.current >= 5000) {
+        lastSupervisorSyncRef.current = nowBuf;
+        const stats = rollingBufferRef.current.getStats();
+        reportSupervisor({
+          kind: 'buffer',
+          activeEngine: activeEngineRef.current,
+          bufferDurationSec: stats.durationSec,
+          bufferChunkCount: stats.chunkCount,
+          lastConfirmedAudioMs: lastConfirmedAudioMsRef.current || undefined,
+        });
+      }
+
       // Compute RMS for VAD and speech-stall failover detection
       let sumSq = 0;
       for (let i = 0; i < samples16k.length; i++) sumSq += samples16k[i] * samples16k[i];
@@ -1598,6 +1855,7 @@ export function AudioCapturePanel({
     setAudioLevel(0);
     setIsClipping(false);
     setActiveEngineLabel('');
+    whisperFailoverActiveRef.current = false;
     onListeningStateChange?.(false);
   }
 

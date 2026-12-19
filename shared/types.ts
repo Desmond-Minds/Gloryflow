@@ -332,6 +332,15 @@ export interface TranscriptEntry {
   text: string;
   isFinal: boolean;
   detectedIntent?: string;
+  rawText?: string;
+  contextualCorrection?: string;
+  correctionReason?: string;
+  engineId?: string;
+  confidence?: number;
+  startMs?: number;
+  endMs?: number;
+  segmentStatus?: 'provisional' | 'confirmed' | 'refined';
+  alternatives?: string[];
 }
 
 export interface SermonQuoteItem {
@@ -473,6 +482,94 @@ export interface VoiceCueRule {
   builtIn?: boolean;
 }
 
+export type CustomCueNativeActionType =
+  | 'switch_translation'
+  | 'select_bible_book'
+  | 'project_scripture'
+  | 'scripture_next_verse'
+  | 'scripture_prev_verse'
+  | 'scripture_next_chapter'
+  | 'scripture_prev_chapter'
+  | 'scripture_jump_chapter'
+  | 'scripture_jump_verse'
+  | 'scripture_restore_last'
+  | 'scripture_prev_passage'
+  | 'scripture_open_bible_mode'
+  | 'scripture_keyword_alias'
+  | 'stage_blackout'
+  | 'stage_clear_text'
+  | 'stage_restore'
+  | 'stage_take_live'
+  | 'stage_next_slide'
+  | 'stage_prev_slide'
+  | 'stage_lower_third_on'
+  | 'stage_lower_third_off'
+  | 'stage_toggle_lower_third'
+  | 'stage_dual_bible_on'
+  | 'stage_dual_bible_off'
+  | 'stage_toggle_dual_bible'
+  | 'hymn_next_section'
+  | 'hymn_prev_section'
+  | 'hymn_first_section'
+  | 'hymn_last_section'
+  | 'hymn_chorus'
+  | 'hymn_bridge'
+  | 'hymn_open'
+  | 'set_listening_mode'
+  | 'set_service_stage'
+  | 'set_autonomy_mode'
+  | 'sermon_capture_point'
+  | 'phonetic_rewrite'
+  | 'display_banner';
+
+export interface ResolvedCustomCueAction {
+  type: CustomCueNativeActionType;
+  label: string;
+  translationCode?: string;
+  secondaryTranslationCode?: string;
+  book?: string;
+  chapter?: number;
+  verse?: number;
+  rewriteTo?: string;
+  listeningMode?: ListeningMode;
+  serviceStage?: ServiceStage;
+  autonomyMode?: AutonomyMode;
+  hymnQuery?: string;
+  bannerTitle?: string;
+  bannerBody?: string;
+  confidence: number;
+  mappedBy: 'semantic-local' | 'semantic-ai';
+  reasoning?: string;
+}
+
+export interface CustomCueEntry {
+  id: string;
+  packId: string;
+  packName: string;
+  cue: string;
+  phonetics: string[];
+  rawAction: string;
+  category: string;
+  enabled: boolean;
+  resolvedAction: ResolvedCustomCueAction;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CustomCuePack {
+  id: string;
+  name: string;
+  format: 'txt' | 'csv' | 'json';
+  entryCount: number;
+  uploadedAt: string;
+}
+
+export interface CustomCueLibraryState {
+  packs: CustomCuePack[];
+  entries: CustomCueEntry[];
+  updatedAt: string | null;
+}
+
 export interface ScriptureRefSnapshot {
   book: string;
   chapter: number;
@@ -573,10 +670,26 @@ export interface ServiceState {
   lastAnnouncementBroadcastAt?: string | null;
   showLiveTranscriptionOnStage?: boolean;
   liveTranscriptionPosition?: 'bottom' | 'top';
+  manualScriptureRef?: ManualScriptureReference | null;
+  recentManualScriptures?: ManualScriptureReference[];
+  paraphraseAutoThreshold?: number; // 0.65 to 0.95 (default 0.80)
+  backgroundVerificationEnabled?: boolean;
+  contextualCorrectionEnabled?: boolean;
+  primaryOfflineSttModelId?: string;
+  secondaryOfflineSttModelId?: string;
   lyricSync: LyricSyncState;
   liveSlide: ProjectionSlide;
   previewSlide: ProjectionSlide;
   queuedSuggestions: ProjectionSlide[];
+}
+
+export interface ManualScriptureReference {
+  book: string;
+  chapter: number;
+  verseStart: number;
+  verseEnd: number;
+  translation: string;
+  timestamp: string;
 }
 
 export interface BibleTranslationCatalogItem {
@@ -585,10 +698,12 @@ export interface BibleTranslationCatalogItem {
   language: string;
   cachedVerseCount: number;
   isPublicDomainAutoFetch: boolean;
+  isUserUploaded?: boolean;
 }
 
 export interface DirectorBootstrapPayload {
   serviceState: ServiceState;
+  liveCaption?: { text: string; isInterim: boolean; updatedAt: number } | null;
   providers: ProviderModelOption[];
   selectedProviders: Record<IntelligenceCategory, string>;
   visualThemes: VisualTheme[];
@@ -603,6 +718,7 @@ export interface DirectorBootstrapPayload {
   schedule: ScheduleItem[];
   dictionary: DictionaryEntry[];
   voiceCueRules: VoiceCueRule[];
+  customCueLibrary?: CustomCueLibraryState;
   transcripts: TranscriptEntry[];
   preparedSlides: PreparedSlide[];
   uploadedMedia: UploadedMediaItem[];
@@ -614,4 +730,74 @@ export interface ProviderHealthEntry {
   failCount: number;
   cooldownUntil: number;
   lastError?: string;
+}
+
+export type OfflineModelType = 'stt' | 'contextual_llm' | 'matcher' | 'visual' | 'summary';
+export type OfflineModelRole = 'primary' | 'secondary' | 'background' | 'disabled';
+export type OfflineModelStatus = 'active' | 'standby' | 'ready' | 'loading' | 'degraded' | 'not_installed';
+
+export interface OfflineModelRegistryEntry {
+  id: string;
+  name: string;
+  version: string;
+  type: OfflineModelType;
+  runtime: string;
+  storageLocation: string;
+  hardwareRequirements: string;
+  enabled: boolean;
+  role: OfflineModelRole;
+  status: OfflineModelStatus;
+  avgLatencyMs?: number;
+  notes?: string;
+  downloadCommand?: string;
+}
+
+export interface FailoverEventEntry {
+  id: string;
+  timestamp: string;
+  fromEngine: string;
+  toEngine: string;
+  reason: string;
+  recoveredFromMs?: number;
+  replayedChunks?: number;
+  durationMs?: number;
+}
+
+export interface ResourceHealthSnapshot {
+  rssMb: number;
+  heapUsedMb: number;
+  heapTotalMb: number;
+  freeSysMemMb: number;
+  totalSysMemMb: number;
+  cpuCount: number;
+  pressureLevel: 'normal' | 'elevated' | 'high';
+  backgroundThrottled: boolean;
+  updatedAt: string;
+}
+
+export interface ContextualCorrectionResult {
+  originalText: string;
+  correctedText: string;
+  changed: boolean;
+  confidence: number;
+  reason: string;
+  scriptureHint?: string;
+  classification: 'verbatim_quote' | 'paraphrase' | 'reference' | 'discussion' | 'general_speech';
+  engineUsed: string;
+}
+
+export interface TranscriptionSupervisorStatus {
+  activeEngine: string;
+  standbyEngine: string | null;
+  primaryEngine: string;
+  failoverCount: number;
+  bufferDurationSec: number;
+  bufferChunkCount: number;
+  lastConfirmedAudioMs: number;
+  avgLatencyMs: number;
+  lastFailoverAt: string | null;
+  lastFailoverReason: string | null;
+  backgroundVerificationActive: boolean;
+  contextualCorrectionActive: boolean;
+  recentEvents: FailoverEventEntry[];
 }

@@ -14,10 +14,12 @@ import type {
   AnnouncementItem,
   AudioChannelRole,
   AutonomyMode,
+  CustomCueNativeActionType,
   IntelligenceCategory,
   ListeningMode,
   PreparedSlide,
   ProjectionSlide,
+  ResolvedCustomCueAction,
   ScheduleItem,
   SermonModeOverride,
   ServiceStage,
@@ -35,6 +37,10 @@ import {
   ai,
   createProviderRegistry,
   extractGeminiErrorMessage,
+  getEnvStatusSummary,
+  isAssemblyAIConfigured,
+  isAzureConfigured,
+  isDeepgramConfigured,
   isGeminiConfigured,
   isHuggingFaceConfigured,
   isOpenAIConfigured,
@@ -104,6 +110,17 @@ import {
   parseSpokenVerseJump,
   VALID_VOICE_CUE_ACTIONS,
 } from './voiceCueEngine.ts';
+import {
+  runAsyncContextualCorrection,
+  runDeterministicContextualCorrection,
+} from './contextualCorrector.ts';
+import {
+  getResourceHealthSnapshot,
+  isOnlineApiModelId,
+  offlineModelRegistry,
+} from './offlineModelRegistry.ts';
+import { transcriptManager } from './transcriptManager.ts';
+import { cueManagerStore, interpretCueActionLocally } from './cueManagerStore.ts';
 
 interface StructuredTranscriptAnalysis {
   detectedStage?: ServiceStage;
@@ -159,6 +176,21 @@ interface StructuredTranscriptAnalysis {
   directorCommand?: {
     action: 'none' | 'show_scripture' | 'show_song' | 'blackout' | 'clear_text' | 'unblank' | 'next_slide' | 'prev_slide' | 'switch_theme';
     targetArg?: string;
+  } | null;
+  matchedCustomCue?: {
+    cue: string;
+    rawAction?: string;
+    nativeActionType?: string;
+    translationCode?: string;
+    book?: string;
+    chapter?: number;
+    verse?: number;
+    listeningMode?: ListeningMode;
+    serviceStage?: ServiceStage;
+    autonomyMode?: AutonomyMode;
+    hymnQuery?: string;
+    bannerTitle?: string;
+    bannerBody?: string;
   } | null;
   liveSummaryUpdate?: string | null;
 }
@@ -219,6 +251,72 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
   let lastRollingKeyPointAtMs = 0;
   let lastRollingKeyPointTranscriptCount = 0;
   let rollingKeyPointInFlight = false;
+
+  // In-memory real-time Stage Output relay (SSE + live caption cache, zero disk writes)
+  const CAPTION_TTL_MS = 12_000;
+  let liveCaptionState: { text: string; isInterim: boolean; updatedAt: number } | null = null;
+  let liveCaptionExpireTimer: ReturnType<typeof setTimeout> | null = null;
+  const stageStreamClients = new Set<express.Response>();
+
+  function getActiveLiveCaption(): { text: string; isInterim: boolean; updatedAt: number } | null {
+    if (!liveCaptionState) return null;
+    if (Date.now() - liveCaptionState.updatedAt > CAPTION_TTL_MS) {
+      liveCaptionState = null;
+      return null;
+    }
+    return liveCaptionState;
+  }
+
+  function broadcastStageEvent(event: 'caption' | 'state', payload: unknown) {
+    if (stageStreamClients.size === 0) return;
+    const frame = `event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`;
+    for (const client of Array.from(stageStreamClients)) {
+      if (client.writableEnded || client.destroyed) {
+        stageStreamClients.delete(client);
+        continue;
+      }
+      try {
+        client.write(frame);
+      } catch {
+        stageStreamClients.delete(client);
+      }
+    }
+  }
+
+  function setLiveCaption(next: { text: string; isInterim: boolean } | null) {
+    if (liveCaptionExpireTimer) {
+      clearTimeout(liveCaptionExpireTimer);
+      liveCaptionExpireTimer = null;
+    }
+    const clean = (next?.text || '').replace(/[\u0000-\u001F\u007F]/g, ' ').replace(/\s+/g, ' ').trim();
+    if (!clean) {
+      if (liveCaptionState === null) return;
+      liveCaptionState = null;
+      broadcastStageEvent('caption', { liveCaption: null });
+      return;
+    }
+    const clipped = clean.length > 400 ? clean.slice(-400) : clean;
+    liveCaptionState = {
+      text: clipped,
+      isInterim: Boolean(next?.isInterim),
+      updatedAt: Date.now(),
+    };
+    broadcastStageEvent('caption', { liveCaption: liveCaptionState });
+    liveCaptionExpireTimer = setTimeout(() => {
+      liveCaptionExpireTimer = null;
+      liveCaptionState = null;
+      broadcastStageEvent('caption', { liveCaption: null });
+    }, CAPTION_TTL_MS);
+  }
+
+  function notifyStageStateChanged() {
+    if (stageStreamClients.size === 0) return;
+    const store = engine.getStore();
+    broadcastStageEvent('state', {
+      serviceState: engine.getState(),
+      visualThemes: getAllVisualThemes(store),
+    });
+  }
 
   const NON_KEYPOINT_STAGES = new Set<ServiceStage>([
     'Intercessory prayer',
@@ -623,7 +721,9 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
   }
 
   function getPrimaryTranslation(): string {
-    return engine.getState().primaryTranslation || 'KJV';
+    const saved = engine.getState().primaryTranslation || 'KJV';
+    const valid = canonicalizeTranslation(saved);
+    return valid || 'KJV';
   }
 
   function getDualTranslation(): string | undefined {
@@ -789,6 +889,651 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
     return false;
   }
 
+  async function executeResolvedCustomCueAction(
+    resolved: ResolvedCustomCueAction,
+    meta: {
+      cueLabel: string;
+      matchedPhrase: string;
+      spokenText: string;
+      activeChannel?: AudioChannelRole;
+      forceLive: boolean;
+      isInterim?: boolean;
+      skipDebounce?: boolean;
+    }
+  ): Promise<{ handled: boolean; intent?: string; slide?: ProjectionSlide | null; isScripture?: boolean }> {
+    const store = engine.getStore();
+    const s = store.serviceState;
+    const channel = meta.activeChannel || s.activeChannel;
+    const dualTrans = getDualTranslation();
+    const activeTrans = getActiveScriptureTranslation();
+    const anchor = resolveScriptureAnchor(s);
+    const anchorTrans =
+      s.liveSlide.type === 'scripture' && s.liveSlide.scriptureMatchKind !== 'paraphrase'
+        ? activeTrans
+        : getPrimaryTranslation();
+
+    const debounceKey = `custom:${resolved.type}:${resolved.translationCode || ''}:${resolved.book || ''}:${resolved.chapter || ''}:${resolved.verse || ''}:${resolved.serviceStage || ''}:${resolved.listeningMode || ''}`;
+    if (!meta.skipDebounce && isNavDebounced(debounceKey)) {
+      return {
+        handled: true,
+        isScripture:
+          resolved.type === 'switch_translation' ||
+          resolved.type === 'project_scripture' ||
+          resolved.type.startsWith('scripture_'),
+      };
+    }
+
+    switch (resolved.type) {
+      case 'switch_translation': {
+        if (!resolved.translationCode) return { handled: false };
+        const switched = await switchBibleTranslation(resolved.translationCode, {
+          forceLive: meta.forceLive,
+          updatePrimary: true,
+        });
+        if (!switched) return { handled: false };
+        return {
+          handled: true,
+          slide: switched.slide,
+          isScripture: true,
+          intent: `Custom Cue → ${switched.translation} ("${meta.matchedPhrase}")`,
+        };
+      }
+
+      case 'select_bible_book': {
+        if (!resolved.book) return { handled: false };
+        const customCueTrans = cueManagerStore.resolveCustomTranslationInUtterance(meta.spokenText);
+        const targetTrans = resolved.translationCode || customCueTrans || getPrimaryTranslation();
+        if (customCueTrans || resolved.translationCode) {
+          s.primaryTranslation = targetTrans;
+        }
+        // Check if the spoken utterance also contains a chapter/verse once normalized (e.g. "josh wa chapter 1 verse 8")
+        const normSpoken = cueManagerStore.normalizeSpokenTextWithCustomCues(meta.spokenText).text;
+        const fullRef =
+          bibleStore.parseSpokenReference(normSpoken) ||
+          bibleStore.parseSpokenReference(`${resolved.book} ${normSpoken}`);
+        const targetBook = fullRef?.book || resolved.book;
+        const targetChapter = fullRef?.chapter || 1;
+        const targetVerse = fullRef?.verse || 1;
+        const slide = await buildScriptureSlideAsync(
+          targetBook,
+          targetChapter,
+          targetVerse,
+          targetTrans,
+          dualTrans
+        );
+        if (!slide) return { handled: false };
+        slide.scriptureMatchKind = 'reference';
+        slide.similarityScore = 1.0;
+        const nowIso = new Date().toISOString();
+        const refSnap = {
+          book: targetBook,
+          chapter: targetChapter,
+          verse: targetVerse,
+          translation: targetTrans,
+          timestamp: nowIso,
+        };
+        s.activeScriptureAnchor = refSnap;
+        s.lastDisplayedScripture = refSnap;
+        engine.proposeStageTransition('Scripture reading', 0.9, channel, null);
+        engine.applySlideToPreviewOrLive(slide, meta.forceLive);
+        store.customVerses = bibleStore.getCustomVerses();
+        return {
+          handled: true,
+          slide,
+          isScripture: true,
+          intent: `Custom Cue: Book → ${targetBook} (${slide.title} · ${targetTrans})`,
+        };
+      }
+
+      case 'project_scripture': {
+        if (!resolved.book || !resolved.chapter || !resolved.verse) return { handled: false };
+        const targetTrans = resolved.translationCode || getPrimaryTranslation();
+        if (resolved.translationCode) {
+          s.primaryTranslation = resolved.translationCode;
+        }
+        const slide = await buildScriptureSlideAsync(
+          resolved.book,
+          resolved.chapter,
+          resolved.verse,
+          targetTrans,
+          dualTrans
+        );
+        if (!slide) return { handled: false };
+        slide.scriptureMatchKind = 'reference';
+        slide.similarityScore = 1.0;
+        engine.applySlideToPreviewOrLive(slide, meta.forceLive);
+        store.customVerses = bibleStore.getCustomVerses();
+        return {
+          handled: true,
+          slide,
+          isScripture: true,
+          intent: `Custom Cue: ${slide.title} (${targetTrans})`,
+        };
+      }
+
+      case 'scripture_next_verse':
+      case 'scripture_prev_verse':
+      case 'scripture_next_chapter':
+      case 'scripture_prev_chapter':
+      case 'scripture_jump_chapter':
+      case 'scripture_jump_verse':
+      case 'scripture_restore_last':
+      case 'scripture_prev_passage': {
+        let targetRec = null;
+        let targetTrans = anchorTrans;
+        if (resolved.type === 'scripture_next_verse' && anchor) {
+          targetRec = await bibleStore.lookupAdjacentVerseVerified(
+            anchor.book,
+            anchor.chapter,
+            anchor.verse,
+            1,
+            targetTrans
+          );
+        } else if (resolved.type === 'scripture_prev_verse') {
+          if (anchor) {
+            targetRec = await bibleStore.lookupAdjacentVerseVerified(
+              anchor.book,
+              anchor.chapter,
+              anchor.verse,
+              -1,
+              targetTrans
+            );
+          } else if (s.lastDisplayedScripture) {
+            const snap = s.lastDisplayedScripture;
+            targetTrans = snap.translation || activeTrans;
+            targetRec = await bibleStore.lookupVerseVerified(
+              snap.book,
+              snap.chapter,
+              snap.verse,
+              targetTrans
+            );
+          }
+        } else if (resolved.type === 'scripture_next_chapter' && anchor) {
+          targetRec = await bibleStore.lookupVerseVerified(
+            anchor.book,
+            anchor.chapter + 1,
+            1,
+            targetTrans
+          );
+        } else if (resolved.type === 'scripture_prev_chapter' && anchor && anchor.chapter > 1) {
+          targetRec = await bibleStore.lookupVerseVerified(
+            anchor.book,
+            anchor.chapter - 1,
+            1,
+            targetTrans
+          );
+        } else if (resolved.type === 'scripture_jump_chapter' && anchor && resolved.chapter) {
+          targetRec = await bibleStore.lookupVerseVerified(
+            anchor.book,
+            resolved.chapter,
+            1,
+            targetTrans
+          );
+        } else if (resolved.type === 'scripture_jump_verse' && anchor && resolved.verse) {
+          targetRec = await bibleStore.lookupVerseVerified(
+            anchor.book,
+            anchor.chapter,
+            resolved.verse,
+            targetTrans
+          );
+        } else if (resolved.type === 'scripture_restore_last') {
+          const snap = s.activeScriptureAnchor || s.lastDisplayedScripture;
+          if (snap) {
+            targetTrans = snap.translation || targetTrans;
+            targetRec = await bibleStore.lookupVerseVerified(
+              snap.book,
+              snap.chapter,
+              snap.verse,
+              targetTrans
+            );
+          }
+        } else if (resolved.type === 'scripture_prev_passage') {
+          const prev = engine.getPreviousDistinctPassage(anchor);
+          if (prev) {
+            targetTrans = prev.translation || targetTrans;
+            targetRec = await bibleStore.lookupVerseVerified(
+              prev.book,
+              prev.chapter,
+              prev.verse,
+              targetTrans
+            );
+          }
+        }
+        if (targetRec) {
+          const slide = await buildScriptureSlideAsync(
+            targetRec.book,
+            targetRec.chapter,
+            targetRec.verse,
+            targetTrans,
+            dualTrans
+          );
+          if (slide) {
+            slide.scriptureMatchKind = 'reference';
+            slide.similarityScore = 1.0;
+            engine.applySlideToPreviewOrLive(slide, meta.forceLive);
+            if (resolved.type === 'scripture_restore_last' && meta.forceLive) {
+              s.clearTextOnly = false;
+              s.blackout = false;
+            }
+            store.customVerses = bibleStore.getCustomVerses();
+            return {
+              handled: true,
+              slide,
+              isScripture: true,
+              intent: `Custom Cue: ${slide.title} ("${meta.matchedPhrase}")`,
+            };
+          }
+        }
+        return {
+          handled: true,
+          isScripture: true,
+          intent: `Custom Cue: ${resolved.label}`,
+        };
+      }
+
+      case 'stage_blackout':
+        s.blackout = true;
+        return { handled: true, intent: `Custom Cue: Stage Blackout ("${meta.matchedPhrase}")` };
+
+      case 'stage_clear_text':
+        s.clearTextOnly = true;
+        return { handled: true, intent: `Custom Cue: Clear Text ("${meta.matchedPhrase}")` };
+
+      case 'stage_restore':
+        s.blackout = false;
+        s.clearTextOnly = false;
+        return { handled: true, intent: `Custom Cue: Restore Stage ("${meta.matchedPhrase}")` };
+
+      case 'stage_lower_third_on':
+        s.lowerThirdMode = true;
+        return { handled: true, intent: `Custom Cue: Lower Third On` };
+
+      case 'stage_lower_third_off':
+        s.lowerThirdMode = false;
+        return { handled: true, intent: `Custom Cue: Full-Screen Stage` };
+
+      case 'stage_toggle_lower_third':
+        s.lowerThirdMode = !s.lowerThirdMode;
+        return {
+          handled: true,
+          intent: `Custom Cue: ${s.lowerThirdMode ? 'Lower Third On' : 'Full-Screen Stage'}`,
+        };
+
+      case 'stage_dual_bible_on':
+      case 'stage_dual_bible_off':
+      case 'stage_toggle_dual_bible': {
+        s.dualTranslationEnabled =
+          resolved.type === 'stage_dual_bible_on'
+            ? true
+            : resolved.type === 'stage_dual_bible_off'
+            ? false
+            : !s.dualTranslationEnabled;
+        if (s.liveSlide.type === 'scripture') {
+          const cur = bibleStore.parseSpokenReference(s.liveSlide.title);
+          if (cur) {
+            const refreshed = await buildScriptureSlideAsync(
+              cur.book,
+              cur.chapter,
+              cur.verse,
+              activeTrans,
+              s.dualTranslationEnabled ? s.secondaryTranslation || 'WEB' : undefined
+            );
+            if (refreshed) engine.applySlideToPreviewOrLive(refreshed, true);
+          }
+        }
+        return {
+          handled: true,
+          isScripture: true,
+          intent: `Custom Cue: Dual Bible ${s.dualTranslationEnabled ? 'On' : 'Off'}`,
+        };
+      }
+
+      case 'hymn_open': {
+        if (!resolved.hymnQuery) return { handled: false };
+        const found = songStore.findHymnBySpokenInstruction(resolved.hymnQuery);
+        if (found) {
+          const idx = Math.min(
+            found.song.sections.length - 1,
+            Math.max(0, found.requestedSectionIndex ?? 0)
+          );
+          const sec = found.song.sections[idx];
+          const nextSec = found.song.sections[idx + 1] || null;
+          const slide = buildSongSectionSlide(
+            found.song,
+            sec,
+            0,
+            sec.lines[1] || nextSec?.lines[0] || null
+          );
+          s.lyricSync.songId = found.song.id;
+          s.lyricSync.songTitle = found.song.title;
+          s.lyricSync.sectionId = sec.id;
+          s.lyricSync.sectionLabel = sec.label;
+          s.lyricSync.lineIndex = 0;
+          s.lyricSync.nextLineText = nextSec?.lines[0] || null;
+          engine.applySlideToPreviewOrLive(slide, meta.forceLive);
+          if (meta.forceLive && nextSec) {
+            s.previewSlide = buildSongSectionSlide(found.song, nextSec, 0, nextSec.lines[1] || null);
+          }
+          return {
+            handled: true,
+            slide,
+            intent: `Custom Cue: ${found.song.title} (${sec.label})`,
+          };
+        }
+        return { handled: false };
+      }
+
+      case 'scripture_open_bible_mode': {
+        engine.proposeStageTransition('Scripture reading', 0.96, channel, null);
+        setListeningMode('sermon', `Custom Cue: ${meta.cueLabel}`, 'Scripture reading', channel);
+        return {
+          handled: true,
+          isScripture: true,
+          intent: `Custom Cue: Scripture Reading Mode`,
+        };
+      }
+
+      case 'stage_take_live': {
+        if (s.previewSlide) {
+          engine.applySlideToPreviewOrLive(s.previewSlide, true);
+          s.blackout = false;
+          s.clearTextOnly = false;
+          return {
+            handled: true,
+            slide: s.liveSlide,
+            intent: `Custom Cue: Take Live (${s.liveSlide.title})`,
+          };
+        }
+        return { handled: false };
+      }
+
+      case 'stage_next_slide':
+      case 'stage_prev_slide': {
+        const delta = resolved.type === 'stage_next_slide' ? 1 : -1;
+        if (s.liveSlide.type === 'scripture' && anchor) {
+          const adj = await bibleStore.lookupAdjacentVerseVerified(
+            anchor.book,
+            anchor.chapter,
+            anchor.verse,
+            delta,
+            anchorTrans
+          );
+          if (adj) {
+            const slide = await buildScriptureSlideAsync(
+              adj.book,
+              adj.chapter,
+              adj.verse,
+              anchorTrans,
+              dualTrans
+            );
+            if (slide) {
+              engine.applySlideToPreviewOrLive(slide, meta.forceLive);
+              return { handled: true, slide, isScripture: true, intent: `Custom Cue: ${slide.title}` };
+            }
+          }
+        } else if ((s.liveSlide.type === 'hymn' || s.liveSlide.type === 'lyric') && s.lyricSync.songId) {
+          return executeResolvedCustomCueAction(
+            {
+              ...resolved,
+              type: delta > 0 ? 'hymn_next_section' : 'hymn_prev_section',
+            },
+            { ...meta, skipDebounce: true }
+          );
+        }
+        return { handled: false };
+      }
+
+      case 'hymn_next_section':
+      case 'hymn_prev_section':
+      case 'hymn_first_section':
+      case 'hymn_last_section':
+      case 'hymn_chorus':
+      case 'hymn_bridge': {
+        if (!s.lyricSync.songId) return { handled: false };
+        const activeSong = songStore.getSongById(s.lyricSync.songId);
+        if (!activeSong || activeSong.sections.length === 0) return { handled: false };
+        const curIdx = Math.max(
+          0,
+          activeSong.sections.findIndex((sec) => sec.id === s.lyricSync.sectionId)
+        );
+        let targetIdx = curIdx;
+        if (resolved.type === 'hymn_next_section') {
+          targetIdx = Math.min(activeSong.sections.length - 1, curIdx + 1);
+        } else if (resolved.type === 'hymn_prev_section') {
+          targetIdx = Math.max(0, curIdx - 1);
+        } else if (resolved.type === 'hymn_first_section') {
+          targetIdx = 0;
+        } else if (resolved.type === 'hymn_last_section') {
+          targetIdx = activeSong.sections.length - 1;
+        } else if (resolved.type === 'hymn_chorus') {
+          const idx = activeSong.sections.findIndex(
+            (sec) => sec.type === 'refrain' || sec.type === 'chorus' || /refrain|chorus/i.test(sec.label)
+          );
+          if (idx >= 0) targetIdx = idx;
+        } else if (resolved.type === 'hymn_bridge') {
+          const idx = activeSong.sections.findIndex(
+            (sec) => sec.type === 'bridge' || /bridge/i.test(sec.label)
+          );
+          if (idx >= 0) targetIdx = idx;
+        }
+        const targetSec = activeSong.sections[targetIdx];
+        const nextSec = activeSong.sections[targetIdx + 1] || null;
+        const slide = buildSongSectionSlide(
+          activeSong,
+          targetSec,
+          0,
+          targetSec.lines[1] || nextSec?.lines[0] || null
+        );
+        s.lyricSync.sectionId = targetSec.id;
+        s.lyricSync.sectionLabel = targetSec.label;
+        s.lyricSync.lineIndex = 0;
+        s.lyricSync.nextLineText = nextSec?.lines[0] || null;
+        engine.applySlideToPreviewOrLive(slide, meta.forceLive);
+        if (meta.forceLive && nextSec) {
+          s.previewSlide = buildSongSectionSlide(activeSong, nextSec, 0, nextSec.lines[1] || null);
+        }
+        return {
+          handled: true,
+          slide,
+          intent: `Custom Cue: ${activeSong.title} · ${targetSec.label}`,
+        };
+      }
+
+      case 'sermon_capture_point': {
+        const cleanPoint = polishGrammaticalSentence(meta.spokenText) || meta.spokenText.trim();
+        if (cleanPoint.length >= 12) {
+          if (!store.sermon.keyTakeaways.includes(cleanPoint)) {
+            store.sermon.keyTakeaways.unshift(cleanPoint);
+            if (store.sermon.keyTakeaways.length > 25) {
+              store.sermon.keyTakeaways = store.sermon.keyTakeaways.slice(0, 25);
+            }
+          }
+          store.sermon.quotes.unshift({
+            id: `qt-cue-${Date.now()}`,
+            text: cleanPoint,
+            speaker: store.sermon.speaker || 'Pastor',
+            sermonTitle: store.sermon.title || 'Live Sermon',
+            contentType: 'key_point',
+            confidence: 0.94,
+            timestamp: new Date().toISOString(),
+            status: 'pending',
+          });
+        }
+        return {
+          handled: true,
+          intent: `Custom Cue: Captured Sermon Point`,
+        };
+      }
+
+      case 'scripture_keyword_alias':
+      case 'phonetic_rewrite': {
+        return {
+          handled: true,
+          intent: `Normalized "${meta.matchedPhrase}" → "${resolved.rewriteTo || meta.cueLabel}"`,
+        };
+      }
+
+      case 'set_listening_mode': {
+        if (!resolved.listeningMode) return { handled: false };
+        setListeningMode(
+          resolved.listeningMode,
+          `Custom Cue: ${meta.cueLabel}`,
+          undefined,
+          channel
+        );
+        return {
+          handled: true,
+          intent: `Custom Cue: Listening Mode → ${resolved.listeningMode}`,
+        };
+      }
+
+      case 'set_service_stage': {
+        if (!resolved.serviceStage) return { handled: false };
+        engine.proposeStageTransition(resolved.serviceStage, 0.99, channel, null);
+        if (meta.forceLive) {
+          s.currentStage = resolved.serviceStage;
+          s.liveSlide.themeId = themeIdForStage(resolved.serviceStage);
+        }
+        return {
+          handled: true,
+          intent: `Custom Cue: Stage → ${resolved.serviceStage}`,
+        };
+      }
+
+      case 'set_autonomy_mode': {
+        if (!resolved.autonomyMode) return { handled: false };
+        s.autonomyMode = resolved.autonomyMode;
+        return {
+          handled: true,
+          intent: `Custom Cue: Director Mode → ${resolved.autonomyMode}`,
+        };
+      }
+
+      case 'display_banner': {
+        const slide: ProjectionSlide = {
+          id: `slide-custom-cue-${Date.now()}`,
+          type: 'announcement',
+          title: resolved.bannerTitle || meta.cueLabel,
+          body: resolved.bannerBody || meta.cueLabel,
+          subtitle: s.churchName || 'Custom Cue',
+          themeId: themeIdForStage(s.currentStage),
+          verifiedSource: `Cue Manager (${meta.cueLabel})`,
+          timestamp: new Date().toISOString(),
+          confidence: 0.95,
+        };
+        engine.applySlideToPreviewOrLive(slide, meta.forceLive);
+        return {
+          handled: true,
+          slide,
+          intent: `Custom Cue Banner: ${slide.title}`,
+        };
+      }
+
+      default:
+        return { handled: false };
+    }
+  }
+
+  async function executeAiMatchedCustomCue(
+    aiCue: NonNullable<StructuredTranscriptAnalysis['matchedCustomCue']>,
+    spokenText: string,
+    activeChannel: AudioChannelRole
+  ): Promise<{ handled: boolean; intent?: string; slide?: ProjectionSlide | null; isScripture?: boolean }> {
+    const installed = bibleStore.getTranslations();
+    const installedByLower = new Map(installed.map((c) => [c.toLowerCase(), c]));
+    const store = engine.getStore();
+    const s = store.serviceState;
+    const forceLive =
+      s.autonomyMode === 'autonomous' ||
+      (s.autonomyMode === 'assisted' && Boolean(s.autoStepNavInAssisted));
+
+    const validTypes = new Set<CustomCueNativeActionType>([
+      'switch_translation',
+      'select_bible_book',
+      'project_scripture',
+      'scripture_next_verse',
+      'scripture_prev_verse',
+      'scripture_next_chapter',
+      'scripture_prev_chapter',
+      'scripture_jump_chapter',
+      'scripture_jump_verse',
+      'scripture_restore_last',
+      'scripture_prev_passage',
+      'scripture_open_bible_mode',
+      'scripture_keyword_alias',
+      'stage_blackout',
+      'stage_clear_text',
+      'stage_restore',
+      'stage_take_live',
+      'stage_next_slide',
+      'stage_prev_slide',
+      'stage_lower_third_on',
+      'stage_lower_third_off',
+      'stage_toggle_lower_third',
+      'stage_dual_bible_on',
+      'stage_dual_bible_off',
+      'stage_toggle_dual_bible',
+      'hymn_next_section',
+      'hymn_prev_section',
+      'hymn_first_section',
+      'hymn_last_section',
+      'hymn_chorus',
+      'hymn_bridge',
+      'hymn_open',
+      'set_listening_mode',
+      'set_service_stage',
+      'set_autonomy_mode',
+      'sermon_capture_point',
+      'phonetic_rewrite',
+      'display_banner',
+    ]);
+
+    let resolved: ResolvedCustomCueAction | null = null;
+    if (aiCue.nativeActionType && validTypes.has(aiCue.nativeActionType as CustomCueNativeActionType)) {
+      let transCode: string | undefined;
+      if (aiCue.translationCode) {
+        transCode =
+          installedByLower.get(aiCue.translationCode.toLowerCase()) ||
+          interpretCueActionLocally(aiCue.translationCode, aiCue.cue, installed).translationCode;
+      }
+      if (aiCue.nativeActionType !== 'switch_translation' || transCode) {
+        resolved = {
+          type: aiCue.nativeActionType as CustomCueNativeActionType,
+          label: `${aiCue.nativeActionType}${transCode ? ` → ${transCode}` : ''}`,
+          translationCode: transCode,
+          book: aiCue.book ? bibleStore.normalizeBook(aiCue.book) || aiCue.book : undefined,
+          chapter: aiCue.chapter,
+          verse: aiCue.verse,
+          listeningMode: aiCue.listeningMode,
+          serviceStage: aiCue.serviceStage,
+          autonomyMode: aiCue.autonomyMode,
+          hymnQuery: aiCue.hymnQuery,
+          bannerTitle: aiCue.bannerTitle,
+          bannerBody: aiCue.bannerBody,
+          confidence: 0.94,
+          mappedBy: 'semantic-ai',
+          reasoning: 'Matched & semantically resolved by dedicated Bible-detection AI',
+        };
+      }
+    }
+
+    if (!resolved) {
+      resolved = interpretCueActionLocally(
+        aiCue.rawAction || aiCue.nativeActionType || aiCue.cue,
+        aiCue.cue,
+        installed
+      );
+    }
+
+    return executeResolvedCustomCueAction(resolved, {
+      cueLabel: aiCue.cue,
+      matchedPhrase: aiCue.cue,
+      spokenText,
+      activeChannel,
+      forceLive,
+    });
+  }
+
   async function tryExecuteVoiceCue(
     text: string,
     options: { isInterim: boolean; directParsedRef: boolean; explicitHymnal: boolean }
@@ -814,8 +1559,80 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
         ? activeTrans
         : getPrimaryTranslation();
 
-    // A. Explicit spoken verse jump within the anchored chapter (e.g. "back to verse 5", "verse twelve")
+    // 0. HIGHEST PRIORITY: Active Detection Memory from Cue Manager (uploaded custom Bible book, translation & church cues)
+    const customMatch = cueManagerStore.matchCustomCueInSpeech(text, {
+      isInterim: options.isInterim,
+    });
+    if (customMatch) {
+      const { entry: cueEntry, matchedPhrase } = customMatch;
+      // If the utterance ALSO contains a full explicit Bible reference (e.g. "Open Josh wa 1:8 in NKJV"):
+      // - For switch_translation: switch primaryTranslation smoothly and let step 2 project the exact verse!
+      // - For select_bible_book: let step 2 project the exact parsed chapter:verse instead of chapter 1:1!
+      if (
+        options.directParsedRef &&
+        cueEntry.resolvedAction.type === 'switch_translation' &&
+        cueEntry.resolvedAction.translationCode
+      ) {
+        s.primaryTranslation = cueEntry.resolvedAction.translationCode;
+      } else if (options.directParsedRef && cueEntry.resolvedAction.type === 'select_bible_book') {
+        // Fall through cleanly so step 2 projects the exact book + chapter + verse
+      } else {
+        const execResult = await executeResolvedCustomCueAction(cueEntry.resolvedAction, {
+          cueLabel: cueEntry.cue,
+          matchedPhrase,
+          spokenText: text,
+          activeChannel: s.activeChannel,
+          forceLive: shouldForceLive,
+          isInterim: options.isInterim,
+        });
+        if (execResult.handled) {
+          return execResult;
+        }
+      }
+    }
+
+    // A. Explicit spoken chapter+verse or verse jump within the anchored book/chapter
+    // (e.g. after "Turn to Josh wa", preacher says "chapter 1 verse 8" or "verse 8")
     if (!options.directParsedRef && !options.explicitHymnal && context !== 'hymn' && anchor) {
+      if (/\bchapters?\b/i.test(text)) {
+        const anchoredChapterRef = bibleStore.parseSpokenReference(`${anchor.book} ${text}`);
+        if (anchoredChapterRef && anchoredChapterRef.book === anchor.book) {
+          if (
+            isNavDebounced(
+              `chapjump:${anchoredChapterRef.book}:${anchoredChapterRef.chapter}:${anchoredChapterRef.verse}`
+            )
+          ) {
+            return { handled: true, isScripture: true };
+          }
+          const rec = await bibleStore.lookupVerseVerified(
+            anchoredChapterRef.book,
+            anchoredChapterRef.chapter,
+            anchoredChapterRef.verse,
+            anchorTrans
+          );
+          if (rec) {
+            const slide = await buildScriptureSlideAsync(
+              rec.book,
+              rec.chapter,
+              rec.verse,
+              anchorTrans,
+              dualTrans
+            );
+            if (slide) {
+              slide.scriptureMatchKind = 'reference';
+              slide.similarityScore = 1.0;
+              engine.applySlideToPreviewOrLive(slide, shouldForceLive);
+              store.customVerses = bibleStore.getCustomVerses();
+              return {
+                handled: true,
+                slide,
+                isScripture: true,
+                intent: `Scripture Nav: ${slide.title}`,
+              };
+            }
+          }
+        }
+      }
       const jumpVerse = parseSpokenVerseJump(text);
       if (jumpVerse !== null) {
         if (isNavDebounced(`jump:${anchor.book}:${anchor.chapter}:${jumpVerse}`)) {
@@ -1204,6 +2021,7 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
     const store = engine.getStore();
     res.json({
       serviceState: engine.getState(),
+      liveCaption: getActiveLiveCaption(),
       providers: createProviderRegistry(),
       selectedProviders: store.selectedProviders,
       visualThemes: getAllVisualThemes(store),
@@ -1218,10 +2036,69 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
       schedule: store.schedule,
       dictionary: store.dictionary,
       voiceCueRules: store.voiceCueRules || cloneDefaultVoiceCueRules(),
+      customCueLibrary: cueManagerStore.getState(),
       transcripts: store.transcripts.slice(-80),
       preparedSlides: store.preparedSlides || [],
       uploadedMedia: store.uploadedMedia || [],
     });
+  });
+
+  // Real-time Server-Sent Events stream for Stage Output windows (syncs captions, slides & settings across popups/LAN)
+  router.get('/stage/stream', (req, res) => {
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+
+    const store = engine.getStore();
+    stageStreamClients.add(res);
+    res.write(
+      `event: state\ndata: ${JSON.stringify({
+        serviceState: engine.getState(),
+        visualThemes: getAllVisualThemes(store),
+      })}\n\n`
+    );
+    res.write(`event: caption\ndata: ${JSON.stringify({ liveCaption: getActiveLiveCaption() })}\n\n`);
+
+    const keepAlive = setInterval(() => {
+      if (res.writableEnded || res.destroyed) {
+        clearInterval(keepAlive);
+        stageStreamClients.delete(res);
+        return;
+      }
+      try {
+        res.write(': ping\n\n');
+      } catch {
+        clearInterval(keepAlive);
+        stageStreamClients.delete(res);
+      }
+    }, 20_000);
+
+    req.on('close', () => {
+      clearInterval(keepAlive);
+      stageStreamClients.delete(res);
+    });
+  });
+
+  // Live stage caption relay endpoints (in-memory only, zero disk persistence)
+  router.get('/director/caption', (_req, res) => {
+    res.json({ liveCaption: getActiveLiveCaption() });
+  });
+
+  router.post('/director/caption', (req, res) => {
+    const body = (req.body || {}) as { text?: unknown; isInterim?: unknown };
+    if (body.text === null || body.text === undefined || body.text === '') {
+      setLiveCaption(null);
+      res.json({ ok: true, liveCaption: null });
+      return;
+    }
+    if (typeof body.text !== 'string') {
+      res.status(400).json({ error: 'Caption text must be a string or null' });
+      return;
+    }
+    setLiveCaption({ text: body.text, isInterim: Boolean(body.isInterim) });
+    res.json({ ok: true, liveCaption: getActiveLiveCaption() });
   });
 
   // Update engine mode, autonomy mode, provider registry, or church settings
@@ -1269,6 +2146,11 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
       liveTranscriptionPosition,
       autoBroadcastAnnouncements,
       announcementBroadcastIntervalMin,
+      paraphraseAutoThreshold,
+      backgroundVerificationEnabled,
+      contextualCorrectionEnabled,
+      primaryOfflineSttModelId,
+      secondaryOfflineSttModelId,
     } = req.body as {
       autonomyMode?: AutonomyMode;
       engineMode?: AIEngineMode;
@@ -1311,6 +2193,11 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
       sermonTitle?: string;
       sermonSpeaker?: string;
       ollamaModel?: string;
+      paraphraseAutoThreshold?: number;
+      backgroundVerificationEnabled?: boolean;
+      contextualCorrectionEnabled?: boolean;
+      primaryOfflineSttModelId?: string;
+      secondaryOfflineSttModelId?: string;
     };
 
     const s = store.serviceState;
@@ -1322,8 +2209,15 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
     if (primaryTranslation) {
       const canon = canonicalizeTranslation(primaryTranslation);
       if (canon) {
+        const changedTrans = canon.toLowerCase() !== (s.primaryTranslation || '').toLowerCase();
         s.primaryTranslation = canon;
         s.lastAutoTranslationNote = null;
+        if (changedTrans && s.liveSlide?.type === 'scripture') {
+          void switchBibleTranslation(canon, { forceLive: true, updatePrimary: false }).then(() => {
+            liveTickVersion++;
+            notifyStageStateChanged();
+          }).catch(() => {});
+        }
       }
     }
     if (secondaryTranslation) {
@@ -1331,6 +2225,28 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
       if (canon) s.secondaryTranslation = canon;
     }
     if (typeof dualTranslationEnabled === 'boolean') s.dualTranslationEnabled = dualTranslationEnabled;
+    if (typeof paraphraseAutoThreshold === 'number' && Number.isFinite(paraphraseAutoThreshold)) {
+      s.paraphraseAutoThreshold = Math.round(Math.max(0.65, Math.min(0.95, paraphraseAutoThreshold)) * 100) / 100;
+      liveTickVersion++;
+    }
+    if (typeof backgroundVerificationEnabled === 'boolean') {
+      s.backgroundVerificationEnabled = backgroundVerificationEnabled;
+      transcriptManager.setConfig({ backgroundVerificationActive: backgroundVerificationEnabled });
+      liveTickVersion++;
+    }
+    if (typeof contextualCorrectionEnabled === 'boolean') {
+      s.contextualCorrectionEnabled = contextualCorrectionEnabled;
+      transcriptManager.setConfig({ contextualCorrectionActive: contextualCorrectionEnabled });
+      liveTickVersion++;
+    }
+    if (typeof primaryOfflineSttModelId === 'string' && primaryOfflineSttModelId.trim()) {
+      s.primaryOfflineSttModelId = primaryOfflineSttModelId.trim().slice(0, 80);
+      transcriptManager.setConfig({ primaryEngine: s.primaryOfflineSttModelId });
+    }
+    if (typeof secondaryOfflineSttModelId === 'string' && secondaryOfflineSttModelId.trim()) {
+      s.secondaryOfflineSttModelId = secondaryOfflineSttModelId.trim().slice(0, 80);
+      transcriptManager.setConfig({ standbyEngine: s.secondaryOfflineSttModelId });
+    }
     if (typeof blackout === 'boolean') s.blackout = blackout;
     if (typeof clearTextOnly === 'boolean') s.clearTextOnly = clearTextOnly;
     if (typeof lowerThirdMode === 'boolean') s.lowerThirdMode = lowerThirdMode;
@@ -1485,13 +2401,24 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
 
     s.sermonModeActive = computeSermonModeActive(s);
     engine.persist();
+    notifyStageStateChanged();
+    if (typeof showLiveTranscriptionOnStage === 'boolean' && !showLiveTranscriptionOnStage) {
+      broadcastStageEvent('caption', { liveCaption: null });
+    } else if (typeof showLiveTranscriptionOnStage === 'boolean' && showLiveTranscriptionOnStage) {
+      broadcastStageEvent('caption', { liveCaption: getActiveLiveCaption() });
+    }
     res.json({ serviceState: s, selectedProviders: store.selectedProviders, sermon: store.sermon });
+  });
+
+  // Safe read-only .env status summary (NEVER returns secret API key values)
+  router.get('/settings/env-status', (_req, res) => {
+    res.json(getEnvStatusSummary());
   });
 
   // Hot-reload allowlisted variables from local .env without restarting
   router.post('/settings/reload-env', (_req, res) => {
     const result = reloadAiEnv();
-    res.json(result);
+    res.json({ ...result, envStatus: getEnvStatusSummary() });
   });
 
   // Live probe of local offline open-source AI runtimes (Ollama, SD Forge, ComfyUI, Whisper)
@@ -1528,6 +2455,7 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
       return;
     }
     engine.persist();
+    notifyStageStateChanged();
     res.json({
       serviceState: engine.getState(),
       translation: result.translation,
@@ -1631,6 +2559,7 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
     }
 
     engine.persist();
+    notifyStageStateChanged();
     res.json({
       serviceState: s,
       slide: liveSlide,
@@ -2098,6 +3027,139 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
     res.json({ ok: true, config: saved.config, status });
   });
 
+  // Multi-model Registry (Online API + Offline), Supervisor Telemetry & Resource Health
+  router.get('/ai/models/registry', async (_req, res) => {
+    const local = await getLocalOpenSourceStatus().catch(() => null);
+    const hasGemini = isGeminiConfigured();
+    const models = offlineModelRegistry.list({
+      ollamaRunning: local?.ollama.running,
+      ollamaModels: local?.ollama.models,
+      sdRunning: local?.stableDiffusion.running,
+      onlineConfigured: {
+        'gemini-3.5-transcribe-live': hasGemini,
+        'gemini-4-live': hasGemini,
+        'gemini-3.5-transcribe': hasGemini,
+        'openai-whisper': isOpenAIConfigured(),
+        'deepgram-nova': isDeepgramConfigured(),
+        'assemblyai-streaming': isAssemblyAIConfigured(),
+        'azure-ai-speech': isAzureConfigured(),
+      },
+    });
+    res.json({
+      models,
+      supervisor: transcriptManager.getStatus(),
+      resources: getResourceHealthSnapshot(),
+    });
+  });
+
+  router.patch('/ai/models/registry/:id', (req, res) => {
+    const { id } = req.params;
+    const { enabled, role } = req.body as { enabled?: boolean; role?: 'primary' | 'secondary' | 'background' | 'disabled' };
+    const updated = offlineModelRegistry.updateModel(id, { enabled, role });
+    if (!updated) {
+      res.status(404).json({ error: 'Model entry not found in registry' });
+      return;
+    }
+    if (updated.type === 'stt' && !isOnlineApiModelId(updated.id)) {
+      const s = engine.getState();
+      if (updated.role === 'primary') {
+        s.primaryOfflineSttModelId = updated.id;
+        transcriptManager.setConfig({ primaryEngine: updated.id });
+      } else if (updated.role === 'secondary') {
+        s.secondaryOfflineSttModelId = updated.id;
+        transcriptManager.setConfig({ standbyEngine: updated.id });
+      }
+      engine.persist();
+    }
+    res.json({ model: updated, models: offlineModelRegistry.list(), supervisor: transcriptManager.getStatus() });
+  });
+
+  router.post('/ai/models/registry', (req, res) => {
+    const created = offlineModelRegistry.addCustomModel(req.body || {});
+    if (!created) {
+      res.status(400).json({ error: 'Valid name and type are required to register a model.' });
+      return;
+    }
+    res.status(201).json({ model: created, models: offlineModelRegistry.list() });
+  });
+
+  router.get('/supervisor/status', (_req, res) => {
+    res.json({
+      supervisor: transcriptManager.getStatus(),
+      resources: getResourceHealthSnapshot(),
+    });
+  });
+
+  router.post('/supervisor/event', (req, res) => {
+    const body = (req.body || {}) as {
+      kind?: 'failover' | 'heartbeat' | 'buffer';
+      fromEngine?: string;
+      toEngine?: string;
+      reason?: string;
+      recoveredFromMs?: number;
+      replayedChunks?: number;
+      durationMs?: number;
+      activeEngine?: string;
+      standbyEngine?: string | null;
+      bufferDurationSec?: number;
+      bufferChunkCount?: number;
+      lastConfirmedAudioMs?: number;
+      latencyMs?: number;
+    };
+    if (typeof body.bufferDurationSec === 'number' || typeof body.bufferChunkCount === 'number') {
+      transcriptManager.recordBufferStats({
+        durationSec: body.bufferDurationSec,
+        chunkCount: body.bufferChunkCount,
+      });
+    }
+    if (body.kind === 'failover' && body.fromEngine && body.toEngine) {
+      const ev = transcriptManager.recordFailoverEvent({
+        fromEngine: String(body.fromEngine).slice(0, 64),
+        toEngine: String(body.toEngine).slice(0, 64),
+        reason: String(body.reason || 'Engine failover').slice(0, 180),
+        recoveredFromMs: typeof body.recoveredFromMs === 'number' ? Math.round(body.recoveredFromMs) : undefined,
+        replayedChunks: typeof body.replayedChunks === 'number' ? Math.round(body.replayedChunks) : undefined,
+        durationMs: typeof body.durationMs === 'number' ? Math.round(body.durationMs) : undefined,
+      });
+      offlineModelRegistry.setRuntimeStatus(body.fromEngine, 'degraded');
+      offlineModelRegistry.setRuntimeStatus(body.toEngine, 'active');
+      res.json({ ok: true, event: ev, supervisor: transcriptManager.getStatus() });
+      return;
+    }
+    if (body.activeEngine) {
+      transcriptManager.setConfig({
+        activeEngine: String(body.activeEngine).slice(0, 64),
+        standbyEngine: body.standbyEngine === null ? null : typeof body.standbyEngine === 'string' ? body.standbyEngine.slice(0, 64) : undefined,
+      });
+      offlineModelRegistry.setRuntimeStatus(body.activeEngine, 'active');
+    }
+    if (typeof body.lastConfirmedAudioMs === 'number') {
+      transcriptManager.recordConfirmedAudio(body.lastConfirmedAudioMs, body.latencyMs, body.activeEngine);
+      if (body.activeEngine && typeof body.latencyMs === 'number') {
+        offlineModelRegistry.recordLatency(body.activeEngine, body.latencyMs);
+      }
+    }
+    res.json({ ok: true, supervisor: transcriptManager.getStatus(), resources: getResourceHealthSnapshot() });
+  });
+
+  router.post('/ai/contextual-check', async (req, res) => {
+    const { text, contextTail, allowOllama } = req.body as {
+      text?: string;
+      contextTail?: string;
+      allowOllama?: boolean;
+    };
+    if (!text || !text.trim()) {
+      res.status(400).json({ error: 'text is required' });
+      return;
+    }
+    const result = await runAsyncContextualCorrection({
+      text: text.trim(),
+      contextTail,
+      allowOllama: allowOllama !== false,
+    });
+    res.json({ result });
+  });
+
   // Stream-upload downloaded Ollama or Stable Diffusion installer/model file (browser/web fallback up to 512 MB)
   router.post('/ai/local-upload', (req, res) => {
     const rawTool = typeof req.query.tool === 'string' ? req.query.tool : '';
@@ -2295,10 +3357,14 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
     }
   });
 
-  // In-place transcript text refinement from background accent-sensitive Whisper pass
+  // Non-destructive transcript refinement from background accent-sensitive Whisper or secondary pass
   router.patch('/transcripts/:id', (req, res) => {
     const { id } = req.params;
-    const { text } = req.body as { text?: string };
+    const { text, engineId, confidence } = req.body as {
+      text?: string;
+      engineId?: string;
+      confidence?: number;
+    };
     const clean = typeof text === 'string' ? text.trim() : '';
     if (!clean) {
       res.status(400).json({ error: 'Missing text' });
@@ -2310,9 +3376,18 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
       res.status(404).json({ error: 'Transcript entry not found' });
       return;
     }
-    entry.text = clean;
+    const mergeResult = transcriptManager.applyRefinement(entry, clean, {
+      engineId: typeof engineId === 'string' ? engineId.slice(0, 64) : 'faster-whisper-large-v3-turbo',
+      confidence: typeof confidence === 'number' && Number.isFinite(confidence) ? confidence : 0.9,
+    });
+    if (store.serviceState.contextualCorrectionEnabled !== false) {
+      const ctxCheck = runDeterministicContextualCorrection(entry.text);
+      if (ctxCheck.changed) {
+        transcriptManager.applyContextualCorrection(entry, ctxCheck.correctedText, ctxCheck.reason);
+      }
+    }
     engine.persist();
-    res.json({ entry });
+    res.json({ entry: mergeResult.entry, updated: mergeResult.updated });
   });
 
   // Projection controls (Send preview to live, push slide to preview/live, dismiss queue)
@@ -2321,6 +3396,7 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
     const s = engine.getState();
     if (!slide) {
       engine.promotePreviewToLive();
+      notifyStageStateChanged();
     } else {
       const safeSlide = sanitizeProjectionSlide(slide);
       if (target === 'preview') {
@@ -2328,6 +3404,7 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
         engine.persist();
       } else {
         engine.applySlideToPreviewOrLive(safeSlide, true);
+        notifyStageStateChanged();
       }
     }
     res.json({ serviceState: engine.getState() });
@@ -2356,9 +3433,12 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
     }
 
     const store = engine.getStore();
-    const dictHints = store.dictionary.map((d) => `${d.term} (${d.pronunciationHint})`).join('; ');
+    const baseDictHints = store.dictionary.map((d) => `${d.term} (${d.pronunciationHint})`);
+    const customCueHints = cueManagerStore.getSttVocabularyHints(40);
+    const dictHints = [...baseDictHints, ...customCueHints].join('; ');
     const preferred = modelId || store.selectedProviders.transcription;
 
+    const startedAt = Date.now();
     try {
       const result = await transcribeAudioWithFailover({
         audioBase64,
@@ -2369,7 +3449,11 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
         engineMode: store.serviceState.engineMode,
         preferredModelId: preferred,
       });
+      const latencyMs = Date.now() - startedAt;
       if (!result.ok) {
+        for (const failedId of result.triedProviderIds || []) {
+          offlineModelRegistry.setRuntimeStatus(failedId, 'degraded');
+        }
         res.status(result.status).json({
           error: result.error,
           allOnlineFailed: result.allOnlineFailed,
@@ -2378,11 +3462,24 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
         });
         return;
       }
+      offlineModelRegistry.recordLatency(result.providerId, latencyMs);
+      offlineModelRegistry.setRuntimeStatus(result.providerId, 'active');
+      if (result.failedFromProviderId) {
+        offlineModelRegistry.setRuntimeStatus(result.failedFromProviderId, 'degraded');
+        transcriptManager.recordFailoverEvent({
+          fromEngine: result.failedFromProviderId,
+          toEngine: result.providerId,
+          reason: result.failoverNote || 'Online API failover',
+          durationMs: latencyMs,
+        });
+      }
       res.json({
         transcript: result.transcript,
         providerUsed: result.providerUsed,
         providerId: result.providerId,
         failoverNote: result.failoverNote,
+        failedFromProviderId: result.failedFromProviderId,
+        latencyMs,
       });
     } catch (err) {
       const mapped = extractGeminiErrorMessage(err);
@@ -2393,25 +3490,83 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
   async function runInstantAnalysis(
     text: string,
     channel?: AudioChannelRole,
-    language?: string
+    language?: string,
+    meta?: { startMs?: number; endMs?: number; engineId?: string; confidence?: number; latencyMs?: number }
   ) {
     const store = engine.getStore();
     const activeChannel = channel || store.serviceState.activeChannel;
     const timestamp = new Date().toISOString();
+
+    const rawTrimmed = text.trim();
+    const dedup = transcriptManager.deduplicateIncoming(store.transcripts, rawTrimmed, {
+      startMs: meta?.startMs,
+      endMs: meta?.endMs,
+    });
+    const effectiveRaw = dedup.text || rawTrimmed;
+
+    // Non-destructive contextual theological & Nigerian-English homophone check (<2ms offline)
+    const ctxEnabled = store.serviceState.contextualCorrectionEnabled !== false;
+    const ctxResult = ctxEnabled ? runDeterministicContextualCorrection(effectiveRaw) : null;
+    if (ctxResult?.changed) {
+      text = ctxResult.correctedText;
+    } else if (dedup.text) {
+      text = dedup.text;
+    }
 
     const entry: TranscriptEntry = {
       id: `tr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       timestamp,
       channel: activeChannel,
       language: language || 'English',
-      text: text.trim(),
+      text: effectiveRaw,
+      rawText: rawTrimmed,
+      contextualCorrection: ctxResult?.changed ? ctxResult.correctedText : undefined,
+      correctionReason: ctxResult?.changed ? ctxResult.reason : undefined,
+      engineId: meta?.engineId,
+      confidence: typeof meta?.confidence === 'number' ? meta.confidence : undefined,
+      startMs: typeof meta?.startMs === 'number' ? Math.round(meta.startMs) : undefined,
+      endMs: typeof meta?.endMs === 'number' ? Math.round(meta.endMs) : undefined,
+      segmentStatus: meta?.confidence && meta.confidence >= 0.85 ? 'confirmed' : 'provisional',
       isFinal: true,
     };
 
-    store.transcripts.push(entry);
-    if (store.transcripts.length > 250) {
-      store.transcripts = store.transcripts.slice(-250);
+    if (typeof meta?.endMs === 'number') {
+      transcriptManager.recordConfirmedAudio(meta.endMs, meta.latencyMs, meta.engineId);
     }
+
+    if (dedup.text) {
+      store.transcripts.push(entry);
+      if (store.transcripts.length > 250) {
+        store.transcripts = store.transcripts.slice(-250);
+      }
+    }
+
+    // Fire-and-forget async Ollama contextual verification when enabled and hardware allows
+    if (ctxEnabled && dedup.text && store.serviceState.engineMode === 'offline') {
+      const tail = store.transcripts.slice(-4, -1).map((t) => t.text).join(' ');
+      void runAsyncContextualCorrection({
+        text: effectiveRaw,
+        contextTail: tail,
+        allowOllama: true,
+      }).then((asyncCtx) => {
+        if (asyncCtx.changed && asyncCtx.engineUsed.startsWith('ollama:')) {
+          transcriptManager.applyContextualCorrection(entry, asyncCtx.correctedText, asyncCtx.reason);
+          engine.persist();
+        }
+      }).catch(() => {});
+    }
+
+    // Apply custom Cue Manager phonetic normalization (e.g. "josh wa" -> "Joshua", "chapta" -> "chapter")
+    // BEFORE Bible reference parsing so spoken mishearings immediately parse as canonical Bible references!
+    const customNorm = cueManagerStore.normalizeSpokenTextWithCustomCues(text);
+    const normalizedText = customNorm.changed ? customNorm.text : text;
+    if (customNorm.changed && !entry.contextualCorrection) {
+      entry.contextualCorrection = normalizedText;
+      entry.correctionReason = `Cue Manager phonetic match (${customNorm.appliedRules
+        .map((r) => `${r.from} → ${r.to}`)
+        .join(', ')})`;
+    }
+    text = normalizedText;
 
     const lowerText = text.toLowerCase();
     const explicitHymnal = hasExplicitHymnalKeyword(text);
@@ -2727,15 +3882,21 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
 
     let verifiedScriptureSlide: ProjectionSlide | null = null;
     if (parsedRef) {
-      const inferredFromRefLine = !parsedRef.translation
-        ? maybeAutoSwitchTranslationFromWording(
-            text,
-            parsedRef.book,
-            parsedRef.chapter,
-            parsedRef.verse
-          )
-        : null;
-      const primaryTrans = parsedRef.translation || inferredFromRefLine || getPrimaryTranslation();
+      const customCueTrans = cueManagerStore.resolveCustomTranslationInUtterance(text);
+      if (customCueTrans) {
+        store.serviceState.primaryTranslation = customCueTrans;
+      }
+      const inferredFromRefLine =
+        !parsedRef.translation && !customCueTrans
+          ? maybeAutoSwitchTranslationFromWording(
+              text,
+              parsedRef.book,
+              parsedRef.chapter,
+              parsedRef.verse
+            )
+          : null;
+      const primaryTrans =
+        customCueTrans || parsedRef.translation || inferredFromRefLine || getPrimaryTranslation();
       const dualTrans = getDualTranslation();
       verifiedScriptureSlide = await buildScriptureSlideAsync(
         parsedRef.book,
@@ -2998,7 +4159,10 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
             store.serviceState.autonomyMode === 'autonomous' &&
             shouldAutoProjectBibleQuote(quoteMatches, {
               sermonModeActive,
-              threshold: PARAPHRASE_AUTO_THRESHOLD,
+              threshold:
+                typeof store.serviceState.paraphraseAutoThreshold === 'number'
+                  ? store.serviceState.paraphraseAutoThreshold
+                  : PARAPHRASE_AUTO_THRESHOLD,
             })
           ) {
             engine.applySlideToPreviewOrLive(topSlide, true);
@@ -3171,14 +4335,19 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
    */
   router.post('/analyze/interim', async (req, res) => {
     const started = Date.now();
-    const { text, channel } = req.body as {
+    const { text, channel, skipCaption } = req.body as {
       text: string;
       channel?: AudioChannelRole;
+      skipCaption?: boolean;
     };
     const clean = (text || '').trim();
     if (!clean || clean.length < 4) {
       res.json({ matched: false, latencyMs: Date.now() - started });
       return;
+    }
+
+    if (!skipCaption && engine.getState().showLiveTranscriptionOnStage) {
+      setLiveCaption({ text: clean, isInterim: true });
     }
 
     const store = engine.getStore();
@@ -3197,15 +4366,21 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
     let changed = false;
     let matchedTitle = '';
 
-    // 1. Explicit spoken Bible reference in partial speech (e.g. "John 3:16" / "Romans chapter 8 verse 28")
-    const parsedRef = bibleStore.parseSpokenReference(clean);
+    // 1. Apply Cue Manager phonetic normalizer (e.g. "josh wa" -> "Joshua") before parsing Bible refs in interim speech
+    const interimNorm = cueManagerStore.normalizeSpokenTextWithCustomCues(clean);
+    const effectiveClean = interimNorm.changed ? interimNorm.text : clean;
+    const parsedRef = bibleStore.parseSpokenReference(effectiveClean);
     if (parsedRef) {
-      const sig = `ref:${parsedRef.book}:${parsedRef.chapter}:${parsedRef.verse}:${parsedRef.translation || ''}`;
+      const customInterimTrans = cueManagerStore.resolveCustomTranslationInUtterance(clean);
+      if (customInterimTrans) {
+        store.serviceState.primaryTranslation = customInterimTrans;
+      }
+      const sig = `ref:${parsedRef.book}:${parsedRef.chapter}:${parsedRef.verse}:${customInterimTrans || parsedRef.translation || ''}`;
       if (sig === lastInterimSig && Date.now() - lastInterimAt < 2500) {
         res.json({ matched: false, deduplicated: true, latencyMs: Date.now() - started });
         return;
       }
-      const primaryTrans = parsedRef.translation || getPrimaryTranslation();
+      const primaryTrans = customInterimTrans || parsedRef.translation || getPrimaryTranslation();
       const slide = await buildScriptureSlideAsync(
         parsedRef.book,
         parsedRef.chapter,
@@ -3337,7 +4512,10 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
                 store.serviceState.autonomyMode === 'autonomous' &&
                 shouldAutoProjectBibleQuote(quoteMatches, {
                   sermonModeActive,
-                  threshold: PARAPHRASE_AUTO_THRESHOLD,
+                  threshold:
+                    typeof store.serviceState.paraphraseAutoThreshold === 'number'
+                      ? store.serviceState.paraphraseAutoThreshold
+                      : PARAPHRASE_AUTO_THRESHOLD,
                 })
               ) {
                 engine.applySlideToPreviewOrLive(builtSlides[0], true);
@@ -3374,6 +4552,7 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
 
     if (changed) {
       engine.persist();
+      notifyStageStateChanged();
     }
     res.json({
       matched: changed,
@@ -3388,17 +4567,32 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
    * Never blocks on cloud LLM calls so verses, lyrics, hymns, and commands fire immediately.
    */
   router.post('/analyze/instant', async (req, res) => {
-    const { text, channel, language } = req.body as {
+    const { text, channel, language, startMs, endMs, engineId, confidence, latencyMs } = req.body as {
       text: string;
       channel?: AudioChannelRole;
       language?: string;
+      startMs?: number;
+      endMs?: number;
+      engineId?: string;
+      confidence?: number;
+      latencyMs?: number;
     };
     if (!text || !text.trim()) {
       res.status(400).json({ error: 'Transcript text is required' });
       return;
     }
 
-    const result = await runInstantAnalysis(text, channel, language);
+    if (engine.getState().showLiveTranscriptionOnStage) {
+      setLiveCaption({ text: text.trim(), isInterim: false });
+    }
+    const result = await runInstantAnalysis(text, channel, language, {
+      startMs,
+      endMs,
+      engineId,
+      confidence,
+      latencyMs,
+    });
+    notifyStageStateChanged();
     res.json({
       entry: result.entry,
       serviceState: result.serviceState,
@@ -3514,6 +4708,9 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
       .map((t) => `[${t.channel}] ${t.text}`)
       .join('\n');
     const dictionaryList = store.dictionary.map((d) => d.term).join(', ');
+    const customCuePromptBlock = cueManagerStore.buildDetectionSystemInstructionBlock(
+      bibleStore.getTranslations()
+    );
 
     try {
       const interaction = await withTimeout(
@@ -3529,7 +4726,7 @@ CRITICAL POLICIES:
 3. HIGHEST-PROBABILITY BIBLE QUOTES (VERBATIM & NEAR-VERBATIM): Whenever the speaker quotes, nearly quotes, paraphrases, or alludes to ANY Bible verse WITHOUT stating the book/chapter/verse, return up to 3 candidate references in suggestedScriptures sorted strictly from highest to lowest probability (with calibrated confidence 0.0–1.0), and put the #1 highest-probability canonical verse in scriptureReference with isImplicitQuote=true.
 4. LIVE SERMON KEY POINTS, PUNCHLINES & GRAMMAR POLICY: Whenever the preacher shares a clear teaching point, numbered point, memorable punchline, or takeaway, paraphrase or polish it into ONE grammatically complete, meaningful, stand-alone declarative sentence (8–24 words, proper punctuation, zero fillers like "um/you know", zero dangling fragments or stage directions) in sermonPoint.takeaway / sermonPoint.outlineTitle and/or sermonPoint.verbatimQuote. Only set quoteType='verbatim' if verbatimQuote matches the speaker's actual words; otherwise set quoteType='punchline' (memorable rhetorical line), 'key_point', or 'ai_summary'.
 5. SPEAKER & CHURCH DETECTION: If the speaker introduces themselves or is introduced by name (e.g. "My name is Pastor..."), set detectedSpeakerName. If a church/ministry name is explicitly announced, set detectedChurchName. Otherwise omit them.
-6. Recognize West African / Nigerian / International church expressions, accents, code-switching, and local names. Vocabulary hints: ${dictionaryList}.`,
+6. Recognize West African / Nigerian / International church expressions, accents, code-switching, and local names. Vocabulary hints: ${dictionaryList}.${customCuePromptBlock}`,
           input: `Current Service State:
 - Stage: ${store.serviceState.currentStage}
 - Active Channel: ${activeChannel}
@@ -3625,6 +4822,25 @@ Latest Utterance (${activeChannel}):
                     required: ['title', 'summary'],
                   },
                 },
+                matchedCustomCue: {
+                  type: 'object',
+                  properties: {
+                    cue: { type: 'string' },
+                    rawAction: { type: 'string' },
+                    nativeActionType: { type: 'string' },
+                    translationCode: { type: 'string' },
+                    book: { type: 'string' },
+                    chapter: { type: 'integer' },
+                    verse: { type: 'integer' },
+                    listeningMode: { type: 'string' },
+                    serviceStage: { type: 'string' },
+                    autonomyMode: { type: 'string' },
+                    hymnQuery: { type: 'string' },
+                    bannerTitle: { type: 'string' },
+                    bannerBody: { type: 'string' },
+                  },
+                  required: ['cue'],
+                },
                 liveSummaryUpdate: { type: 'string' },
               },
             },
@@ -3638,6 +4854,17 @@ Latest Utterance (${activeChannel}):
 
       const analysis = JSON.parse(interaction.output_text || '{}') as StructuredTranscriptAnalysis;
       const entry = entryId ? store.transcripts.find((t) => t.id === entryId) : undefined;
+
+      if (analysis.matchedCustomCue?.cue) {
+        const aiCueRes = await executeAiMatchedCustomCue(
+          analysis.matchedCustomCue,
+          text,
+          activeChannel
+        );
+        if (aiCueRes.handled && entry && aiCueRes.intent) {
+          entry.detectedIntent = aiCueRes.intent;
+        }
+      }
 
       applyDetectedSpeakerAndChurch(text, analysis.detectedSpeakerName, analysis.detectedChurchName);
 
@@ -3967,6 +5194,9 @@ Latest Utterance (${activeChannel}):
       .join('\n');
 
     const dictionaryList = store.dictionary.map((d) => d.term).join(', ');
+    const customCuePromptBlock = cueManagerStore.buildDetectionSystemInstructionBlock(
+      bibleStore.getTranslations()
+    );
 
     try {
       const interaction = await ai.interactions.create({
@@ -3978,7 +5208,7 @@ CRITICAL POLICIES:
 1. NEVER invent or fabricate Bible verse text or song lyrics. Only output book/chapter/verse references or song identifiers.
 2. STRICT HYMNAL GUARD: Do NOT suggest or quote hymns or hymnal wordings unless the speaker explicitly says "hymn", "hymnal", "hymnbook", "Sacred Songs and Solos", or "S.S & S" ("SS&S"). Focus strictly on Bible passages and sermon key points.
 3. FAITHFUL QUOTATION POLICY: Only set quoteType='verbatim' if the verbatimQuote matches the speaker's actual words in the transcript. If you synthesize a teaching point or summarize, set quoteType='key_point' or 'ai_summary'.
-4. Recognize West African / Nigerian / International church expressions, code-switching, and local names. Vocabulary hints: ${dictionaryList}.`,
+4. Recognize West African / Nigerian / International church expressions, code-switching, and local names. Vocabulary hints: ${dictionaryList}.${customCuePromptBlock}`,
         input: `Current Service State:
 - Stage: ${store.serviceState.currentStage}
 - Active Channel: ${activeChannel}
@@ -4063,6 +5293,25 @@ Latest Utterance (${activeChannel}):
                   targetArg: { type: 'string' },
                 },
               },
+              matchedCustomCue: {
+                type: 'object',
+                properties: {
+                  cue: { type: 'string' },
+                  rawAction: { type: 'string' },
+                  nativeActionType: { type: 'string' },
+                  translationCode: { type: 'string' },
+                  book: { type: 'string' },
+                  chapter: { type: 'integer' },
+                  verse: { type: 'integer' },
+                  listeningMode: { type: 'string' },
+                  serviceStage: { type: 'string' },
+                  autonomyMode: { type: 'string' },
+                  hymnQuery: { type: 'string' },
+                  bannerTitle: { type: 'string' },
+                  bannerBody: { type: 'string' },
+                },
+                required: ['cue'],
+              },
               liveSummaryUpdate: { type: 'string' },
             },
           },
@@ -4070,6 +5319,17 @@ Latest Utterance (${activeChannel}):
       }, { timeout: 12_000 });
 
       const analysis = JSON.parse(interaction.output_text || '{}') as StructuredTranscriptAnalysis;
+
+      if (analysis.matchedCustomCue?.cue) {
+        const aiCueRes = await executeAiMatchedCustomCue(
+          analysis.matchedCustomCue,
+          text,
+          activeChannel
+        );
+        if (aiCueRes.handled && aiCueRes.intent) {
+          entry.detectedIntent = aiCueRes.intent;
+        }
+      }
 
       // Apply Stage Transition with Stability Hysteresis
       if (analysis.detectedStage && typeof analysis.stageConfidence === 'number') {
@@ -4339,9 +5599,15 @@ Latest Utterance (${activeChannel}):
       return;
     }
 
-    const parsed = bibleStore.parseSpokenReference(command);
+    const cmdCueNorm = cueManagerStore.normalizeSpokenTextWithCustomCues(command);
+    const effectiveCommand = cmdCueNorm.changed ? cmdCueNorm.text : command;
+    const parsed = bibleStore.parseSpokenReference(effectiveCommand);
     if (parsed) {
-      const targetTrans = parsed.translation || getPrimaryTranslation();
+      const customCueTrans = cueManagerStore.resolveCustomTranslationInUtterance(command);
+      if (customCueTrans) {
+        s.primaryTranslation = customCueTrans;
+      }
+      const targetTrans = customCueTrans || parsed.translation || getPrimaryTranslation();
       const slide = await buildScriptureSlideAsync(
         parsed.book,
         parsed.chapter,
@@ -4358,6 +5624,26 @@ Latest Utterance (${activeChannel}):
       }
     }
 
+    const customCmdMatch = cueManagerStore.matchCustomCueInSpeech(command);
+    if (customCmdMatch) {
+      const exec = await executeResolvedCustomCueAction(customCmdMatch.entry.resolvedAction, {
+        cueLabel: customCmdMatch.entry.cue,
+        matchedPhrase: customCmdMatch.matchedPhrase,
+        spokenText: command,
+        activeChannel: s.activeChannel,
+        forceLive: true,
+        skipDebounce: true,
+      });
+      if (exec.handled) {
+        engine.persist();
+        res.json({
+          message: exec.intent || `Executed custom cue "${customCmdMatch.entry.cue}".`,
+          serviceState: engine.getState(),
+        });
+        return;
+      }
+    }
+
     const cmdTransSwitch = parseSpokenTranslationSwitch(command);
     if (cmdTransSwitch) {
       const switched = await switchBibleTranslation(cmdTransSwitch.translation, {
@@ -4367,9 +5653,7 @@ Latest Utterance (${activeChannel}):
       if (switched) {
         engine.persist();
         res.json({
-          message: switched.fallbackUsed
-            ? `Primary translation set to ${switched.translation} (using local fallback until ${switched.translation} is imported).`
-            : `Switched primary Bible translation to ${switched.translation}.`,
+          message: `Switched primary Bible translation to ${switched.translation}.`,
           serviceState: engine.getState(),
         });
         return;
@@ -4407,11 +5691,15 @@ Latest Utterance (${activeChannel}):
     }
 
     try {
+      const customCuePromptBlock = cueManagerStore.buildDetectionSystemInstructionBlock(
+        bibleStore.getTranslations()
+      );
       const interaction = await ai.interactions.create({
         model: 'gemini-4-hydrogen',
         system_instruction: `You interpret natural-language church media director commands.
 Available visual theme IDs: ${getAllVisualThemes(engine.getStore()).map((t) => `${t.id} (${t.name})`).join(', ')}.
-Available featured songs: ${songStore.getFeaturedSongs(40).map((sg) => `${sg.id}: ${sg.title}`).join('; ')}.`,
+Available featured songs: ${songStore.getFeaturedSongs(40).map((sg) => `${sg.id}: ${sg.title}`).join('; ')}.
+Available offline Bible translations: ${bibleStore.getTranslations().join(', ')}.${customCuePromptBlock}`,
         input: `Director Command: "${command}"
 Current Live Slide: ${s.liveSlide.type} - ${s.liveSlide.title}
 Current Stage: ${s.currentStage}`,
@@ -4686,9 +5974,240 @@ Current Stage: ${s.currentStage}`,
 
   // Verified Bible Search, Offline Pack Cache & Import
   router.post('/bible/search', async (req, res) => {
-    const { query, translation } = req.body as { query: string; translation?: string };
-    const results = await bibleStore.searchByTextOrPhraseAsync(query || '', translation || 'KJV', 12);
-    res.json({ results });
+    try {
+      const { query, translation } = (req.body || {}) as { query?: string; translation?: string };
+      const results = await bibleStore.searchByTextOrPhraseAsync(query || '', translation || 'KJV', 12);
+      res.json({ results });
+    } catch (err) {
+      res.status(500).json({
+        results: [],
+        error: err instanceof Error ? err.message : 'Scripture search failed',
+      });
+    }
+  });
+
+  // Instant chapter & verse counts for all 66 books (EasyWorship-style interconnected selectors)
+  router.get('/bible/chapters', (req, res) => {
+    const book = typeof req.query.book === 'string' ? req.query.book : 'Genesis';
+    const translation =
+      typeof req.query.translation === 'string' && req.query.translation.trim()
+        ? req.query.translation.trim()
+        : getPrimaryTranslation();
+    const info = bibleStore.getBookChapterStructure(book, translation);
+    res.json(info);
+  });
+
+  // Lookup, Preview, or Project any single Bible verse or verse range (e.g. John 3:16–18) with persistent manual reference tracking
+  router.post('/bible/passage', async (req, res) => {
+    const {
+      book,
+      chapter,
+      verseStart,
+      verseEnd,
+      translation,
+      target,
+      pinManual = true,
+    } = (req.body || {}) as {
+      book?: string;
+      chapter?: number;
+      verseStart?: number;
+      verseEnd?: number;
+      translation?: string;
+      target?: 'lookup' | 'preview' | 'live';
+      pinManual?: boolean;
+    };
+
+    if (!book || typeof book !== 'string') {
+      res.status(400).json({ error: 'Book name is required.' });
+      return;
+    }
+    const ch = Number(chapter);
+    const vStart = Number(verseStart);
+    const vEnd = verseEnd !== undefined ? Number(verseEnd) : vStart;
+    if (!Number.isFinite(ch) || ch < 1 || !Number.isFinite(vStart) || vStart < 1) {
+      res.status(400).json({ error: 'Valid chapter and starting verse are required.' });
+      return;
+    }
+
+    const reqTrans = canonicalizeTranslation(translation) || getPrimaryTranslation();
+    const passage = await bibleStore.lookupPassageRangeVerified(
+      book,
+      ch,
+      vStart,
+      Number.isFinite(vEnd) ? vEnd : vStart,
+      reqTrans
+    );
+    if (!passage) {
+      res.status(404).json({ error: `Could not find ${book} ${ch}:${vStart} in ${reqTrans}.` });
+      return;
+    }
+
+    const dualTrans = getDualTranslation();
+    let secondaryBody: string | undefined;
+    if (dualTrans && dualTrans.toLowerCase() !== passage.translation.toLowerCase()) {
+      const sec = await bibleStore.lookupPassageRangeVerified(
+        passage.book,
+        passage.chapter,
+        passage.verseStart,
+        passage.verseEnd,
+        dualTrans
+      );
+      if (sec) secondaryBody = sec.combinedText;
+    }
+
+    const subtitle =
+      dualTrans && secondaryBody
+        ? `${passage.referenceLabel} · ${passage.translation} + ${dualTrans}`
+        : `${passage.referenceLabel} · ${passage.translation}`;
+
+    const slide: ProjectionSlide = {
+      id: `slide-man-${passage.book}-${passage.chapter}-${passage.verseStart}-${passage.verseEnd}-${Date.now()}`,
+      type: 'scripture',
+      title: passage.referenceLabel,
+      body: passage.combinedText,
+      secondaryBody,
+      subtitle,
+      themeId: 'theme-scripture',
+      verifiedSource: `Manual Bible Selection (${passage.translation})`,
+      confidence: 1.0,
+      similarityScore: 1.0,
+      scriptureMatchKind: 'manual',
+      timestamp: new Date().toISOString(),
+    };
+
+    const s = engine.getState();
+    const mode = target || 'lookup';
+
+    if (pinManual && (mode === 'live' || mode === 'preview')) {
+      engine.recordManualScripture({
+        book: passage.book,
+        chapter: passage.chapter,
+        verseStart: passage.verseStart,
+        verseEnd: passage.verseEnd,
+        translation: passage.translation,
+      });
+    }
+
+    if (mode === 'live') {
+      engine.markManualScriptureStep();
+      engine.applySlideToPreviewOrLive(slide, true);
+      liveTickVersion++;
+      notifyStageStateChanged();
+    } else if (mode === 'preview') {
+      s.previewSlide = slide;
+      engine.persist();
+      notifyStageStateChanged();
+    } else {
+      engine.persist();
+    }
+
+    res.json({
+      passage,
+      slide,
+      serviceState: engine.getState(),
+    });
+  });
+
+  // Instantly return to the operator's persistent manual reference (or a recent manual passage)
+  router.post('/bible/return-manual', async (req, res) => {
+    const s = engine.getState();
+    const {
+      target = 'live',
+      translation,
+      book,
+      chapter,
+      verseStart,
+      verseEnd,
+    } = (req.body || {}) as {
+      target?: 'live' | 'preview';
+      translation?: string;
+      book?: string;
+      chapter?: number;
+      verseStart?: number;
+      verseEnd?: number;
+    };
+
+    const ref =
+      book && Number.isFinite(Number(chapter)) && Number.isFinite(Number(verseStart))
+        ? {
+            book,
+            chapter: Number(chapter),
+            verseStart: Number(verseStart),
+            verseEnd: Number.isFinite(Number(verseEnd)) ? Number(verseEnd) : Number(verseStart),
+            translation: canonicalizeTranslation(translation) || getPrimaryTranslation(),
+          }
+        : s.manualScriptureRef
+        ? {
+            ...s.manualScriptureRef,
+            translation: canonicalizeTranslation(translation) || s.manualScriptureRef.translation,
+          }
+        : null;
+
+    if (!ref) {
+      res.status(404).json({ error: 'No saved manual Bible reference yet. Select a passage first.' });
+      return;
+    }
+
+    const passage = await bibleStore.lookupPassageRangeVerified(
+      ref.book,
+      ref.chapter,
+      ref.verseStart,
+      ref.verseEnd,
+      ref.translation
+    );
+    if (!passage) {
+      res.status(404).json({ error: `Could not load ${ref.book} ${ref.chapter}:${ref.verseStart}.` });
+      return;
+    }
+
+    const dualTrans = getDualTranslation();
+    let secondaryBody: string | undefined;
+    if (dualTrans && dualTrans.toLowerCase() !== passage.translation.toLowerCase()) {
+      const sec = await bibleStore.lookupPassageRangeVerified(
+        passage.book,
+        passage.chapter,
+        passage.verseStart,
+        passage.verseEnd,
+        dualTrans
+      );
+      if (sec) secondaryBody = sec.combinedText;
+    }
+
+    const slide: ProjectionSlide = {
+      id: `slide-ret-${passage.book}-${passage.chapter}-${passage.verseStart}-${passage.verseEnd}-${Date.now()}`,
+      type: 'scripture',
+      title: passage.referenceLabel,
+      body: passage.combinedText,
+      secondaryBody,
+      subtitle: dualTrans && secondaryBody
+        ? `${passage.referenceLabel} · ${passage.translation} + ${dualTrans}`
+        : `${passage.referenceLabel} · ${passage.translation}`,
+      themeId: 'theme-scripture',
+      verifiedSource: `Manual Bible Return (${passage.translation})`,
+      confidence: 1.0,
+      similarityScore: 1.0,
+      scriptureMatchKind: 'manual',
+      timestamp: new Date().toISOString(),
+    };
+
+    engine.recordManualScripture({
+      book: passage.book,
+      chapter: passage.chapter,
+      verseStart: passage.verseStart,
+      verseEnd: passage.verseEnd,
+      translation: passage.translation,
+    });
+
+    if (target === 'preview') {
+      s.previewSlide = slide;
+      engine.persist();
+    } else {
+      engine.markManualScriptureStep();
+      engine.applySlideToPreviewOrLive(slide, true);
+      liveTickVersion++;
+    }
+    notifyStageStateChanged();
+    res.json({ passage, slide, serviceState: engine.getState() });
   });
 
   router.post('/bible/download-pack', async (req, res) => {
@@ -4708,29 +6227,169 @@ Current Stage: ${s.currentStage}`,
     }
   });
 
-  router.post('/bible/import', (req, res) => {
-    const { format, translationName, content } = req.body as {
-      format: 'json' | 'csv' | 'usfm' | 'osis';
-      translationName: string;
-      content: string;
-    };
-    if (!format || !translationName || !content) {
-      res.status(400).json({ error: 'format, translationName, and content are required' });
+  const ALLOWED_BIBLE_IMPORT_FORMATS = new Set([
+    'auto',
+    'json',
+    'xml',
+    'csv',
+    'tsv',
+    'usfm',
+    'osis',
+    'zefania',
+    'usx',
+    'txt',
+  ]);
+  type BibleImportFormat =
+    | 'auto'
+    | 'json'
+    | 'xml'
+    | 'csv'
+    | 'tsv'
+    | 'usfm'
+    | 'osis'
+    | 'zefania'
+    | 'usx'
+    | 'txt';
+
+  function runBibleImport(
+    res: express.Response,
+    params: {
+      format?: string;
+      translationName?: string;
+      content?: string;
+      fileName?: string;
+      replace?: boolean;
+    }
+  ) {
+    const rawFormat = (params.format || 'auto').trim().toLowerCase();
+    const format: BibleImportFormat = ALLOWED_BIBLE_IMPORT_FORMATS.has(rawFormat)
+      ? (rawFormat as BibleImportFormat)
+      : 'auto';
+    const translationName = (params.translationName || '').trim();
+    const content = typeof params.content === 'string' ? params.content : '';
+    const fileName = params.fileName ? params.fileName.slice(0, 200) : undefined;
+    const replace = Boolean(params.replace);
+
+    if (!translationName || !content) {
+      res.status(400).json({ error: 'Translation code and Bible file content are required.' });
       return;
     }
     try {
-      const count = bibleStore.importFromContent(format, translationName, content);
+      const detectedFormat =
+        format === 'auto' ? bibleStore.detectImportFormat(content, fileName) : format;
+      const count = bibleStore.importFromContent(format, translationName, content, fileName, {
+        replace,
+      });
+      const canonicalCode =
+        bibleStore
+          .getTranslations()
+          .find((t) => t.toLowerCase() === translationName.toLowerCase()) ||
+        translationName;
       const store = engine.getStore();
       store.customVerses = bibleStore.getCustomVerses();
+      cueManagerStore.rebindAgainstInstalledTranslations(bibleStore.getTranslations());
       engine.persist();
       res.json({
         importedCount: count,
+        detectedFormat,
+        replaced: replace,
+        translationName: canonicalCode,
         translations: bibleStore.getTranslations(),
         bibleCatalog: bibleStore.getTranslationCatalog(),
         books: bibleStore.getBooks(),
       });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to parse Bible file' });
+    }
+  }
+
+  router.post('/bible/import', (req, res) => {
+    const { format = 'auto', translationName, content, fileName, replace } = req.body as {
+      format?: string;
+      translationName?: string;
+      content?: string;
+      fileName?: string;
+      replace?: boolean;
+    };
+    runBibleImport(res, { format, translationName, content, fileName, replace: Boolean(replace) });
+  });
+
+  router.post(
+    '/bible/import-raw',
+    express.text({ type: () => true, limit: '60mb' }),
+    (req, res) => {
+      const format = typeof req.query.format === 'string' ? req.query.format : 'auto';
+      const translationName =
+        typeof req.query.translationName === 'string' ? req.query.translationName : '';
+      const fileName = typeof req.query.fileName === 'string' ? req.query.fileName : undefined;
+      const replace = req.query.replace === 'true' || req.query.replace === '1';
+      const content = typeof req.body === 'string' ? req.body : '';
+      runBibleImport(res, { format, translationName, content, fileName, replace });
+    }
+  );
+
+  router.patch('/bible/uploaded/:code', (req, res) => {
+    const oldCode = decodeURIComponent(req.params.code || '').trim();
+    const { newCode, name, language } = (req.body || {}) as {
+      newCode?: string;
+      name?: string;
+      language?: string;
+    };
+    if (!oldCode) {
+      res.status(400).json({ error: 'Translation code is required.' });
+      return;
+    }
+    try {
+      const updated = bibleStore.updateUploadedTranslation(oldCode, { newCode, name, language });
+      const store = engine.getStore();
+      if (store.serviceState.primaryTranslation?.toLowerCase() === oldCode.toLowerCase()) {
+        store.serviceState.primaryTranslation = updated.code;
+      }
+      if (store.serviceState.secondaryTranslation?.toLowerCase() === oldCode.toLowerCase()) {
+        store.serviceState.secondaryTranslation = updated.code;
+      }
+      store.customVerses = bibleStore.getCustomVerses();
+      cueManagerStore.rebindAgainstInstalledTranslations(bibleStore.getTranslations());
+      liveTickVersion++;
+      engine.persist();
+      res.json({
+        updated,
+        translations: bibleStore.getTranslations(),
+        bibleCatalog: bibleStore.getTranslationCatalog(),
+        books: bibleStore.getBooks(),
+      });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to update uploaded Bible.' });
+    }
+  });
+
+  router.delete('/bible/uploaded/:code', (req, res) => {
+    const code = decodeURIComponent(req.params.code || '').trim();
+    if (!code) {
+      res.status(400).json({ error: 'Translation code is required.' });
+      return;
+    }
+    try {
+      const result = bibleStore.deleteUploadedTranslation(code);
+      const store = engine.getStore();
+      if (store.serviceState.primaryTranslation?.toLowerCase() === result.deletedCode.toLowerCase()) {
+        store.serviceState.primaryTranslation = 'KJV';
+      }
+      if (store.serviceState.secondaryTranslation?.toLowerCase() === result.deletedCode.toLowerCase()) {
+        store.serviceState.secondaryTranslation = 'WEB';
+      }
+      store.customVerses = bibleStore.getCustomVerses();
+      cueManagerStore.rebindAgainstInstalledTranslations(bibleStore.getTranslations());
+      liveTickVersion++;
+      engine.persist();
+      res.json({
+        ...result,
+        translations: bibleStore.getTranslations(),
+        bibleCatalog: bibleStore.getTranslationCatalog(),
+        books: bibleStore.getBooks(),
+      });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to delete uploaded Bible.' });
     }
   });
 
@@ -4843,6 +6502,7 @@ Current Stage: ${s.currentStage}`,
       );
     }
     engine.persist();
+    if (status === 'projected') notifyStageStateChanged();
     res.json({ announcement: target, announcements: store.announcements, serviceState: store.serviceState });
   });
 
@@ -4883,6 +6543,7 @@ Current Stage: ${s.currentStage}`,
       );
     }
     engine.persist();
+    if (status === 'projected') notifyStageStateChanged();
     res.json({ quote: q, sermon: store.sermon, serviceState: store.serviceState });
   });
 
@@ -4995,6 +6656,7 @@ Current Stage: ${s.currentStage}`,
 
     res.json({
       serviceState: engine.getState(),
+      liveCaption: getActiveLiveCaption(),
       sermon: store.sermon,
       announcements: store.announcements,
       visualThemes: getAllVisualThemes(store),
@@ -5185,6 +6847,197 @@ Current Stage: ${s.currentStage}`,
     store.voiceCueRules = (store.voiceCueRules || []).filter((r) => r.id !== req.params.id);
     engine.persist();
     res.json({ voiceCueRules: store.voiceCueRules });
+  });
+
+  // =========================================================================
+  // Cue Manager: Custom Bible, Translation & Church Cue File Upload + AI Memory
+  // =========================================================================
+  router.get('/cue-manager', (_req, res) => {
+    const installed = bibleStore.getTranslations();
+    res.json({
+      customCueLibrary: cueManagerStore.getState(),
+      systemInstructionPreview: cueManagerStore.buildDetectionSystemInstructionBlock(installed),
+      installedTranslations: installed,
+    });
+  });
+
+  router.post('/cue-manager/upload', async (req, res) => {
+    const { content, fileName, mode } = (req.body || {}) as {
+      content?: string;
+      fileName?: string;
+      mode?: 'merge' | 'replace';
+    };
+    if (!content || !content.trim()) {
+      res.status(400).json({ error: 'Uploaded cue file content cannot be empty.' });
+      return;
+    }
+    try {
+      const installed = bibleStore.getTranslations();
+      const result = await cueManagerStore.uploadCueFile({
+        content,
+        fileName,
+        mode: mode === 'replace' ? 'replace' : 'merge',
+        installedTranslations: installed,
+      });
+      res.json({
+        pack: result.pack,
+        importedCount: result.importedCount,
+        aiMappedCount: result.aiMappedCount,
+        customCueLibrary: result.state,
+        systemInstructionPreview: cueManagerStore.buildDetectionSystemInstructionBlock(installed),
+      });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to parse uploaded cue file.',
+      });
+    }
+  });
+
+  router.post('/cue-manager/entries', async (req, res) => {
+    const { cue, phonetics, rawAction, category } = (req.body || {}) as {
+      cue?: string;
+      phonetics?: string | string[];
+      rawAction?: string;
+      category?: string;
+    };
+    try {
+      const installed = bibleStore.getTranslations();
+      const result = await cueManagerStore.addManualEntry({
+        cue: cue || '',
+        phonetics: phonetics || '',
+        rawAction: rawAction || '',
+        category,
+        installedTranslations: installed,
+      });
+      res.json({
+        entry: result.entry,
+        customCueLibrary: result.state,
+        systemInstructionPreview: cueManagerStore.buildDetectionSystemInstructionBlock(installed),
+      });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to add custom cue entry.',
+      });
+    }
+  });
+
+  router.patch('/cue-manager/entries/:id', async (req, res) => {
+    const { cue, phonetics, rawAction, category, enabled } = (req.body || {}) as {
+      cue?: string;
+      phonetics?: string | string[];
+      rawAction?: string;
+      category?: string;
+      enabled?: boolean;
+    };
+    try {
+      const installed = bibleStore.getTranslations();
+      const result = await cueManagerStore.updateEntry(
+        req.params.id,
+        { cue, phonetics, rawAction, category, enabled },
+        installed
+      );
+      res.json({
+        entry: result.entry,
+        customCueLibrary: result.state,
+        systemInstructionPreview: cueManagerStore.buildDetectionSystemInstructionBlock(installed),
+      });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to update custom cue entry.',
+      });
+    }
+  });
+
+  router.delete('/cue-manager/entries/:id', (req, res) => {
+    const installed = bibleStore.getTranslations();
+    const state = cueManagerStore.deleteEntry(req.params.id);
+    res.json({
+      customCueLibrary: state,
+      systemInstructionPreview: cueManagerStore.buildDetectionSystemInstructionBlock(installed),
+    });
+  });
+
+  router.delete('/cue-manager/packs/:packId', (req, res) => {
+    const installed = bibleStore.getTranslations();
+    const state = cueManagerStore.deletePack(req.params.packId);
+    res.json({
+      customCueLibrary: state,
+      systemInstructionPreview: cueManagerStore.buildDetectionSystemInstructionBlock(installed),
+    });
+  });
+
+  router.post('/cue-manager/rebind', async (_req, res) => {
+    try {
+      const installed = bibleStore.getTranslations();
+      const result = await cueManagerStore.rebindAllWithAi(installed);
+      res.json({
+        updatedCount: result.updatedCount,
+        customCueLibrary: result.state,
+        systemInstructionPreview: cueManagerStore.buildDetectionSystemInstructionBlock(installed),
+      });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to re-map custom cue actions.',
+      });
+    }
+  });
+
+  router.post('/cue-manager/clear', (_req, res) => {
+    const installed = bibleStore.getTranslations();
+    const state = cueManagerStore.clearAll();
+    res.json({
+      customCueLibrary: state,
+      systemInstructionPreview: cueManagerStore.buildDetectionSystemInstructionBlock(installed),
+    });
+  });
+
+  router.post('/cue-manager/test', async (req, res) => {
+    const { phrase, execute } = (req.body || {}) as {
+      phrase?: string;
+      execute?: boolean;
+    };
+    if (!phrase || !phrase.trim()) {
+      res.status(400).json({ error: 'Enter a spoken phrase or mishearing to test.' });
+      return;
+    }
+    const rawPhrase = phrase.trim();
+    const normRes = cueManagerStore.normalizeSpokenTextWithCustomCues(rawPhrase);
+    const match = cueManagerStore.matchCustomCueInSpeech(rawPhrase, { includeRewrites: true });
+    if (!match && !normRes.changed) {
+      res.json({
+        matched: null,
+        normalizedText: null,
+        executionResult: null,
+        serviceState: engine.getState(),
+      });
+      return;
+    }
+    let executionResult: {
+      handled: boolean;
+      intent?: string;
+      slide?: ProjectionSlide | null;
+      isScripture?: boolean;
+    } | null = null;
+    if (execute && match) {
+      executionResult = await executeResolvedCustomCueAction(match.entry.resolvedAction, {
+        cueLabel: match.entry.cue,
+        matchedPhrase: match.matchedPhrase,
+        spokenText: rawPhrase,
+        activeChannel: engine.getState().activeChannel,
+        forceLive: true,
+        skipDebounce: true,
+      });
+      if (executionResult.handled) {
+        liveTickVersion++;
+        engine.persist();
+      }
+    }
+    res.json({
+      matched: match,
+      normalizedText: normRes.changed ? normRes.text : null,
+      executionResult,
+      serviceState: engine.getState(),
+    });
   });
 
   // Sermon & Transcript Exports (Markdown, TXT, SRT, RTF/DOCX-friendly, HTML Print-to-PDF)

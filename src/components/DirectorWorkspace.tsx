@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
+  Bookmark,
   BookOpen,
   Check,
   ChevronLeft,
@@ -36,6 +37,7 @@ import type {
   BibleVerseRecord,
   IntelligenceCategory,
   ListeningMode,
+  ManualScriptureReference,
   PreparedSlide,
   ProjectionSlide,
   ProviderModelOption,
@@ -49,7 +51,8 @@ import type {
   UploadedMediaItem,
   VisualTheme,
 } from '../../shared/types.ts';
-import { AudioCapturePanel } from './AudioCapturePanel.tsx';
+import { AudioCapturePanel, type TranscriptSegmentMeta } from './AudioCapturePanel.tsx';
+import { ManualBibleNavigator } from './ManualBibleNavigator.tsx';
 import { DEFAULT_STAGE_TYPOGRAPHY, StageCanvas } from './StageCanvas.tsx';
 import { ThemeLibraryBrowser } from './ThemeLibraryBrowser.tsx';
 
@@ -80,13 +83,34 @@ interface DirectorWorkspaceProps {
   onAnalyzeTranscript: (
     text: string,
     channel: AudioChannelRole,
-    refinementId?: string
+    refinementId?: string,
+    meta?: TranscriptSegmentMeta
   ) => Promise<void>;
   onInterimTranscript: (text: string, channel: AudioChannelRole, runCueCheck?: boolean) => void;
-  onRefineTranscript?: (text: string, channel: AudioChannelRole, refinementId: string) => void;
+  onRefineTranscript?: (
+    text: string,
+    channel: AudioChannelRole,
+    refinementId: string,
+    meta?: { engineId?: string; confidence?: number }
+  ) => void;
   onSendCommand: (command: string) => Promise<void>;
   onUpdateSettings: (patch: Record<string, unknown>) => Promise<void>;
   onProjectSlide: (slide?: ProjectionSlide, target?: 'live' | 'preview') => Promise<void>;
+  onProjectManualPassage: (params: {
+    book: string;
+    chapter: number;
+    verseStart: number;
+    verseEnd: number;
+    translation: string;
+    target: 'preview' | 'live';
+    pinManual?: boolean;
+  }) => Promise<void>;
+  onReturnManualRef: (
+    target?: 'preview' | 'live',
+    ref?: ManualScriptureReference,
+    translation?: string
+  ) => Promise<void>;
+  pendingActions?: Set<string>;
   onStepScripture: (delta: 1 | -1) => Promise<void>;
   onMediaUpdated: (payload: {
     visualThemes?: VisualTheme[];
@@ -166,6 +190,9 @@ export function DirectorWorkspace({
   onSendCommand,
   onUpdateSettings,
   onProjectSlide,
+  onProjectManualPassage,
+  onReturnManualRef,
+  pendingActions = new Set<string>(),
   onStepScripture,
   onMediaUpdated,
   onSetUniversalTheme,
@@ -820,33 +847,39 @@ export function DirectorWorkspace({
                 AI Ready Cues ({serviceState.queuedSuggestions.length})
               </p>
               <div className="space-y-1.5 max-h-[120px] overflow-y-auto">
-                {serviceState.queuedSuggestions.slice(0, 3).map((sug) => (
-                  <div
-                    key={sug.id}
-                    className="bg-[#0B0D11] border border-white/10 rounded p-2 flex items-center justify-between gap-2"
-                  >
-                    <div className="min-w-0">
-                      <p className="text-[11px] font-semibold text-white truncate">{sug.title}</p>
-                      <p className="text-[10px] text-neutral-400 truncate">{sug.body}</p>
+                {serviceState.queuedSuggestions.slice(0, 3).map((sug) => {
+                  const isBusyLive = pendingActions.has(`proj:live:${sug.id}`);
+                  const isBusyDismiss = pendingActions.has(`dismiss:${sug.id}`);
+                  return (
+                    <div
+                      key={sug.id}
+                      className="bg-[#0B0D11] border border-white/10 rounded p-2 flex items-center justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <p className="text-[11px] font-semibold text-white truncate">{sug.title}</p>
+                        <p className="text-[10px] text-neutral-400 truncate">{sug.body}</p>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => void onProjectSlide(sug, 'live')}
+                          className="px-2 py-1 rounded bg-[#D4A853] hover:bg-[#e1b96b] text-[#0B0D11] text-[10px] font-bold active:scale-95 transition-transform"
+                        >
+                          {isBusyLive ? 'Sending…' : 'Live'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isBusyDismiss}
+                          onClick={() => void onDismissSuggestion(sug.id)}
+                          aria-label={`Dismiss ${sug.title}`}
+                          className="p-1 text-neutral-500 hover:text-white active:scale-90 transition-transform disabled:opacity-40"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </div>
                     </div>
-                    <div className="flex items-center gap-1 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => onProjectSlide(sug, 'live')}
-                        className="px-2 py-1 rounded bg-[#D4A853] text-[#0B0D11] text-[10px] font-bold"
-                      >
-                        Live
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onDismissSuggestion(sug.id)}
-                        className="p-1 text-neutral-500 hover:text-white"
-                      >
-                        <X className="w-3 h-3" />
-                      </button>
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             </div>
           )}
@@ -915,8 +948,8 @@ export function DirectorWorkspace({
             <div className="flex flex-wrap items-center gap-1.5">
               {(() => {
                 const activePrimary = serviceState.primaryTranslation || bibleTranslations[0] || 'KJV';
-                const installed = bibleCatalog.filter((c) => c.cachedVerseCount > 0);
-                const importable = bibleCatalog.filter((c) => c.cachedVerseCount === 0);
+                const uploaded = bibleCatalog.filter((c) => c.isUserUploaded && c.cachedVerseCount > 0);
+                const builtIn = bibleCatalog.filter((c) => !c.isUserUploaded && c.cachedVerseCount > 0);
                 const catalogCodes = new Set(bibleCatalog.map((c) => c.code));
                 const extraCodes = bibleTranslations.filter((t) => !catalogCodes.has(t));
                 return (
@@ -929,9 +962,18 @@ export function DirectorWorkspace({
                   >
                     {bibleCatalog.length > 0 ? (
                       <>
-                        {installed.length > 0 && (
-                          <optgroup label="Installed Offline">
-                            {installed.map((c) => (
+                        {uploaded.length > 0 && (
+                          <optgroup label={`Uploaded Offline (${uploaded.length})`}>
+                            {uploaded.map((c) => (
+                              <option key={c.code} value={c.code}>
+                                Bible: {c.code}
+                              </option>
+                            ))}
+                          </optgroup>
+                        )}
+                        {builtIn.length > 0 && (
+                          <optgroup label={`Built-in Offline (${builtIn.length})`}>
+                            {builtIn.map((c) => (
                               <option key={c.code} value={c.code}>
                                 Bible: {c.code}
                               </option>
@@ -943,15 +985,6 @@ export function DirectorWorkspace({
                             {extraCodes.map((code) => (
                               <option key={code} value={code}>
                                 Bible: {code}
-                              </option>
-                            ))}
-                          </optgroup>
-                        )}
-                        {importable.length > 0 && (
-                          <optgroup label="Licensed (import / fallback)">
-                            {importable.map((c) => (
-                              <option key={c.code} value={c.code}>
-                                Bible: {c.code} (fallback)
                               </option>
                             ))}
                           </optgroup>
@@ -1061,19 +1094,6 @@ export function DirectorWorkspace({
             />
           </div>
 
-          {(() => {
-            if (serviceState.liveSlide.type !== 'scripture') return null;
-            const fbMatch = serviceState.liveSlide.subtitle?.match(
-              /·\s*([A-Za-z0-9]+)\s*\((?:Offline\s+)?Fallback\s+for\s+([A-Za-z0-9]+)\)/i
-            );
-            if (!fbMatch) return null;
-            return (
-              <p className="text-[10px] text-amber-300/90 bg-amber-950/30 border border-amber-500/25 rounded px-2.5 py-1">
-                Showing {fbMatch[1]} fallback for {fbMatch[2]} — import a licensed {fbMatch[2]} file in the Scripture tab for its exact text.
-              </p>
-            );
-          })()}
-
           {serviceState.lastAutoTranslationNote && (
             <p className="text-[10px] text-emerald-300/90 px-1">
               {serviceState.lastAutoTranslationNote}
@@ -1130,6 +1150,45 @@ export function DirectorWorkspace({
                     className="px-2.5 py-1 rounded bg-[#0B0D11] hover:bg-white/10 border border-white/10 text-xs text-neutral-200 inline-flex items-center gap-1 disabled:opacity-40 disabled:cursor-not-allowed"
                   >
                     Next Verse <ChevronRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            );
+          })()}
+
+          {/* Always-accessible Pinned Manual Bible Ref Strip (independent of Automatic Mode) */}
+          {(() => {
+            const mRef = serviceState.manualScriptureRef;
+            if (!mRef) return null;
+            const mLabel =
+              mRef.verseEnd > mRef.verseStart
+                ? `${mRef.book} ${mRef.chapter}:${mRef.verseStart}–${mRef.verseEnd}`
+                : `${mRef.book} ${mRef.chapter}:${mRef.verseStart}`;
+            const isRetBusy = pendingActions.has('manual:return');
+            return (
+              <div className="flex flex-wrap items-center justify-between gap-2 bg-[#0B0D11] border border-emerald-500/25 rounded px-2.5 py-1.5 text-[11px]">
+                <span className="inline-flex items-center gap-1.5 text-neutral-300 truncate">
+                  <Bookmark className="w-3 h-3 text-emerald-400 shrink-0" />
+                  <span>
+                    Manual Ref: <strong className="text-white">{mLabel}</strong>{' '}
+                    <span className="text-neutral-400">({mRef.translation})</span>
+                  </span>
+                </span>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setBottomTab('scriptures')}
+                    className="px-2 py-0.5 rounded bg-white/5 hover:bg-white/10 border border-white/10 text-[10px] text-neutral-300"
+                  >
+                    Bible Picker
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void onReturnManualRef('live', mRef, mRef.translation)}
+                    className="px-2 py-0.5 rounded bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-emerald-300 text-[10px] font-semibold inline-flex items-center gap-1 active:scale-95 transition-transform"
+                  >
+                    <RotateCcw className="w-2.5 h-2.5" />
+                    {isRetBusy ? 'Returning…' : 'Return Live'}
                   </button>
                 </div>
               </div>
@@ -1373,8 +1432,8 @@ export function DirectorWorkspace({
                   }
                   onSwitchToOffline={onSwitchToOffline}
                   onChannelChange={(channel) => onUpdateSettings({ activeChannel: channel })}
-                  onTranscriptReceived={(text, channel, _isFinal, refinementId) =>
-                    onAnalyzeTranscript(text, channel, refinementId)
+                  onTranscriptReceived={(text, channel, _isFinal, refinementId, meta) =>
+                    onAnalyzeTranscript(text, channel, refinementId, meta)
                   }
                   onInterimTranscript={onInterimTranscript}
                   onRefineTranscript={onRefineTranscript}
@@ -1758,23 +1817,24 @@ export function DirectorWorkspace({
                             <div className="flex items-center gap-1.5 shrink-0 pt-0.5">
                               <button
                                 type="button"
-                                onClick={() => onProjectSlide(sug, 'preview')}
-                                className="px-2 py-1 rounded bg-white/5 hover:bg-white/10 border border-white/10 text-[10px] text-neutral-200"
+                                onClick={() => void onProjectSlide(sug, 'preview')}
+                                className="px-2 py-1 rounded bg-white/5 hover:bg-white/10 border border-white/10 text-[10px] text-neutral-200 active:scale-95 transition-transform"
                               >
-                                Preview
+                                {pendingActions.has(`proj:preview:${sug.id}`) ? 'Loading…' : 'Preview'}
                               </button>
                               <button
                                 type="button"
-                                onClick={() => onProjectSlide(sug, 'live')}
-                                className="px-2.5 py-1 rounded bg-[#D4A853] hover:bg-[#e1b96b] text-[#0B0D11] text-[10px] font-bold"
+                                onClick={() => void onProjectSlide(sug, 'live')}
+                                className="px-2.5 py-1 rounded bg-[#D4A853] hover:bg-[#e1b96b] text-[#0B0D11] text-[10px] font-bold active:scale-95 transition-transform"
                               >
-                                Go Live
+                                {pendingActions.has(`proj:live:${sug.id}`) ? 'Sending…' : 'Go Live'}
                               </button>
                               <button
                                 type="button"
-                                onClick={() => onDismissSuggestion(sug.id)}
+                                disabled={pendingActions.has(`dismiss:${sug.id}`)}
+                                onClick={() => void onDismissSuggestion(sug.id)}
                                 aria-label={`Dismiss ${sug.title}`}
-                                className="p-1 text-neutral-500 hover:text-white"
+                                className="p-1 text-neutral-500 hover:text-white active:scale-90 transition-transform disabled:opacity-40"
                               >
                                 <X className="w-3.5 h-3.5" />
                               </button>
@@ -1883,10 +1943,18 @@ export function DirectorWorkspace({
                             )}
                             <button
                               type="button"
-                              onClick={() => onQuoteStatus(q.id, 'projected')}
-                              className="px-2 py-0.5 rounded bg-[#D4A853] hover:bg-[#e1b96b] text-[#0B0D11] text-[10px] font-semibold"
+                              onClick={() => void onQuoteStatus(q.id, 'projected')}
+                              className="px-2 py-0.5 rounded bg-[#D4A853] hover:bg-[#e1b96b] text-[#0B0D11] text-[10px] font-semibold active:scale-95 transition-transform"
                             >
-                              {q.contentType === 'verbatim' ? 'Project Quote' : 'Display Key Point'}
+                              {pendingActions.has(`quote:${q.id}`)
+                                ? 'Sending…'
+                                : q.status === 'projected'
+                                ? q.contentType === 'verbatim'
+                                  ? 'Show Quote Again'
+                                  : 'Display Again'
+                                : q.contentType === 'verbatim'
+                                ? 'Project Quote'
+                                : 'Display Key Point'}
                             </button>
                           </div>
                         ))}
@@ -1896,10 +1964,14 @@ export function DirectorWorkspace({
                             <p className="text-[11px] text-neutral-400 line-clamp-2">{ann.summary}</p>
                             <button
                               type="button"
-                              onClick={() => onAnnouncementStatus(ann.id, 'projected')}
-                              className="px-2 py-0.5 rounded bg-white/10 hover:bg-white/15 text-white text-[10px]"
+                              onClick={() => void onAnnouncementStatus(ann.id, 'projected')}
+                              className="px-2 py-0.5 rounded bg-white/10 hover:bg-white/15 text-white text-[10px] active:scale-95 transition-transform"
                             >
-                              Project Announcement
+                              {pendingActions.has(`ann:${ann.id}`)
+                                ? 'Sending…'
+                                : ann.status === 'projected'
+                                ? 'Show Again'
+                                : 'Project Announcement'}
                             </button>
                           </div>
                         ))}
@@ -2041,9 +2113,18 @@ export function DirectorWorkspace({
             </div>
           )}
 
-          {/* TAB 3: EASYWORSHIP-STYLE SCRIPTURE BROWSER */}
+          {/* TAB 3: EASYWORSHIP-STYLE SCRIPTURE BROWSER & MANUAL SELECTOR */}
           {bottomTab === 'scriptures' && (
             <div className="space-y-3">
+              <ManualBibleNavigator
+                serviceState={serviceState}
+                bibleBooks={bibleBooks}
+                bibleTranslations={bibleTranslations}
+                pendingActions={pendingActions}
+                onProjectManualPassage={onProjectManualPassage}
+                onReturnManualRef={onReturnManualRef}
+              />
+
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
@@ -2057,7 +2138,7 @@ export function DirectorWorkspace({
                     type="text"
                     value={bibleQuery}
                     onChange={(e) => setBibleQuery(e.target.value)}
-                    placeholder='Search by reference or quote/paraphrase (e.g. "Psalm 23:1", "no weapon formed against me", "do not worry")'
+                    placeholder='Or search by phrase / paraphrase (e.g. "Psalm 23:1", "no weapon formed against me", "do not worry")'
                     className="w-full bg-[#0B0D11] border border-white/10 rounded-md pl-8 pr-3 py-1.5 text-xs text-white"
                   />
                 </div>
@@ -2075,52 +2156,44 @@ export function DirectorWorkspace({
                 <button
                   type="submit"
                   disabled={isSearchingBible}
-                  className="px-4 py-1.5 rounded-md bg-[#D4A853] text-[#0B0D11] text-xs font-semibold"
+                  className="px-4 py-1.5 rounded-md bg-[#D4A853] text-[#0B0D11] text-xs font-semibold active:scale-95 transition-transform"
                 >
-                  {isSearchingBible ? 'Looking up…' : 'Lookup Verse'}
+                  {isSearchingBible ? 'Looking up…' : 'Search Phrase'}
                 </button>
               </form>
 
-              <div className="flex flex-wrap gap-1">
-                {bibleBooks.slice(0, 18).map((bk) => (
-                  <button
-                    key={bk}
-                    type="button"
-                    onClick={() => {
-                      const q = `${bk} 1:1`;
-                      setBibleQuery(q);
-                      runBibleSearch(q, bibleTranslation);
-                    }}
-                    className="px-2 py-0.5 rounded bg-[#0B0D11] hover:bg-white/10 border border-white/8 text-[11px] text-neutral-300"
-                  >
-                    {bk}
-                  </button>
-                ))}
-              </div>
-
               <div className="divide-y divide-white/8 max-h-[170px] overflow-y-auto bg-[#0B0D11] border border-white/10 rounded-md">
                 {bibleResults.length === 0 ? (
-                  <p className="text-xs text-neutral-500 py-5 text-center">
-                    Lookup any verse across all 66 books — single-click to Preview, double-click or click Go Live to project.
+                  <p className="text-xs text-neutral-500 py-4 text-center">
+                    Use the Manual Bible Selector above for exact Book → Chapter → Verse ranges, or search any phrase here.
                   </p>
                 ) : (
                   bibleResults.map((v) => {
-                    const slide: ProjectionSlide = {
-                      id: `slide-bib-${v.book}-${v.chapter}-${v.verse}-${Date.now()}`,
-                      type: 'scripture',
-                      title: `${v.book} ${v.chapter}:${v.verse}`,
-                      body: v.text,
-                      subtitle: `${v.book} ${v.chapter}:${v.verse} · ${v.translation}`,
-                      themeId: 'theme-scripture',
-                      verifiedSource: `Verified Bible Store (${v.translation})`,
-                      confidence: 1.0,
-                      timestamp: new Date().toISOString(),
-                    };
                     return (
                       <div
                         key={`${v.translation}-${v.book}-${v.chapter}-${v.verse}`}
-                        onClick={() => onProjectSlide(slide, 'preview')}
-                        onDoubleClick={() => onProjectSlide(slide, 'live')}
+                        onClick={() =>
+                          void onProjectManualPassage({
+                            book: v.book,
+                            chapter: v.chapter,
+                            verseStart: v.verse,
+                            verseEnd: v.verse,
+                            translation: v.translation,
+                            target: 'preview',
+                            pinManual: true,
+                          })
+                        }
+                        onDoubleClick={() =>
+                          void onProjectManualPassage({
+                            book: v.book,
+                            chapter: v.chapter,
+                            verseStart: v.verse,
+                            verseEnd: v.verse,
+                            translation: v.translation,
+                            target: 'live',
+                            pinManual: true,
+                          })
+                        }
                         className="px-3 py-2.5 flex items-center justify-between gap-3 hover:bg-white/5 cursor-pointer"
                       >
                         <div className="min-w-0">
@@ -2133,9 +2206,17 @@ export function DirectorWorkspace({
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
-                            onProjectSlide(slide, 'live');
+                            void onProjectManualPassage({
+                              book: v.book,
+                              chapter: v.chapter,
+                              verseStart: v.verse,
+                              verseEnd: v.verse,
+                              translation: v.translation,
+                              target: 'live',
+                              pinManual: true,
+                            });
                           }}
-                          className="px-3 py-1 rounded bg-[#D4A853] text-[#0B0D11] text-[11px] font-semibold shrink-0"
+                          className="px-3 py-1 rounded bg-[#D4A853] hover:bg-[#e1b96b] text-[#0B0D11] text-[11px] font-semibold shrink-0 active:scale-95 transition-transform"
                         >
                           Go Live
                         </button>

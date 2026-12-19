@@ -1,0 +1,497 @@
+COMPLETE SOFTWARE UPGRADE PROMPT: CONTINUOUS AI SERMON TRANSCRIPTION, MULTI-MODEL OFFLINE INTELLIGENCE, AUTOMATIC BIBLE PASSAGE DETECTION, AND SEAMLESS FAILOVER
+
+1. Your Mission
+
+Upgrade my existing church media and Bible projection application into a highly intelligent, reliable, and fast AI-powered sermon transcription and Scripture projection system.
+
+The application should be capable of listening continuously to a live sermon, accurately transcribing the preacher's words, understanding biblical references and paraphrases, identifying matching Scripture passages, and displaying them on the church projection screen according to the application's configured rules.
+
+The system must be designed for real church services, including sermons lasting several hours, with minimal interruption, high transcription accuracy, smooth performance, and automatic recovery from model failures.
+
+Do not simply build a new application from scratch. First inspect the existing application, its architecture, AI integrations, transcription engines, dependencies, and projection logic. Then upgrade and improve the existing codebase while preserving working functionality.
+
+---
+
+2. Inspect and Preserve Existing AI Models
+
+Before making changes, conduct a thorough audit of all AI models, transcription engines, speech recognition libraries, contextual AI systems, Bible-matching algorithms, and other intelligent components already integrated into the application.
+
+Mandatory requirements
+
+- Identify every existing AI model and its purpose.
+- Determine whether it operates locally, offline, or through an external API.
+- Evaluate its transcription accuracy, speed, resource consumption, language support, and suitability for continuous sermon listening.
+- Retain existing models that are useful, reliable, and compatible with the upgraded architecture.
+- Do not remove or replace an existing model simply because a newer model is available.
+- If a better model exists, integrate it as an additional option or complementary component where appropriate.
+- Preserve existing features and functionality unless a change is genuinely necessary.
+- Avoid duplicate installations of the same model or unnecessary dependencies.
+- Create a flexible model-management architecture that allows different models to be enabled, disabled, replaced, or upgraded without rebuilding the entire application.
+
+The goal is to create a system with multiple offline AI models that can cooperate intelligently, rather than relying on a single model for every task.
+
+---
+
+3. Recommended Open-Source AI Models and Technologies
+
+Evaluate and integrate the most suitable open-source and locally runnable models available for the application's hardware and software architecture.
+
+Do not blindly install every model listed below. Benchmark them, assess compatibility, and select the best combination. Existing models should be retained if they are already suitable.
+
+A. Primary Speech Transcription Engine
+
+Recommended models and technologies:
+
+- Whisper large-v3
+- Whisper large-v3-turbo
+- Faster-Whisper using CTranslate2
+- Whisper.cpp for efficient local inference and hardware flexibility
+
+The primary model should continuously listen to the preacher and generate accurate, timestamped speech transcripts.
+
+Prioritise:
+
+- Accurate verbatim transcription
+- Good recognition of Nigerian English accents
+- Recognition of biblical names and theological vocabulary
+- Reliable handling of long sermons
+- Low latency
+- Efficient CPU and GPU utilisation
+- Ability to operate offline after model download
+
+Evaluate the models against each other and choose the best primary engine for the actual application environment.
+
+B. Secondary Transcription and Failover Engine
+
+Integrate a second suitable speech recognition model that can take over if the primary transcription engine fails, freezes, becomes excessively slow, or loses its ability to process audio.
+
+Possible candidates include:
+
+- A second independent Whisper-based engine or model configuration
+- Whisper.cpp as an alternative inference backend
+- Faster-Whisper with an alternative model size or configuration
+- Vosk or another suitable lightweight offline speech recognition engine where its accuracy is acceptable
+
+The secondary engine must not merely be an unused fallback buried in the code. It must be integrated into a real failover architecture.
+
+Where hardware allows, preload the secondary model and keep it ready for immediate activation.
+
+If running both models simultaneously is too resource-intensive, use an intelligent standby strategy that keeps the secondary model loaded or warm without continuously consuming unnecessary processing power.
+
+C. Contextual Transcription Correction and Interpretation
+
+Integrate a separate offline language model capable of interpreting transcription output using grammatical, phonetic, theological, and biblical context.
+
+Potential models include:
+
+- Qwen2.5 Instruct models
+- Llama 3.1 Instruct models
+- Gemma Instruct models
+- Other suitable open-weight language models that can run locally
+
+Evaluate suitable quantised versions through compatible local inference engines such as llama.cpp or an equivalent runtime.
+
+The contextual AI must be able to:
+
+- Identify likely transcription errors.
+- Recognise biblical names and theological terminology.
+- Interpret words that sound similar but have different meanings.
+- Compare transcript fragments with known Scripture passages.
+- Recognise when the preacher is quoting Scripture, paraphrasing Scripture, or merely discussing a biblical subject.
+- Suggest likely corrections without inventing words the preacher did not say.
+- Use the surrounding transcript to resolve ambiguous phrases.
+- Return confidence scores and supporting evidence.
+
+The contextual AI must not block the live transcription pipeline.
+
+It should work asynchronously on recent transcript segments and update its interpretation when new context becomes available.
+
+D. Bible Passage Identification Engine
+
+Build or improve a local Scripture identification system that does not depend entirely on an AI language model.
+
+It should combine:
+
+1. Exact Bible text matching.
+2. Fuzzy text matching.
+3. Phonetic similarity matching.
+4. Phrase and keyword matching.
+5. Semantic similarity matching.
+6. Contextual AI-assisted passage identification.
+
+Use a locally stored Bible database containing supported Bible translations.
+
+Possible technologies include:
+
+- SQLite or another suitable local database.
+- Full-text search such as SQLite FTS5.
+- Local embedding models for semantic similarity.
+- Efficient vector search if required.
+- A language-model-assisted reranking or verification system.
+
+The system must be able to identify a Scripture passage even when the preacher does not quote it word for word.
+
+It should also recognise partial quotations, reordered phrases, common paraphrases, and passages where only a few distinctive words are spoken.
+
+Do not allow semantic similarity alone to trigger automatic projection. Passage identification must include appropriate confidence checks and evidence of textual similarity.
+
+---
+
+4. Intelligent Multi-Model Architecture
+
+Create a coordinated AI system in which multiple offline models can contribute to transcription and Scripture identification.
+
+The models do not have to operate simultaneously at all times.
+
+The system should support:
+
+- One primary model performing live transcription.
+- One secondary model loaded or prepared for failover.
+- Optional background transcription verification.
+- Contextual AI correction and interpretation.
+- Local Scripture matching and verification.
+- A central transcript-merging and confidence-management component.
+
+Where hardware permits, an optional secondary model may process audio in parallel to verify difficult or uncertain sections.
+
+Where hardware is limited, the system should schedule background work intelligently, prioritising live transcription and projection responsiveness.
+
+The architecture must support adding more models in the future without redesigning the core application.
+
+---
+
+5. Continuous Audio Capture and Rolling Buffer
+
+Implement a continuous audio capture system independent of the individual transcription models.
+
+The audio capture system must not stop merely because one model crashes, reloads, or switches to another.
+
+Create a circular rolling audio buffer that temporarily stores recent sermon audio.
+
+Recommended configuration:
+
+- Store audio in timestamped chunks of approximately 5–10 seconds.
+- Maintain a rolling buffer of approximately 15–30 seconds, or longer if system resources permit.
+- Use overlapping audio segments where necessary to preserve sentence boundaries and context.
+- Ensure that audio is continuously captured even during model transitions.
+- Retain enough recent audio to allow a replacement model to recover speech that the failed model may not have completed processing.
+
+When the secondary model takes over, it should:
+
+1. Retrieve the relevant recent audio from the rolling buffer.
+2. Replay the last unprocessed or uncertain section.
+3. Include a short overlap before the last confirmed transcription timestamp.
+4. Resume processing the current live audio stream.
+5. Avoid duplicating already confirmed transcript content.
+
+Use timestamped audio segments and stable segment identifiers.
+
+Do not rely solely on the last text position to determine where a replacement model should resume.
+
+Audio timestamps must be the authoritative source for handover, recovery, and duplicate prevention.
+
+---
+
+6. Seamless Dual-Model Failover
+
+Create a transcription supervisor responsible for monitoring the health of all active and standby transcription models.
+
+It must detect:
+
+- Model crashes.
+- Model freezes.
+- Unexpected termination.
+- Session or processing limits.
+- Excessive transcription latency.
+- Audio processing falling behind live input.
+- Repeated transcription failures.
+- Failure to return results within an expected time.
+
+If the primary model fails:
+
+1. Immediately activate the secondary model.
+2. Retrieve the appropriate audio from the rolling buffer.
+3. Replay the necessary overlap.
+4. Resume live transcription.
+5. Merge new results into the existing transcript.
+6. Prevent duplicate or out-of-order text.
+7. Preserve the current sermon session and projection state.
+
+The system must not reset the sermon, restart the entire application, or lose the accumulated transcript when switching models.
+
+When the primary model becomes healthy again, the system may return to it if doing so is beneficial and safe.
+
+The model supervisor should use sensible recovery thresholds to prevent unnecessary switching between models.
+
+---
+
+7. Transcript Merging, Stabilisation, and Accuracy
+
+Create a central transcript manager that receives outputs from all transcription engines.
+
+It must:
+
+- Maintain chronological transcript order.
+- Preserve timestamps.
+- Identify duplicate text caused by overlapping audio.
+- Merge partial transcription results.
+- Distinguish provisional text from confirmed text.
+- Handle corrections from contextual AI without corrupting the original transcript.
+- Track which model produced each segment.
+- Preserve alternative interpretations when confidence is low.
+- Prevent background model results from overwriting better confirmed transcription.
+- Maintain an internal confidence score for each transcript segment.
+
+The original raw transcript must remain available for comparison and debugging.
+
+Contextual correction should improve readability and recognition without silently changing the preacher's actual words.
+
+---
+
+8. Fast Bible Passage Detection and Verification
+
+The Scripture detection system must operate continuously as new transcript text arrives.
+
+Use a multi-stage process:
+
+Stage 1: Fast Local Search
+
+Immediately search the local Bible database for:
+
+- Exact phrases.
+- Distinctive word combinations.
+- Known biblical expressions.
+- Partial quotations.
+- Common Scripture paraphrases.
+
+Stage 2: Fuzzy and Phonetic Search
+
+Compare the transcript against Bible passages using:
+
+- Fuzzy string matching.
+- Phonetic similarity.
+- Word sequence similarity.
+- Missing or substituted words.
+- Alternative spellings and biblical names.
+
+Stage 3: Contextual Verification
+
+If multiple passages appear similar, use contextual AI to evaluate:
+
+- The surrounding sermon transcript.
+- The likely subject being discussed.
+- The meaning of the phrase.
+- The textual similarity to each candidate passage.
+- Whether the preacher is quoting, paraphrasing, or merely referring to a passage.
+
+Stage 4: Confidence-Based Decision
+
+Return:
+
+- Bible book.
+- Chapter.
+- Verse or verse range.
+- Bible translation.
+- Matching text.
+- Confidence score.
+- Reason for the match.
+- Whether the match is verbatim, near-verbatim, or paraphrased.
+
+The system should return results quickly without waiting for the entire sermon sentence to finish.
+
+---
+
+9. Automatic Projection Rules
+
+The Scripture identification system must be separated from the projection controller.
+
+Finding a Bible passage does not automatically mean it should be displayed.
+
+Implement the following rules:
+
+Sermon Mode
+
+When sermon mode is active, the application may automatically project a Scripture passage only when the matching result satisfies the configured confidence and textual similarity requirements.
+
+For automatic projection, the match should be approximately 80% verbatim or textually similar to a recognised Bible passage, or meet an equivalent carefully validated matching threshold.
+
+The threshold must be configurable and calibrated to avoid false projections.
+
+If a passage is only loosely related to the preacher's words, or the system merely suspects a biblical reference, it should remain in the suggestion channel.
+
+Outside Sermon Mode
+
+When sermon mode is inactive:
+
+- Do not automatically project Bible passages.
+- Do not automatically project Bible paraphrases.
+- Do not automatically project contextual AI suggestions.
+- All detected passages and interpretations must remain in the suggestion channel until manually selected.
+
+Translation Switching
+
+The application must support changing Bible translations without interrupting live audio capture or transcription.
+
+When the translation changes:
+
+- Update the displayed Scripture text to the selected translation.
+- Refresh the matching and projection results where necessary.
+- Preserve the current sermon transcript.
+- Preserve audio buffer contents and timestamps.
+- Do not restart or reset transcription models unnecessarily.
+- Avoid projecting an outdated translation after the user has switched translations.
+
+---
+
+10. Performance and Resource Management
+
+The application must remain responsive during long church services.
+
+Implement:
+
+- Intelligent CPU and GPU allocation.
+- Model loading and unloading management.
+- Background task scheduling.
+- Memory usage monitoring.
+- Model prioritisation.
+- Audio buffer management.
+- Thread-safe communication between workers.
+- Non-blocking UI updates.
+- Graceful handling of insufficient RAM or VRAM.
+
+Live audio transcription must always have higher priority than background contextual correction or optional verification.
+
+If resources become limited, the system should automatically reduce background processing rather than interrupting live audio capture.
+
+Use quantised models and efficient inference runtimes where appropriate.
+
+Do not load several large models into memory simultaneously unless the hardware can support them reliably.
+
+---
+
+11. User Interface and Model Management
+
+Integrate the new functionality into the existing application's interface without unnecessarily redesigning it.
+
+Where appropriate, provide:
+
+- Primary transcription model selection.
+- Secondary failover model selection.
+- Model status indicators.
+- Model loading progress.
+- Current active transcription engine.
+- Failover notifications.
+- Background verification status.
+- Transcript confidence indicators.
+- Bible passage match confidence.
+- Automatic projection status.
+- Sermon mode status.
+- Audio buffer status.
+- Offline model download and management controls.
+
+Allow the user to enable or disable optional models and background verification.
+
+Make it clear which models are actively processing audio, which are on standby, and which are performing background analysis.
+
+Do not expose complicated technical controls unnecessarily to ordinary church operators.
+
+---
+
+12. Offline Operation and Model Management
+
+After the required models and Bible databases have been downloaded, the core system must operate fully offline.
+
+Do not make transcription, contextual interpretation, Bible matching, failover, or automatic projection dependent on paid APIs or internet access.
+
+If the existing application already uses an online AI service, preserve it where appropriate, but ensure the upgraded system can operate locally when offline.
+
+Provide a model registry or equivalent configuration system that records:
+
+- Model name.
+- Model version.
+- Model type.
+- Local storage location.
+- Runtime compatibility.
+- Hardware requirements.
+- Enabled or disabled status.
+- Primary, secondary, or background role.
+- Model loading status.
+
+Make it possible to add new compatible models later.
+
+---
+
+13. Testing and Validation
+
+Do not consider the upgrade complete merely because the application launches successfully.
+
+Test the system using actual sermon audio, including:
+
+- Nigerian English accents.
+- Fast preaching.
+- Slow preaching.
+- Reverberant church environments.
+- Background noise.
+- Biblical names.
+- Theological vocabulary.
+- Partial Scripture quotations.
+- Scripture paraphrases.
+- Long sermons lasting several hours.
+- Translation switching during live transcription.
+- Model crashes during active sermon sessions.
+- Primary model failure and secondary model takeover.
+- Overlapping audio replay and transcript deduplication.
+- Automatic projection and suggestion channel behaviour.
+
+Conduct tests that deliberately terminate the primary transcription model while a sermon is in progress.
+
+Verify that the secondary model resumes from the correct audio timestamp and that no meaningful speech is lost or duplicated.
+
+Measure:
+
+- Word error rate.
+- Bible passage identification accuracy.
+- False-positive passage detection.
+- Transcription latency.
+- Failover time.
+- Memory usage.
+- CPU and GPU usage.
+- Audio buffer recovery accuracy.
+- Stability during long sessions.
+
+Accuracy must be measured and improved using real recordings rather than assumed.
+
+---
+
+14. Implementation Requirements
+
+Proceed with actual code changes.
+
+Do not merely provide an architecture document, pseudocode, or a list of recommendations.
+
+First inspect the existing codebase and explain briefly what is already implemented, what should be retained, what needs improvement, and what new components are required.
+
+Then implement the upgrade in a modular and maintainable way.
+
+Preserve the existing application's functionality, user interface, settings, and data wherever possible.
+
+Avoid unnecessary rewrites.
+
+If a recommended model is incompatible with the current environment, select the best practical alternative and explain why.
+
+If a model cannot be installed or tested in the current environment, implement the appropriate integration layer and clearly document what remains to be configured.
+
+At completion, provide:
+
+1. A summary of the existing models retained.
+2. A list of new models integrated.
+3. The purpose of each model.
+4. The transcription and failover architecture.
+5. The contextual AI and Bible matching architecture.
+6. The changes made to automatic projection rules.
+7. The resource management strategy.
+8. The tests performed and their results.
+9. Any limitations or remaining work.
+10. Instructions for downloading, configuring, and using the new models.
+
+Final objective: Build a reliable, continuous, offline-capable, multi-model church sermon AI system that accurately transcribes speech, recovers seamlessly from model failures, identifies

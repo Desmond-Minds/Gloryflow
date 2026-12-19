@@ -13,13 +13,14 @@ Architecture:
 
 import asyncio
 import base64
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 import gc
 import json
 import os
 import threading
 import time
-from typing import Optional, Set
+from typing import Deque, Optional, Set, Tuple
 import uuid
 import numpy as np
 import websockets
@@ -113,6 +114,8 @@ MIN_INTERIM_SEC = 0.42
 INTERIM_INTERVAL_SEC = 0.22
 MAX_UTTERANCE_SEC = 4.2
 MAX_BUFFER_BYTES = int(BYTES_PER_SEC * (MAX_UTTERANCE_SEC + 1.0))
+RING_BUFFER_MAX_SEC = 30.0
+RING_BUFFER_MAX_BYTES = int(BYTES_PER_SEC * RING_BUFFER_MAX_SEC)
 TAIL_OVERLAP_BYTES = int(BYTES_PER_SEC * 0.24)
 FAST_TIMEOUT_SEC = 12.0
 ACCURATE_TIMEOUT_SEC = 25.0
@@ -124,9 +127,9 @@ def transcribe_sync(
     prompt: str,
     lang: str,
     is_accurate: bool = False,
-) -> str:
+) -> Tuple[str, float]:
     if audio_np.size < int(SAMPLE_RATE * 0.24):
-        return ""
+        return "", 0.0
     language_arg = None if (not lang or lang.lower() == "auto") else lang
     segments, _ = target_model.transcribe(
         audio_np,
@@ -142,11 +145,24 @@ def transcribe_sync(
         repetition_penalty=1.08,
         initial_prompt=prompt,
     )
-    text = " ".join(seg.text.strip() for seg in segments if seg.text).strip()
+    texts = []
+    logprobs = []
+    for seg in segments:
+        if seg.text and seg.text.strip():
+            texts.append(seg.text.strip())
+            lp = getattr(seg, "avg_logprob", None)
+            if isinstance(lp, (int, float)):
+                logprobs.append(float(lp))
+    text = " ".join(texts).strip()
     # Filter common single-token Whisper silence hallucinations
     if text.lower() in {"thank you.", "thanks for watching.", "you", "bye.", "thank you for watching."}:
-        return ""
-    return text
+        return "", 0.0
+    if logprobs:
+        avg_lp = sum(logprobs) / len(logprobs)
+        conf = max(0.35, min(0.99, float(np.exp(avg_lp))))
+    else:
+        conf = 0.86 if is_accurate else 0.78
+    return text, round(conf, 2)
 
 
 async def handle_audio_stream(websocket):
@@ -156,17 +172,24 @@ async def handle_audio_stream(websocket):
                 "type": "connected",
                 "model": f"dual:{os.path.basename(FAST_MODEL_PATH)}+{accurate_ready_label}",
                 "device": DEVICE,
+                "ringBufferMaxSec": RING_BUFFER_MAX_SEC,
+                "accurateReady": accurate_model is not None,
             }
         )
     )
 
     pcm_buffer = bytearray()
+    ring_buffer: Deque[Tuple[int, int, bytes]] = deque()
+    ring_buffer_bytes = 0
+    session_audio_ms = 0
+    utterance_start_ms = 0
     state_lock = asyncio.Lock()
     speech_active = False
     last_speech_at = 0.0
     closed = False
     session_prompt = BASE_CHURCH_PROMPT
     session_lang = DEFAULT_LANG
+    verification_enabled = True
     pending_refinements = 0
     refinement_tasks: Set[asyncio.Task] = set()
     last_fast_ms = 0.0
@@ -174,6 +197,7 @@ async def handle_audio_stream(websocket):
 
     async def reader_loop():
         nonlocal speech_active, last_speech_at, closed, session_prompt, session_lang
+        nonlocal verification_enabled, ring_buffer_bytes, session_audio_ms, utterance_start_ms
         try:
             async for raw in websocket:
                 try:
@@ -185,7 +209,18 @@ async def handle_audio_stream(websocket):
                 msg_type = payload.get("type")
                 if msg_type == "ping":
                     try:
-                        await websocket.send(json.dumps({"type": "pong", "ts": int(time.time() * 1000)}))
+                        await websocket.send(
+                            json.dumps(
+                                {
+                                    "type": "pong",
+                                    "ts": int(time.time() * 1000),
+                                    "audioMs": session_audio_ms,
+                                    "ringBufferSec": round(ring_buffer_bytes / float(BYTES_PER_SEC), 1),
+                                    "accurateReady": accurate_model is not None,
+                                    "lastFastMs": round(last_fast_ms, 1),
+                                }
+                            )
+                        )
                     except Exception:
                         break
                     continue
@@ -197,6 +232,56 @@ async def handle_audio_stream(websocket):
                     lang_override = payload.get("language")
                     if isinstance(lang_override, str) and lang_override.strip():
                         session_lang = lang_override.strip()
+                    if isinstance(payload.get("backgroundVerification"), bool):
+                        verification_enabled = payload["backgroundVerification"]
+                    continue
+                if msg_type == "replay_from":
+                    # Retrieve buffered audio starting at audioMs (minus 1.5s overlap) for crash/failover recovery
+                    req_ms = payload.get("audioMs")
+                    if isinstance(req_ms, (int, float)):
+                        target_start = max(0, int(req_ms) - 1500)
+                        replay_bytes = bytearray()
+                        replay_start_ms = None
+                        async with state_lock:
+                            for c_start, c_end, c_data in ring_buffer:
+                                if c_end >= target_start:
+                                    if replay_start_ms is None:
+                                        replay_start_ms = c_start
+                                    replay_bytes.extend(c_data)
+                        if replay_bytes and (accurate_model or fast_model):
+                            target_m = accurate_model or fast_model
+                            replay_np = np.frombuffer(bytes(replay_bytes), dtype=np.int16).astype(np.float32) / 32768.0
+                            loop = asyncio.get_running_loop()
+                            try:
+                                r_text, r_conf = await asyncio.wait_for(
+                                    loop.run_in_executor(
+                                        accurate_executor if accurate_model else fast_executor,
+                                        transcribe_sync,
+                                        target_m,
+                                        replay_np,
+                                        session_prompt,
+                                        session_lang,
+                                        accurate_model is not None,
+                                    ),
+                                    timeout=ACCURATE_TIMEOUT_SEC,
+                                )
+                                if r_text and not closed:
+                                    await websocket.send(
+                                        json.dumps(
+                                            {
+                                                "type": "final",
+                                                "text": r_text,
+                                                "confidence": r_conf,
+                                                "startMs": replay_start_ms or target_start,
+                                                "endMs": session_audio_ms,
+                                                "engineId": accurate_ready_label if accurate_model else os.path.basename(FAST_MODEL_PATH),
+                                                "replayed": True,
+                                                "refinementId": f"replay-{uuid.uuid4().hex[:8]}",
+                                            }
+                                        )
+                                    )
+                            except Exception:
+                                pass
                     continue
                 audio_b64 = payload.get("audio")
                 if not isinstance(audio_b64, str) or not audio_b64:
@@ -211,10 +296,22 @@ async def handle_audio_stream(websocket):
                         continue
                 samples = np.frombuffer(pcm_bytes, dtype=np.int16).astype(np.float32) / 32768.0
                 rms = float(np.sqrt(np.mean(samples * samples))) if samples.size else 0.0
+                chunk_ms = int(round((len(pcm_bytes) / float(BYTES_PER_SEC)) * 1000.0))
                 now = time.monotonic()
 
                 async with state_lock:
+                    c_start = session_audio_ms
+                    c_end = session_audio_ms + chunk_ms
+                    session_audio_ms = c_end
+                    ring_buffer.append((c_start, c_end, pcm_bytes))
+                    ring_buffer_bytes += len(pcm_bytes)
+                    while ring_buffer and ring_buffer_bytes > RING_BUFFER_MAX_BYTES:
+                        _, _, old = ring_buffer.popleft()
+                        ring_buffer_bytes -= len(old)
+
                     if rms >= SPEECH_RMS_THRESHOLD:
+                        if not speech_active:
+                            utterance_start_ms = c_start
                         speech_active = True
                         last_speech_at = now
                         pcm_buffer.extend(pcm_bytes)
@@ -245,7 +342,7 @@ async def handle_audio_stream(websocket):
     ):
         nonlocal pending_refinements
         target = accurate_model
-        if target is None or target is fast_model or closed:
+        if target is None or target is fast_model or closed or not verification_enabled:
             return
         if pending_refinements >= max_pending_refinements:
             # Drop stale refinement when CPU is saturated so live latency stays sub-second
@@ -255,7 +352,7 @@ async def handle_audio_stream(websocket):
             return
         pending_refinements += 1
         try:
-            refined = await asyncio.wait_for(
+            refined, r_conf = await asyncio.wait_for(
                 loop.run_in_executor(
                     accurate_executor,
                     transcribe_sync,
@@ -280,6 +377,8 @@ async def handle_audio_stream(websocket):
                             "text": refined.strip(),
                             "refinementId": refinement_id,
                             "model": accurate_ready_label,
+                            "engineId": f"faster-whisper-{accurate_ready_label}",
+                            "confidence": r_conf,
                         }
                     )
                 )
@@ -329,10 +428,13 @@ async def handle_audio_stream(websocket):
                 )
 
                 snapshot: Optional[bytes] = None
+                snap_start_ms = utterance_start_ms
+                snap_end_ms = session_audio_ms
                 if should_commit:
                     snapshot = bytes(pcm_buffer)
                     if buf_len >= int(BYTES_PER_SEC * MAX_UTTERANCE_SEC):
                         pcm_buffer = pcm_buffer[-TAIL_OVERLAP_BYTES:]
+                        utterance_start_ms = max(0, session_audio_ms - 240)
                     else:
                         pcm_buffer.clear()
                     speech_active = False
@@ -357,7 +459,7 @@ async def handle_audio_stream(websocket):
                 model_for_pass = accurate_model if use_direct_accurate else active_fast
                 exec_for_pass = accurate_executor if use_direct_accurate else fast_executor
                 timeout_s = ACCURATE_TIMEOUT_SEC if use_direct_accurate else FAST_TIMEOUT_SEC
-                text = await asyncio.wait_for(
+                text, seg_conf = await asyncio.wait_for(
                     loop.run_in_executor(
                         exec_for_pass,
                         transcribe_sync,
@@ -410,9 +512,25 @@ async def handle_audio_stream(websocket):
                     last_interim_sent = ""
                     ref_id = f"ref-{uuid.uuid4().hex[:10]}"
                     await websocket.send(
-                        json.dumps({"type": "final", "text": text, "refinementId": ref_id})
+                        json.dumps(
+                            {
+                                "type": "final",
+                                "text": text,
+                                "refinementId": ref_id,
+                                "startMs": snap_start_ms,
+                                "endMs": snap_end_ms,
+                                "confidence": seg_conf,
+                                "latencyMs": round(elapsed_ms, 1),
+                                "engineId": accurate_ready_label if use_direct_accurate else os.path.basename(FAST_MODEL_PATH),
+                            }
+                        )
                     )
-                    if not use_direct_accurate and accurate_model is not None and accurate_model is not active_fast:
+                    if (
+                        verification_enabled
+                        and not use_direct_accurate
+                        and accurate_model is not None
+                        and accurate_model is not active_fast
+                    ):
                         task = asyncio.create_task(
                             run_refinement(loop, audio_np, ref_id, text, prompt_snap, lang_snap)
                         )
@@ -420,7 +538,9 @@ async def handle_audio_stream(websocket):
                         task.add_done_callback(refinement_tasks.discard)
                 elif text != last_interim_sent:
                     last_interim_sent = text
-                    await websocket.send(json.dumps({"type": "interim", "text": text}))
+                    await websocket.send(
+                        json.dumps({"type": "interim", "text": text, "confidence": seg_conf})
+                    )
             except websockets.ConnectionClosed:
                 break
 

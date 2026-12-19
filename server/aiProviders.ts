@@ -1416,6 +1416,7 @@ export async function transcribeAudioWithFailover(params: {
       providerUsed: string;
       providerId: string;
       failoverNote?: string;
+      failedFromProviderId?: string;
     }
   | {
       ok: false;
@@ -1424,6 +1425,7 @@ export async function transcribeAudioWithFailover(params: {
       allOnlineFailed: boolean;
       noOnlineConfigured?: boolean;
       triedProviders: string[];
+      triedProviderIds?: string[];
     }
 > {
   const { audioBase64, mimeType, channel, languageHint, dictionaryHints, engineMode, preferredModelId } = params;
@@ -1467,11 +1469,13 @@ export async function transcribeAudioWithFailover(params: {
   const order = orderCandidatesWithHealth(configured, normalizedPref);
   const audioBuf = Buffer.from(audioBase64, 'base64');
   const triedProviders: string[] = [];
+  const triedProviderIds: string[] = [];
   const errors: string[] = [];
   const firstCandidate = normalizedPref && normalizedPref !== 'auto' ? normalizedPref : order[0];
 
   for (const id of order) {
     triedProviders.push(providerLabel(id));
+    triedProviderIds.push(id);
     try {
       let transcript = '';
       if (id === 'gemini-3.5-transcribe') {
@@ -1501,16 +1505,17 @@ export async function transcribeAudioWithFailover(params: {
         transcript = await runAzureStt(audioBuf, mimeType);
       }
       markProviderSuccess(id);
-      const failoverNote =
-        id !== firstCandidate && configured.includes(firstCandidate)
-          ? `Switched from ${providerLabel(firstCandidate)} to ${providerLabel(id)}.`
-          : undefined;
+      const didFailover = id !== firstCandidate && configured.includes(firstCandidate);
+      const failoverNote = didFailover
+        ? `Switched from ${providerLabel(firstCandidate)} to ${providerLabel(id)}.`
+        : undefined;
       return {
         ok: true,
         transcript,
         providerUsed: providerLabel(id),
         providerId: id,
         failoverNote,
+        failedFromProviderId: didFailover ? firstCandidate : undefined,
       };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -1524,6 +1529,7 @@ export async function transcribeAudioWithFailover(params: {
     status: 502,
     allOnlineFailed: true,
     triedProviders,
+    triedProviderIds,
     error: `All configured online speech models failed (${triedProviders.join(', ')}). Staying in online mode — switch to Offline Mode manually if needed. (${errors[0] || 'Upstream error'})`,
   };
 }

@@ -370,6 +370,38 @@ export class ServiceContextEngine {
     this.persist();
   }
 
+  recordManualScripture(ref: {
+    book: string;
+    chapter: number;
+    verseStart: number;
+    verseEnd: number;
+    translation: string;
+  }) {
+    const s = this.store.serviceState;
+    const vStart = Math.max(1, Math.round(ref.verseStart));
+    const vEnd = Math.max(vStart, Math.round(ref.verseEnd || vStart));
+    const snap = {
+      book: ref.book,
+      chapter: Math.max(1, Math.round(ref.chapter)),
+      verseStart: vStart,
+      verseEnd: vEnd,
+      translation: (ref.translation || s.primaryTranslation || 'KJV').trim(),
+      timestamp: new Date().toISOString(),
+    };
+    s.manualScriptureRef = snap;
+    const existing = Array.isArray(s.recentManualScriptures) ? s.recentManualScriptures : [];
+    const deduped = existing.filter(
+      (r) =>
+        !(
+          r.book.toLowerCase() === snap.book.toLowerCase() &&
+          r.chapter === snap.chapter &&
+          r.verseStart === snap.verseStart &&
+          r.verseEnd === snap.verseEnd
+        )
+    );
+    s.recentManualScriptures = [snap, ...deduped].slice(0, 12);
+  }
+
   applySlideToPreviewOrLive(rawSlide: ProjectionSlide, forceLive = false): { projectedLive: boolean } {
     const s = this.store.serviceState;
     const slide = this.withUniversalTheme(rawSlide);
@@ -385,6 +417,12 @@ export class ServiceContextEngine {
 
     if (forceLive) {
       s.liveSlide = slide;
+      // Immediately clear the accepted suggestion from queuedSuggestions so Go Live gives unmistakable feedback
+      if (slide.id) {
+        s.queuedSuggestions = s.queuedSuggestions.filter(
+          (item) => item.id !== slide.id && !(item.type === slide.type && item.title === slide.title)
+        );
+      }
       this.recordLiveScripture(slide);
       this.lastSlideChangeMs = now;
       this.persist();
@@ -392,10 +430,14 @@ export class ServiceContextEngine {
     }
 
     if (s.autonomyMode === 'autonomous') {
-      // Structural guard: paraphrases may never auto-project unless Sermon Mode is active and similarity >= 80%
+      // Structural guard: paraphrases may never auto-project unless Sermon Mode is active and similarity >= configured threshold
       if (slide.type === 'scripture' && slide.scriptureMatchKind === 'paraphrase') {
         const sim = slide.similarityScore ?? slide.confidence ?? 0;
-        if (!computeSermonModeActive(s) || sim < 0.8) {
+        const threshold =
+          typeof s.paraphraseAutoThreshold === 'number' && Number.isFinite(s.paraphraseAutoThreshold)
+            ? Math.max(0.65, Math.min(0.95, s.paraphraseAutoThreshold))
+            : 0.8;
+        if (!computeSermonModeActive(s) || sim < threshold) {
           this.enqueueSuggestion(slide);
           this.persist();
           return { projectedLive: false };

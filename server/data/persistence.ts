@@ -227,6 +227,13 @@ export function createInitialStoreData(): PersistedStoreData {
       nextKeyPointBroadcastAt: null,
       showLiveTranscriptionOnStage: false,
       liveTranscriptionPosition: 'bottom',
+      manualScriptureRef: null,
+      recentManualScriptures: [],
+      paraphraseAutoThreshold: 0.8,
+      backgroundVerificationEnabled: true,
+      contextualCorrectionEnabled: true,
+      primaryOfflineSttModelId: 'faster-whisper-base',
+      secondaryOfflineSttModelId: 'windows-os-speech',
       autoBroadcastAnnouncements: true,
       announcementBroadcastIntervalMin: 12,
       lastAnnouncementBroadcastAt: null,
@@ -469,6 +476,45 @@ export function loadPersistedStore(): PersistedStoreData {
       );
       merged.serviceState.liveTranscriptionPosition =
         parsed.serviceState?.liveTranscriptionPosition === 'top' ? 'top' : 'bottom';
+      merged.serviceState.manualScriptureRef =
+        parsed.serviceState?.manualScriptureRef &&
+        typeof parsed.serviceState.manualScriptureRef.book === 'string' &&
+        Number.isFinite(Number(parsed.serviceState.manualScriptureRef.chapter)) &&
+        Number.isFinite(Number(parsed.serviceState.manualScriptureRef.verseStart))
+          ? parsed.serviceState.manualScriptureRef
+          : null;
+      merged.serviceState.recentManualScriptures = Array.isArray(
+        parsed.serviceState?.recentManualScriptures
+      )
+        ? parsed.serviceState.recentManualScriptures
+            .filter(
+              (r) =>
+                r &&
+                typeof r.book === 'string' &&
+                Number.isFinite(Number(r.chapter)) &&
+                Number.isFinite(Number(r.verseStart))
+            )
+            .slice(0, 12)
+        : [];
+      const rawThreshold = Number(parsed.serviceState?.paraphraseAutoThreshold);
+      merged.serviceState.paraphraseAutoThreshold =
+        Number.isFinite(rawThreshold) && rawThreshold >= 0.65 && rawThreshold <= 0.95
+          ? Math.round(rawThreshold * 100) / 100
+          : 0.8;
+      merged.serviceState.backgroundVerificationEnabled =
+        parsed.serviceState?.backgroundVerificationEnabled !== false;
+      merged.serviceState.contextualCorrectionEnabled =
+        parsed.serviceState?.contextualCorrectionEnabled !== false;
+      merged.serviceState.primaryOfflineSttModelId =
+        typeof parsed.serviceState?.primaryOfflineSttModelId === 'string' &&
+        parsed.serviceState.primaryOfflineSttModelId.trim()
+          ? parsed.serviceState.primaryOfflineSttModelId.trim()
+          : 'faster-whisper-base';
+      merged.serviceState.secondaryOfflineSttModelId =
+        typeof parsed.serviceState?.secondaryOfflineSttModelId === 'string' &&
+        parsed.serviceState.secondaryOfflineSttModelId.trim()
+          ? parsed.serviceState.secondaryOfflineSttModelId.trim()
+          : 'windows-os-speech';
       merged.serviceState.autoBroadcastAnnouncements =
         typeof parsed.serviceState?.autoBroadcastAnnouncements === 'boolean'
           ? parsed.serviceState.autoBroadcastAnnouncements
@@ -511,13 +557,100 @@ export function loadPersistedStore(): PersistedStoreData {
   return initial;
 }
 
-export function savePersistedStore(data: PersistedStoreData) {
+let persistTimer: ReturnType<typeof setTimeout> | null = null;
+let persistInFlight = false;
+let persistDirty = false;
+let latestPersistData: PersistedStoreData | null = null;
+let exitHooksInstalled = false;
+
+async function writeStoreAtomicAsync(snapshot: string): Promise<void> {
+  await fs.promises.mkdir(DATA_DIR, { recursive: true });
+  const tmpPath = `${STORE_PATH}.tmp`;
+  await fs.promises.writeFile(tmpPath, snapshot, 'utf-8');
+  try {
+    await fs.promises.rename(tmpPath, STORE_PATH);
+  } catch {
+    // Windows NTFS can occasionally deny rename while antivirus inspects; fall back safely
+    await fs.promises.writeFile(STORE_PATH, snapshot, 'utf-8');
+    await fs.promises.unlink(tmpPath).catch(() => {});
+  }
+}
+
+async function pumpPersistQueue(): Promise<void> {
+  if (persistInFlight || !persistDirty || !latestPersistData) return;
+  persistInFlight = true;
+  while (persistDirty && latestPersistData) {
+    persistDirty = false;
+    const dataToWrite = latestPersistData;
+    try {
+      const json = JSON.stringify(dataToWrite);
+      await writeStoreAtomicAsync(json);
+    } catch (err) {
+      console.error('Failed to persist store:', err);
+    }
+  }
+  persistInFlight = false;
+}
+
+export function flushPersistedStoreSync(): void {
+  if (persistTimer) {
+    clearTimeout(persistTimer);
+    persistTimer = null;
+  }
+  if (!latestPersistData) return;
   try {
     if (!fs.existsSync(DATA_DIR)) {
       fs.mkdirSync(DATA_DIR, { recursive: true });
     }
-    fs.writeFileSync(STORE_PATH, JSON.stringify(data, null, 2), 'utf-8');
+    const tmpPath = `${STORE_PATH}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(latestPersistData), 'utf-8');
+    try {
+      fs.renameSync(tmpPath, STORE_PATH);
+    } catch {
+      fs.writeFileSync(STORE_PATH, JSON.stringify(latestPersistData), 'utf-8');
+      try { fs.unlinkSync(tmpPath); } catch {}
+    }
+    persistDirty = false;
   } catch (err) {
-    console.error('Failed to persist store:', err);
+    console.error('Failed to flush store on exit:', err);
+  }
+}
+
+function ensureExitHooks() {
+  if (exitHooksInstalled) return;
+  exitHooksInstalled = true;
+  process.once('beforeExit', () => {
+    if (persistDirty) flushPersistedStoreSync();
+  });
+  process.once('SIGINT', () => {
+    if (persistDirty) flushPersistedStoreSync();
+    process.exit(0);
+  });
+  process.once('SIGTERM', () => {
+    if (persistDirty) flushPersistedStoreSync();
+    process.exit(0);
+  });
+}
+
+export function savePersistedStore(data: PersistedStoreData, immediate = false) {
+  ensureExitHooks();
+  latestPersistData = data;
+  persistDirty = true;
+
+  if (immediate) {
+    if (persistTimer) {
+      clearTimeout(persistTimer);
+      persistTimer = null;
+    }
+    void pumpPersistQueue();
+    return;
+  }
+
+  // Coalesce bursts (transcript chunks, button clicks, live-tick updates) so disk I/O never blocks Express routes
+  if (!persistTimer) {
+    persistTimer = setTimeout(() => {
+      persistTimer = null;
+      void pumpPersistQueue();
+    }, 250);
   }
 }
