@@ -959,10 +959,10 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
   function getActiveScriptureTranslation(): string {
     const s = engine.getState();
     if (s.liveSlide.type === 'scripture') {
-      const fb = s.liveSlide.subtitle?.match(/\((?:Offline\s+)?Fallback\s+for\s+([A-Za-z0-9]+)\)/i);
-      if (fb?.[1]) return fb[1];
-      const m = s.liveSlide.subtitle?.match(/·\s*([A-Za-z0-9]+)/);
-      if (m?.[1]) return m[1];
+      const fb = s.liveSlide.subtitle?.match(/\((?:Offline\s+)?Fallback\s+for\s+([^)]+)\)/i);
+      if (fb?.[1]) return fb[1].trim();
+      const m = s.liveSlide.subtitle?.match(/·\s*([^+·/(\n]+)/);
+      if (m?.[1]) return m[1].trim();
     }
     return s.lastDisplayedScripture?.translation || s.primaryTranslation || 'KJV';
   }
@@ -6587,7 +6587,9 @@ Current Stage: ${s.currentStage}`,
       const store = engine.getStore();
       store.customVerses = bibleStore.getCustomVerses();
       cueManagerStore.rebindAgainstInstalledTranslations(bibleStore.getTranslations());
+      liveTickVersion++;
       engine.persist();
+      notifyStageStateChanged();
       res.json({
         importedCount: count,
         detectedFormat,
@@ -6596,6 +6598,7 @@ Current Stage: ${s.currentStage}`,
         translations: bibleStore.getTranslations(),
         bibleCatalog: bibleStore.getTranslationCatalog(),
         books: bibleStore.getBooks(),
+        serviceState: engine.getState(),
       });
     } catch (err) {
       res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to parse Bible file' });
@@ -6959,6 +6962,8 @@ Current Stage: ${s.currentStage}`,
       sermon: store.sermon,
       announcements: store.announcements,
       visualThemes: getAllVisualThemes(store),
+      bibleTranslations: bibleStore.getTranslations(),
+      bibleCatalog: bibleStore.getTranslationCatalog(),
       version: liveTickVersion,
       autoThemeInFlight,
       keyPointBroadcastInFlight,

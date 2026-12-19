@@ -834,6 +834,12 @@ export class VerifiedBibleStore {
     if (typeof timer.unref === 'function') timer.unref();
   }
 
+  private sanitizePackFileCode(code: string): string {
+    const safe = code.replace(/[^A-Za-z0-9_-]/g, '');
+    if (safe) return safe;
+    return `custom_${Buffer.from(code, 'utf-8').toString('hex').slice(0, 16)}`;
+  }
+
   /**
    * Ensures every *.json.gz file in data/offline-bibles/ is registered in offlinePackCounts
    * and any non-built-in uploaded pack is tracked in customPackCodes & customCatalog even if
@@ -843,20 +849,33 @@ export class VerifiedBibleStore {
     if (!fs.existsSync(OFFLINE_BIBLES_DIR)) return;
     let dirty = false;
     const diskFiles = fs.readdirSync(OFFLINE_BIBLES_DIR).filter((f) => f.endsWith('.json.gz'));
-    const diskCodesLower = new Set<string>();
+    const diskSafeLower = new Set<string>();
 
     for (const file of diskFiles) {
       const fileCode = file.replace(/\.json\.gz$/, '');
       if (!fileCode) continue;
       const lower = fileCode.toLowerCase();
-      diskCodesLower.add(lower);
+      diskSafeLower.add(lower);
 
       const knownMeta = KNOWN_UPLOAD_METADATA[lower];
-      const baseMeta = BIBLE_TRANSLATION_CATALOG.find((c) => c.code.toLowerCase() === lower);
-      const canonicalCode = baseMeta?.code || knownMeta?.code || fileCode;
+      const baseMeta = BIBLE_TRANSLATION_CATALOG.find(
+        (c) => this.sanitizePackFileCode(c.code).toLowerCase() === lower || c.code.toLowerCase() === lower
+      );
+      const existingCustomEntry = this.customCatalog.find(
+        (c) => this.sanitizePackFileCode(c.code).toLowerCase() === lower || c.code.toLowerCase() === lower
+      );
+      const existingCustomCode = Array.from(this.customPackCodes).find(
+        (c) => this.sanitizePackFileCode(c).toLowerCase() === lower || c.toLowerCase() === lower
+      );
+      const canonicalCode =
+        baseMeta?.code ||
+        existingCustomEntry?.code ||
+        existingCustomCode ||
+        knownMeta?.code ||
+        fileCode;
 
       const existingCountKey = Object.keys(this.offlinePackCounts).find(
-        (k) => k.toLowerCase() === lower
+        (k) => this.sanitizePackFileCode(k).toLowerCase() === lower || k.toLowerCase() === lower
       );
       if (!existingCountKey || !(this.offlinePackCounts[existingCountKey] > 0)) {
         try {
@@ -881,15 +900,17 @@ export class VerifiedBibleStore {
         }
       }
 
-      if (!BUILT_IN_OFFLINE_CODES.has(lower)) {
+      if (!BUILT_IN_OFFLINE_CODES.has(canonicalCode.toLowerCase()) && !BUILT_IN_OFFLINE_CODES.has(lower)) {
         const hasCustomCode = Array.from(this.customPackCodes).some(
-          (c) => c.toLowerCase() === lower
+          (c) => this.sanitizePackFileCode(c).toLowerCase() === lower || c.toLowerCase() === canonicalCode.toLowerCase()
         );
         if (!hasCustomCode) {
           this.customPackCodes.add(canonicalCode);
           dirty = true;
         }
-        const hasCatalogEntry = this.customCatalog.some((c) => c.code.toLowerCase() === lower);
+        const hasCatalogEntry = this.customCatalog.some(
+          (c) => this.sanitizePackFileCode(c.code).toLowerCase() === lower || c.code.toLowerCase() === canonicalCode.toLowerCase()
+        );
         if (!hasCatalogEntry) {
           this.customCatalog.push({
             code: canonicalCode,
@@ -905,21 +926,25 @@ export class VerifiedBibleStore {
 
     // Remove stale entries whose .json.gz file no longer exists on disk
     for (const key of Object.keys(this.offlinePackCounts)) {
-      if (!diskCodesLower.has(key.toLowerCase())) {
+      const safeKey = this.sanitizePackFileCode(key).toLowerCase();
+      if (!diskSafeLower.has(safeKey) && !diskSafeLower.has(key.toLowerCase())) {
         delete this.offlinePackCounts[key];
         dirty = true;
       }
     }
     for (const code of Array.from(this.customPackCodes)) {
       const lower = code.toLowerCase();
-      if (!diskCodesLower.has(lower) && !BUILT_IN_OFFLINE_CODES.has(lower)) {
+      const safeLower = this.sanitizePackFileCode(code).toLowerCase();
+      if (!diskSafeLower.has(safeLower) && !diskSafeLower.has(lower) && !BUILT_IN_OFFLINE_CODES.has(lower)) {
         this.customPackCodes.delete(code);
         dirty = true;
       }
     }
-    const filteredCustom = this.customCatalog.filter(
-      (c) => diskCodesLower.has(c.code.toLowerCase()) || BUILT_IN_OFFLINE_CODES.has(c.code.toLowerCase())
-    );
+    const filteredCustom = this.customCatalog.filter((c) => {
+      const lower = c.code.toLowerCase();
+      const safeLower = this.sanitizePackFileCode(c.code).toLowerCase();
+      return diskSafeLower.has(safeLower) || diskSafeLower.has(lower) || BUILT_IN_OFFLINE_CODES.has(lower);
+    });
     if (filteredCustom.length !== this.customCatalog.length) {
       this.customCatalog = filteredCustom;
       dirty = true;
@@ -958,13 +983,16 @@ export class VerifiedBibleStore {
   }
 
   private getOfflinePack(code: string): OfflineBibleMap | null {
+    const reqLower = code.toLowerCase();
+    const reqSafeLower = this.sanitizePackFileCode(code).toLowerCase();
     const exactCode =
-      Object.keys(this.offlinePackCounts).find((k) => k.toLowerCase() === code.toLowerCase()) ||
-      code;
+      Object.keys(this.offlinePackCounts).find(
+        (k) => k.toLowerCase() === reqLower || this.sanitizePackFileCode(k).toLowerCase() === reqSafeLower
+      ) || code;
     if (this.offlinePackCache.has(exactCode)) {
       return this.offlinePackCache.get(exactCode) || null;
     }
-    const safeCode = exactCode.replace(/[^A-Za-z0-9_-]/g, '');
+    const safeCode = this.sanitizePackFileCode(exactCode);
     const candidates = [path.join(OFFLINE_BIBLES_DIR, `${exactCode}.json.gz`)];
     if (safeCode && safeCode !== exactCode) {
       candidates.push(path.join(OFFLINE_BIBLES_DIR, `${safeCode}.json.gz`));
@@ -1021,12 +1049,12 @@ export class VerifiedBibleStore {
       if (cc.toLowerCase() === lower) return true;
     }
     const packKey = Object.keys(this.offlinePackCounts).find((k) => k.toLowerCase() === lower);
-    if (packKey && (this.offlinePackCounts[packKey] || 0) >= 1000) return true;
+    if (packKey && (this.offlinePackCounts[packKey] || 0) > 0) return true;
     let customCount = 0;
     for (let i = INITIAL_VERSES.length; i < this.verses.length; i++) {
       if (this.verses[i].translation.toLowerCase() === lower) {
         customCount++;
-        if (customCount >= 5) return true;
+        if (customCount >= 1) return true;
       }
     }
     return false;
@@ -3741,7 +3769,7 @@ export class VerifiedBibleStore {
       }
     }
 
-    const safeFileCode = canonicalCode.replace(/[^A-Za-z0-9_-]/g, '');
+    const safeFileCode = this.sanitizePackFileCode(canonicalCode);
     try {
       if (safeFileCode) {
         if (!fs.existsSync(OFFLINE_BIBLES_DIR)) {
@@ -3844,8 +3872,8 @@ export class VerifiedBibleStore {
 
       const existingPack = this.getOfflinePack(exactOldCode);
       const count = this.offlinePackCounts[exactOldCode] || 0;
-      const oldSafe = exactOldCode.replace(/[^A-Za-z0-9_-]/g, '');
-      const newSafe = targetCode.replace(/[^A-Za-z0-9_-]/g, '');
+      const oldSafe = this.sanitizePackFileCode(exactOldCode);
+      const newSafe = this.sanitizePackFileCode(targetCode);
       try {
         if (oldSafe && newSafe) {
           const oldPath = path.join(OFFLINE_BIBLES_DIR, `${oldSafe}.json.gz`);
@@ -3934,7 +3962,7 @@ export class VerifiedBibleStore {
     }
 
     const removedVerses = this.offlinePackCounts[exactCode] || 0;
-    const safeCode = exactCode.replace(/[^A-Za-z0-9_-]/g, '');
+    const safeCode = this.sanitizePackFileCode(exactCode);
     try {
       if (safeCode) {
         const gzPath = path.join(OFFLINE_BIBLES_DIR, `${safeCode}.json.gz`);

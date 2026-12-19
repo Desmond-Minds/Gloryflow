@@ -1199,6 +1199,7 @@ export function DirectorWorkspace({
             serviceState={serviceState}
             bibleBooks={bibleBooks}
             bibleTranslations={bibleTranslations}
+            bibleCatalog={bibleCatalog}
             pendingActions={pendingActions}
             onOpenFullScriptures={() => setBottomTab('scriptures')}
             onProjectManualPassage={onProjectManualPassage}
@@ -2292,6 +2293,7 @@ export function DirectorWorkspace({
                 serviceState={serviceState}
                 bibleBooks={bibleBooks}
                 bibleTranslations={bibleTranslations}
+                bibleCatalog={bibleCatalog}
                 pendingActions={pendingActions}
                 onProjectManualPassage={onProjectManualPassage}
                 onReturnManualRef={onReturnManualRef}
@@ -2314,17 +2316,58 @@ export function DirectorWorkspace({
                     className="w-full bg-[#0B0D11] border border-white/10 rounded-md pl-8 pr-3 py-1.5 text-xs text-white"
                   />
                 </div>
-                <select
-                  value={bibleTranslation}
-                  onChange={(e) => setBibleTranslation(e.target.value)}
-                  className="bg-[#0B0D11] border border-white/10 rounded-md px-2.5 py-1.5 text-xs text-white"
-                >
-                  {bibleTranslations.map((t) => (
-                    <option key={t} value={t}>
-                      {t}
-                    </option>
-                  ))}
-                </select>
+                {(() => {
+                  const uploaded = bibleCatalog.filter((c) => c.isUserUploaded && c.cachedVerseCount > 0);
+                  const builtIn = bibleCatalog.filter((c) => !c.isUserUploaded && c.cachedVerseCount > 0);
+                  const catalogCodes = new Set([...uploaded, ...builtIn].map((c) => c.code.toLowerCase()));
+                  const extras = bibleTranslations.filter((t) => !catalogCodes.has(t.toLowerCase()));
+                  return (
+                    <select
+                      aria-label="Scripture Phrase Search Translation"
+                      value={bibleTranslation}
+                      onChange={(e) => setBibleTranslation(e.target.value)}
+                      className="bg-[#0B0D11] border border-white/10 rounded-md px-2.5 py-1.5 text-xs text-white"
+                    >
+                      {uploaded.length > 0 || builtIn.length > 0 ? (
+                        <>
+                          {uploaded.length > 0 && (
+                            <optgroup label={`Uploaded Offline (${uploaded.length})`}>
+                              {uploaded.map((c) => (
+                                <option key={c.code} value={c.code}>
+                                  {c.code}
+                                </option>
+                              ))}
+                            </optgroup>
+                          )}
+                          {builtIn.length > 0 && (
+                            <optgroup label={`Built-in Offline (${builtIn.length})`}>
+                              {builtIn.map((c) => (
+                                <option key={c.code} value={c.code}>
+                                  {c.code}
+                                </option>
+                              ))}
+                            </optgroup>
+                          )}
+                          {extras.length > 0 && (
+                            <optgroup label="Imported Offline">
+                              {extras.map((t) => (
+                                <option key={t} value={t}>
+                                  {t}
+                                </option>
+                              ))}
+                            </optgroup>
+                          )}
+                        </>
+                      ) : (
+                        bibleTranslations.map((t) => (
+                          <option key={t} value={t}>
+                            {t}
+                          </option>
+                        ))
+                      )}
+                    </select>
+                  );
+                })()}
                 <button
                   type="submit"
                   disabled={isSearchingBible}

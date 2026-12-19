@@ -28,6 +28,12 @@ interface ScriptureViewProps {
   onToggleDualTranslation: () => Promise<void>;
   onProjectSlide: (slide: ProjectionSlide, target?: 'live' | 'preview') => Promise<void>;
   onRefreshState: () => Promise<void>;
+  onBibleLibraryChanged?: (payload: {
+    bibleTranslations?: string[];
+    bibleCatalog?: BibleTranslationCatalogItem[];
+    bibleBooks?: string[];
+  }) => void;
+  onSetActivePrimaryTranslation?: (code: string) => Promise<void>;
 }
 
 export function ScriptureView({
@@ -39,16 +45,26 @@ export function ScriptureView({
   onToggleDualTranslation,
   onProjectSlide,
   onRefreshState,
+  onBibleLibraryChanged,
+  onSetActivePrimaryTranslation,
 }: ScriptureViewProps) {
   const [query, setQuery] = useState('John 3:16');
   const [translation, setTranslation] = useState(primaryTranslation || translations[0] || 'KJV');
   const [secondaryTranslation, setSecondaryTranslation] = useState('WEB');
+  const prevPrimaryRef = useRef<string | undefined>(primaryTranslation);
 
   useEffect(() => {
-    if (primaryTranslation && translations.includes(primaryTranslation)) {
+    if (
+      primaryTranslation &&
+      primaryTranslation !== prevPrimaryRef.current &&
+      translations.includes(primaryTranslation)
+    ) {
       setTranslation(primaryTranslation);
+    } else if (translations.length > 0 && !translations.includes(translation)) {
+      setTranslation(primaryTranslation && translations.includes(primaryTranslation) ? primaryTranslation : translations[0]);
     }
-  }, [primaryTranslation, translations]);
+    prevPrimaryRef.current = primaryTranslation;
+  }, [primaryTranslation, translations, translation]);
   const [results, setResults] = useState<Array<BibleVerseRecord & { score: number }>>([]);
   const [isSearching, setIsSearching] = useState(false);
   const [hasSearched, setHasSearched] = useState(false);
@@ -440,7 +456,9 @@ export function ScriptureView({
         detectedFormat?: string;
         replaced?: boolean;
         translationName?: string;
+        translations?: string[];
         bibleCatalog?: BibleTranslationCatalogItem[];
+        books?: string[];
         error?: string;
       } = {};
       try {
@@ -464,12 +482,20 @@ export function ScriptureView({
 
       const savedCode = data.translationName || cleanCode;
       const updatedInstalledCount = data.bibleCatalog
-        ? data.bibleCatalog.filter((b) => b.cachedVerseCount >= 1000 || b.isUserUploaded).length
+        ? data.bibleCatalog.filter((b) => b.cachedVerseCount > 0 || b.isUserUploaded).length
         : installedBibles.length + 1;
 
-      await onRefreshState();
-
+      chapterCacheRef.current.clear();
+      if (data.translations || data.bibleCatalog || data.books) {
+        onBibleLibraryChanged?.({
+          bibleTranslations: data.translations,
+          bibleCatalog: data.bibleCatalog,
+          bibleBooks: data.books,
+        });
+      }
       setTranslation(savedCode);
+      void onRefreshState();
+
       setShowImport(false);
       setShowOfflinePacks(true);
       setReplaceExisting(false);
@@ -482,7 +508,7 @@ export function ScriptureView({
       setStatusMsg(
         `${data.replaced ? 'Replaced' : 'Added'} ${savedCode} (${(data.importedCount || 0).toLocaleString()} verses${
           data.detectedFormat ? `, ${data.detectedFormat.toUpperCase()}` : ''
-        }) in Offline Bible Library — ${updatedInstalledCount} Installed Offline.`
+        }) in Offline Bible Library — ${updatedInstalledCount} Installed Offline & ready in all Bible pickers.`
       );
     } catch (err) {
       const errMsg =
@@ -536,6 +562,9 @@ export function ScriptureView({
       });
       const data = (await resp.json()) as {
         updated?: { code: string; name: string; language: string };
+        translations?: string[];
+        bibleCatalog?: BibleTranslationCatalogItem[];
+        books?: string[];
         error?: string;
       };
       if (!resp.ok) {
@@ -544,11 +573,19 @@ export function ScriptureView({
         return;
       }
       const nextCode = data.updated?.code || editNewCode.trim();
+      chapterCacheRef.current.clear();
+      if (data.translations || data.bibleCatalog || data.books) {
+        onBibleLibraryChanged?.({
+          bibleTranslations: data.translations,
+          bibleCatalog: data.bibleCatalog,
+          bibleBooks: data.books,
+        });
+      }
       if (translation.toLowerCase() === editingCode.toLowerCase()) {
         setTranslation(nextCode);
       }
       setEditingCode(null);
-      await onRefreshState();
+      void onRefreshState();
       setStatusTone('success');
       setStatusMsg(`Updated uploaded offline Bible "${nextCode}".`);
     } catch (err) {
@@ -568,13 +605,23 @@ export function ScriptureView({
       const data = (await resp.json()) as {
         deletedCode?: string;
         removedVerses?: number;
+        translations?: string[];
         bibleCatalog?: BibleTranslationCatalogItem[];
+        books?: string[];
         error?: string;
       };
       if (!resp.ok) {
         setStatusTone('error');
         setStatusMsg(data.error || 'Failed to delete uploaded Bible.');
         return;
+      }
+      chapterCacheRef.current.clear();
+      if (data.translations || data.bibleCatalog || data.books) {
+        onBibleLibraryChanged?.({
+          bibleTranslations: data.translations,
+          bibleCatalog: data.bibleCatalog,
+          bibleBooks: data.books,
+        });
       }
       if (translation.toLowerCase() === code.toLowerCase()) {
         setTranslation('KJV');
@@ -583,9 +630,9 @@ export function ScriptureView({
       if (editingCode?.toLowerCase() === code.toLowerCase()) {
         setEditingCode(null);
       }
-      await onRefreshState();
+      void onRefreshState();
       const remaining = data.bibleCatalog
-        ? data.bibleCatalog.filter((b) => b.cachedVerseCount >= 1000 || b.isUserUploaded).length
+        ? data.bibleCatalog.filter((b) => b.cachedVerseCount > 0 || b.isUserUploaded).length
         : Math.max(0, installedBibles.length - 1);
       setStatusTone('success');
       setStatusMsg(
@@ -961,6 +1008,28 @@ export function ScriptureView({
                           >
                             {isActive ? 'Active' : 'Use'}
                           </button>
+                          {onSetActivePrimaryTranslation && (
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                setTranslation(item.code);
+                                await onSetActivePrimaryTranslation(item.code);
+                                setStatusTone('success');
+                                setStatusMsg(
+                                  `${item.code} is now the active Live & Bible Picker default across the app.`
+                                );
+                              }}
+                              className={`px-2 py-1 rounded text-[11px] font-medium border ${
+                                primaryTranslation?.toLowerCase() === item.code.toLowerCase()
+                                  ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-200'
+                                  : 'bg-white/5 hover:bg-white/15 border-white/10 text-neutral-200'
+                              }`}
+                            >
+                              {primaryTranslation?.toLowerCase() === item.code.toLowerCase()
+                                ? 'Live Default ✓'
+                                : 'Set Live Default'}
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => (isEditing ? setEditingCode(null) : startEditUploaded(item))}

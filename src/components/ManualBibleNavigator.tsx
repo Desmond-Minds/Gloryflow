@@ -10,12 +10,18 @@ import {
   RotateCcw,
   Search,
 } from 'lucide-react';
-import type { ManualScriptureReference, ProjectionSlide, ServiceState } from '../../shared/types.ts';
+import type {
+  BibleTranslationCatalogItem,
+  ManualScriptureReference,
+  ProjectionSlide,
+  ServiceState,
+} from '../../shared/types.ts';
 
 interface ManualBibleNavigatorProps {
   serviceState: ServiceState;
   bibleBooks: string[];
   bibleTranslations: string[];
+  bibleCatalog?: BibleTranslationCatalogItem[];
   pendingActions: Set<string>;
   compact?: boolean;
   onOpenFullScriptures?: () => void;
@@ -151,6 +157,7 @@ export function ManualBibleNavigator({
   serviceState,
   bibleBooks,
   bibleTranslations,
+  bibleCatalog = [],
   pendingActions,
   compact = false,
   onOpenFullScriptures,
@@ -161,8 +168,27 @@ export function ManualBibleNavigator({
   const [translation, setTranslation] = useState<string>(
     initialRef?.translation || serviceState.primaryTranslation || bibleTranslations[0] || 'KJV'
   );
+  const prevPrimaryRef = useRef<string | undefined>(serviceState.primaryTranslation);
+
   useEffect(() => {
-    if (bibleTranslations.length > 0 && !bibleTranslations.includes(translation)) {
+    const nextPrimary = serviceState.primaryTranslation;
+    if (
+      nextPrimary &&
+      nextPrimary !== prevPrimaryRef.current &&
+      bibleTranslations.some((t) => t.toLowerCase() === nextPrimary.toLowerCase())
+    ) {
+      const exact =
+        bibleTranslations.find((t) => t.toLowerCase() === nextPrimary.toLowerCase()) || nextPrimary;
+      setTranslation(exact);
+    }
+    prevPrimaryRef.current = nextPrimary;
+  }, [serviceState.primaryTranslation, bibleTranslations]);
+
+  useEffect(() => {
+    if (
+      bibleTranslations.length > 0 &&
+      !bibleTranslations.some((t) => t.toLowerCase() === translation.toLowerCase())
+    ) {
       setTranslation(bibleTranslations[0]);
     }
   }, [bibleTranslations, translation]);
@@ -195,6 +221,64 @@ export function ManualBibleNavigator({
       if (justSentTimerRef.current) clearTimeout(justSentTimerRef.current);
     };
   }, []);
+
+  // Clear cached chapter structures whenever installed offline Bibles are uploaded, replaced, or renamed
+  const catalogSignature = bibleCatalog
+    .map((c) => `${c.code}:${c.cachedVerseCount}`)
+    .join('|');
+  useEffect(() => {
+    chapterCacheRef.current.clear();
+  }, [catalogSignature, bibleTranslations.length]);
+
+  const uploadedCatalog = bibleCatalog.filter((c) => c.isUserUploaded && c.cachedVerseCount > 0);
+  const builtInCatalog = bibleCatalog.filter((c) => !c.isUserUploaded && c.cachedVerseCount > 0);
+  const catalogCodeSet = new Set(
+    [...uploadedCatalog, ...builtInCatalog].map((c) => c.code.toLowerCase())
+  );
+  const extraTranslations = bibleTranslations.filter(
+    (t) => !catalogCodeSet.has(t.toLowerCase())
+  );
+
+  const renderTranslationOptions = () => {
+    if (uploadedCatalog.length > 0 || builtInCatalog.length > 0) {
+      return (
+        <>
+          {uploadedCatalog.length > 0 && (
+            <optgroup label={`Uploaded Offline (${uploadedCatalog.length})`}>
+              {uploadedCatalog.map((c) => (
+                <option key={c.code} value={c.code}>
+                  {c.code}
+                </option>
+              ))}
+            </optgroup>
+          )}
+          {builtInCatalog.length > 0 && (
+            <optgroup label={`Built-in Offline (${builtInCatalog.length})`}>
+              {builtInCatalog.map((c) => (
+                <option key={c.code} value={c.code}>
+                  {c.code}
+                </option>
+              ))}
+            </optgroup>
+          )}
+          {extraTranslations.length > 0 && (
+            <optgroup label="Imported Offline">
+              {extraTranslations.map((t) => (
+                <option key={t} value={t}>
+                  {t}
+                </option>
+              ))}
+            </optgroup>
+          )}
+        </>
+      );
+    }
+    return bibleTranslations.map((t) => (
+      <option key={t} value={t}>
+        {t}
+      </option>
+    ));
+  };
 
   // Load exact chapter/verse counts whenever Book or Translation changes (cached in memory for <1ms switches)
   useEffect(() => {
@@ -499,11 +583,7 @@ export function ManualBibleNavigator({
             onChange={(e) => setTranslation(e.target.value)}
             className="col-span-2 bg-[#12151D] border border-white/15 rounded px-1.5 py-1 text-[11px] text-[#D4A853] font-semibold focus:border-[#D4A853] focus:outline-none"
           >
-            {bibleTranslations.map((t) => (
-              <option key={t} value={t}>
-                {t}
-              </option>
-            ))}
+            {renderTranslationOptions()}
           </select>
 
           <select
@@ -681,11 +761,7 @@ export function ManualBibleNavigator({
             onChange={(e) => setTranslation(e.target.value)}
             className="w-full bg-[#12151D] border border-white/15 rounded px-2 py-1.5 text-xs text-white focus:border-[#D4A853] focus:outline-none"
           >
-            {bibleTranslations.map((t) => (
-              <option key={t} value={t}>
-                {t}
-              </option>
-            ))}
+            {renderTranslationOptions()}
           </select>
         </div>
 

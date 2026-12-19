@@ -399,6 +399,8 @@ export default function App() {
           serviceState?: ServiceState;
           sermon?: DirectorBootstrapPayload['sermon'];
           announcements?: AnnouncementItem[];
+          bibleTranslations?: string[];
+          bibleCatalog?: DirectorBootstrapPayload['bibleCatalog'];
         };
         if (cancelled || !json.serviceState || !json.visualThemes) return;
         setData((prev) => {
@@ -425,6 +427,10 @@ export default function App() {
             prevAnchor?.verse === nextAnchor?.verse;
           const sameCount = prev.visualThemes.length === json.visualThemes!.length;
           const sameAnn = !json.announcements || prev.announcements.length === json.announcements.length;
+          const sameBibles =
+            !json.bibleTranslations ||
+            (prev.bibleTranslations.length === json.bibleTranslations.length &&
+              prev.bibleTranslations.every((t, idx) => t === json.bibleTranslations![idx]));
           const sameCaptionCfg =
             prev.serviceState.showLiveTranscriptionOnStage === json.serviceState!.showLiveTranscriptionOnStage &&
             prev.serviceState.liveTranscriptionPosition === json.serviceState!.liveTranscriptionPosition &&
@@ -456,6 +462,7 @@ export default function App() {
             sameManualRef &&
             sameCount &&
             sameAnn &&
+            sameBibles &&
             sameCaptionCfg &&
             sameQuotes
           ) {
@@ -477,6 +484,8 @@ export default function App() {
             serviceState: mergedServiceState,
             sermon: json.sermon || prev.sermon,
             announcements: json.announcements || prev.announcements,
+            bibleTranslations: json.bibleTranslations || prev.bibleTranslations,
+            bibleCatalog: json.bibleCatalog || prev.bibleCatalog,
           };
           broadcastStage({ serviceState: next.serviceState, themes: next.visualThemes });
           return next;
@@ -1840,6 +1849,19 @@ export default function App() {
             }
             onProjectSlide={handleProjectAndReturn}
             onRefreshState={fetchBootstrap}
+            onBibleLibraryChanged={(payload) => {
+              setData((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      bibleTranslations: payload.bibleTranslations || prev.bibleTranslations,
+                      bibleCatalog: payload.bibleCatalog || prev.bibleCatalog,
+                      bibleBooks: payload.bibleBooks || prev.bibleBooks,
+                    }
+                  : prev
+              );
+            }}
+            onSetActivePrimaryTranslation={(code) => handleSwitchTranslation(code, 'live')}
           />
         )}
 
