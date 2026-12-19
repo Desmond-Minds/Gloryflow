@@ -19,6 +19,8 @@ files:
   - desktop/main.cjs
   - desktop/preload.cjs
   - desktop/whisper-sidecar.py
+  - desktop/icon.png
+  - desktop/icon.ico
   - package.json
   - "!node_modules/vite/**"
   - "!node_modules/@tailwindcss/**"
@@ -48,6 +50,7 @@ extraResources:
   - from: desktop/sidecar-bin
     to: desktop/sidecar-bin
 win:
+  icon: desktop/icon.ico
   target:
     - target: dir
       arch:

@@ -709,6 +709,7 @@ function openOrMoveStageWindow(explicitDisplayId = null, allowPrimaryFallback = 
     fullscreenable: true,
     show: false,
     backgroundColor: '#000000',
+    icon: path.join(__dirname, 'icon.png'),
     title: 'GLORYFLOW AI — Stage Output',
     webPreferences: {
       nodeIntegration: false,
@@ -1817,12 +1818,25 @@ function setupMenuAndIpc() {
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
+function getSplashIconDataUri() {
+  try {
+    const iconPath = path.join(__dirname, 'icon.png');
+    if (fs.existsSync(iconPath)) {
+      return `data:image/png;base64,${fs.readFileSync(iconPath).toString('base64')}`;
+    }
+  } catch {
+    // ignore icon read error
+  }
+  return '';
+}
+
 function buildSplashHtml(titleText, subtitleText, showRetry = false) {
   const esc = (s) =>
     String(s || '')
       .replace(/&/g, '&amp;')
       .replace(/</g, '&lt;')
       .replace(/>/g, '&gt;');
+  const iconUri = getSplashIconDataUri();
   return `<!doctype html>
 <html>
 <head>
@@ -1831,6 +1845,7 @@ function buildSplashHtml(titleText, subtitleText, showRetry = false) {
 <style>
   html,body{margin:0;height:100%;background:#0B0D11;color:#F5F5F7;font-family:Segoe UI,system-ui,-apple-system,sans-serif;display:flex;align-items:center;justify-content:center;}
   .card{max-width:460px;padding:32px;text-align:center;background:#12151D;border:1px solid rgba(255,255,255,0.1);border-radius:14px;box-shadow:0 20px 60px rgba(0,0,0,0.6);}
+  .icon{width:72px;height:72px;border-radius:16px;margin:0 auto 14px;display:block;box-shadow:0 10px 30px rgba(212,168,83,0.22);}
   .brand{font-size:22px;font-weight:700;letter-spacing:0.08em;color:#D4A853;margin-bottom:8px;}
   .title{font-size:15px;font-weight:600;color:#fff;margin-bottom:8px;}
   .sub{font-size:12px;color:#A1A1AA;line-height:1.5;word-break:break-word;}
@@ -1841,6 +1856,7 @@ function buildSplashHtml(titleText, subtitleText, showRetry = false) {
 </head>
 <body>
   <div class="card">
+    ${iconUri ? `<img class="icon" src="${iconUri}" alt="GLORYFLOW AI" />` : ''}
     <div class="brand">GLORYFLOW AI</div>
     ${showRetry ? '' : '<div class="spinner"></div>'}
     <div class="title">${esc(titleText)}</div>
@@ -1863,6 +1879,7 @@ function createWindows(userEnv) {
     width,
     height,
     backgroundColor: '#0B0D11',
+    icon: path.join(__dirname, 'icon.png'),
     title: 'GLORYFLOW AI — Sanctuary Media Director',
     webPreferences: {
       nodeIntegration: false,

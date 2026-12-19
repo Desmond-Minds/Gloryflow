@@ -21,6 +21,8 @@ PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
 DisableProgramGroupPage=yes
 WizardStyle=modern
+SetupIconFile=..\desktop\icon.ico
+UninstallDisplayIcon={app}\icon.ico
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
@@ -30,10 +32,11 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 
 [Files]
 Source: "..\release\win-unpacked\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\desktop\icon.ico"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{autoprograms}\GLORYFLOW AI"; Filename: "{app}\GLORYFLOW AI.exe"
-Name: "{autodesktop}\GLORYFLOW AI"; Filename: "{app}\GLORYFLOW AI.exe"; Tasks: desktopicon
+Name: "{autoprograms}\GLORYFLOW AI"; Filename: "{app}\GLORYFLOW AI.exe"; IconFilename: "{app}\icon.ico"
+Name: "{autodesktop}\GLORYFLOW AI"; Filename: "{app}\GLORYFLOW AI.exe"; IconFilename: "{app}\icon.ico"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\GLORYFLOW AI.exe"; Description: "{cm:LaunchProgram,GLORYFLOW AI}"; Flags: nowait postinstall skipifsilent

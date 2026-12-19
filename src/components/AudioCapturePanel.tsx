@@ -374,10 +374,11 @@ export function AudioCapturePanel({
   const [wsConnected, setWsConnected] = useState(false);
   const [noiseSuppression, setNoiseSuppression] = useState(true);
   const [autoGain] = useState(true);
-  const [audioLevel, setAudioLevel] = useState(0);
-  const [micLevel, setMicLevel] = useState(0);
-  const [systemLevel, setSystemLevel] = useState(0);
-  const [spectrumBars, setSpectrumBars] = useState<number[]>(() => Array(14).fill(0));
+  // Zero-re-render DOM refs for live audio meters & 14-band spectrum visualizer (avoids 18fps React reconciliations)
+  const micLevelSpanRef = useRef<HTMLSpanElement | null>(null);
+  const sysLevelSpanRef = useRef<HTMLSpanElement | null>(null);
+  const clipBadgeRef = useRef<HTMLSpanElement | null>(null);
+  const spectrumBarRefs = useRef<Array<HTMLDivElement | null>>([]);
   const [micEnabled, setMicEnabled] = useState(true);
   const [systemAudioActive, setSystemAudioActive] = useState(false);
   const [systemAudioLabel, setSystemAudioLabel] = useState('');
@@ -395,7 +396,6 @@ export function AudioCapturePanel({
   const [desktopSourceSearch, setDesktopSourceSearch] = useState('');
   const [desktopPickerError, setDesktopPickerError] = useState<string | null>(null);
   const selectedDesktopSourceLabelRef = useRef<string>('');
-  const [isClipping, setIsClipping] = useState(false);
   const [interimText, setInterimText] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [showOfflineOffer, setShowOfflineOffer] = useState(false);
@@ -1081,6 +1081,16 @@ export function AudioCapturePanel({
     }
   }
 
+  function syncShadowWhisperMode(isShadowStandby: boolean) {
+    const sws = shadowWhisperWsRef.current;
+    if (!sws || sws.readyState !== WebSocket.OPEN) return;
+    try {
+      sws.send(JSON.stringify({ type: 'config', shadowMode: isShadowStandby }));
+    } catch {
+      // ignore transient socket errors
+    }
+  }
+
   function startShadowWhisperConnection(token: number, attempt = 0) {
     if (!isStreamingRef.current || token !== sessionTokenRef.current) return;
     if (shadowWhisperWsRef.current) return;
@@ -1102,6 +1112,7 @@ export function AudioCapturePanel({
             JSON.stringify({
               type: 'config',
               dictionary: dictionaryTermsRef.current || [],
+              shadowMode: onlinePrimaryReadyRef.current,
             })
           );
         } catch {
@@ -1305,6 +1316,8 @@ export function AudioCapturePanel({
     onlinePrimaryReadyRef.current = true;
     onlineSpeechPendingSinceRef.current = 0;
     onlineDisconnectedSinceRef.current = 0;
+    // Put parallel offline sidecar into low-CPU shadow standby (commits on pauses, skips 4.5x/s interims)
+    syncShadowWhisperMode(true);
     // Clear hidden shadow buffer on promote so already-spoken words won't replay later
     shadowOfflineBufferRef.current = [];
     setWsConnected(true);
@@ -1326,6 +1339,8 @@ export function AudioCapturePanel({
     onlinePrimaryReadyRef.current = false;
     onlineSpeechPendingSinceRef.current = 0;
     const shieldStarted = startOfflineShield(token);
+    // Wake parallel offline sidecar into full live interim mode immediately
+    syncShadowWhisperMode(false);
     setHybridStatus('offline_takeover');
     setWsConnected(true);
     // Immediately flush any words captured by the parallel shadow offline engine during the glitch!
@@ -1344,6 +1359,7 @@ export function AudioCapturePanel({
     const token = sessionTokenRef.current;
     if (isStreamingRef.current && startOfflineShield(token)) {
       onlinePrimaryReadyRef.current = false;
+      syncShadowWhisperMode(false);
       setHybridStatus('offline_takeover');
       setWsConnected(true);
       setActiveEngineLabel('Offline Speech (Auto-Takeover)');
@@ -2312,7 +2328,7 @@ export function AudioCapturePanel({
       });
       streamRef.current = null;
     }
-    setMicLevel(0);
+    if (micLevelSpanRef.current) micLevelSpanRef.current.textContent = '0%';
   }
 
   function disconnectSystemInput(pauseDeck = true) {
@@ -2351,7 +2367,7 @@ export function AudioCapturePanel({
     systemAudioActiveRef.current = false;
     setSystemAudioLabel('');
     selectedDesktopSourceLabelRef.current = '';
-    setSystemLevel(0);
+    if (sysLevelSpanRef.current) sysLevelSpanRef.current.textContent = '0%';
   }
 
   function connectMicToMixer(stream: MediaStream, audioCtx: AudioContext, mixerBus: GainNode, token: number) {
@@ -2506,7 +2522,7 @@ export function AudioCapturePanel({
 
     const tick = (nowTs: number) => {
       if (!isStreamingRef.current || token !== sessionTokenRef.current) return;
-      if (nowTs - lastUiDraw >= 55) {
+      if (nowTs - lastUiDraw >= 80) {
         lastUiDraw = nowTs;
         masterAnalyser.getByteTimeDomainData(timeData);
         let peak = 0;
@@ -2514,31 +2530,49 @@ export function AudioCapturePanel({
           const v = Math.abs(timeData[i] - 128) / 128;
           if (v > peak) peak = v;
         }
-        setAudioLevel(Math.min(100, Math.round(peak * 140)));
-        setIsClipping(peak > 0.96);
-        setMicLevel(micEnabledRef.current ? readPeak(micAnalyserRef.current) : 0);
-        setSystemLevel(systemAudioActiveRef.current ? readPeak(systemAnalyserRef.current) : 0);
+        const clipping = peak > 0.96;
+        const micPct = micEnabledRef.current ? readPeak(micAnalyserRef.current) : 0;
+        const sysPct = systemAudioActiveRef.current ? readPeak(systemAnalyserRef.current) : 0;
+
+        if (micLevelSpanRef.current) {
+          micLevelSpanRef.current.textContent = micEnabledRef.current ? `${micPct}%` : 'OFF';
+        }
+        if (sysLevelSpanRef.current) {
+          sysLevelSpanRef.current.textContent = systemAudioActiveRef.current ? `${sysPct}%` : 'OFF';
+        }
+        if (clipBadgeRef.current) {
+          clipBadgeRef.current.style.display = clipping ? 'inline' : 'none';
+        }
 
         masterAnalyser.getByteFrequencyData(freqData);
-        const bars: number[] = [];
         const binSpan = 3;
+        const useSky = systemAudioActiveRef.current && !micEnabledRef.current;
         for (let b = 0; b < 14; b++) {
           let sum = 0;
           const start = 2 + b * binSpan;
           for (let k = 0; k < binSpan; k++) {
             sum += freqData[Math.min(freqData.length - 1, start + k)] || 0;
           }
-          bars.push(Math.min(100, Math.round((sum / binSpan / 255) * 115)));
+          const val = Math.min(100, Math.round((sum / binSpan / 255) * 115));
+          const barEl = spectrumBarRefs.current[b];
+          if (barEl) {
+            barEl.style.height = `${Math.max(8, val)}%`;
+            barEl.style.backgroundColor =
+              val > 82
+                ? 'rgb(251 191 36)'
+                : useSky
+                ? 'rgb(56 189 248)'
+                : 'rgba(52, 211, 153, 0.9)';
+          }
         }
-        setSpectrumBars(bars);
       }
       rafRef.current = requestAnimationFrame(tick);
     };
     rafRef.current = requestAnimationFrame(tick);
 
-    // 1024 samples @ 16kHz = 64ms ultra-low-latency frames.
+    // 2048 samples (~42ms @ 48kHz): halves main-thread audio callback frequency while staying ultra-responsive.
     // Processor reads the merged Mic + System Audio bus (outputs silence so zero echo/feedback!).
-    const processor = audioCtx.createScriptProcessor(1024, 1, 1);
+    const processor = audioCtx.createScriptProcessor(2048, 1, 1);
     processorRef.current = processor;
     mixerBus.connect(processor);
     processor.connect(audioCtx.destination);
@@ -3255,11 +3289,16 @@ export function AudioCapturePanel({
 
     setIsStreaming(false);
     setWsConnected(false);
-    setAudioLevel(0);
-    setMicLevel(0);
-    setSystemLevel(0);
-    setSpectrumBars(Array(14).fill(0));
-    setIsClipping(false);
+    if (micLevelSpanRef.current) micLevelSpanRef.current.textContent = micEnabledRef.current ? '0%' : 'OFF';
+    if (sysLevelSpanRef.current) sysLevelSpanRef.current.textContent = systemAudioActiveRef.current ? '0%' : 'OFF';
+    if (clipBadgeRef.current) clipBadgeRef.current.style.display = 'none';
+    for (let b = 0; b < 14; b++) {
+      const barEl = spectrumBarRefs.current[b];
+      if (barEl) {
+        barEl.style.height = '14%';
+        barEl.style.backgroundColor = 'rgba(255, 255, 255, 0.1)';
+      }
+    }
     setActiveEngineLabel('');
     whisperFailoverActiveRef.current = false;
     onListeningStateChange?.(false);
@@ -4079,8 +4118,12 @@ export function AudioCapturePanel({
         <div className="space-y-1.5">
           <div className="flex items-center justify-between text-[10px] text-neutral-400 font-mono-tabular">
             <span>
-              Mic {micEnabled ? `${micLevel}%` : 'OFF'} · Sys {systemAudioActive ? `${systemLevel}%` : 'OFF'}
-              {isClipping ? ' · CLIP' : ''}
+              Mic <span ref={micLevelSpanRef}>{micEnabled ? '0%' : 'OFF'}</span> · Sys{' '}
+              <span ref={sysLevelSpanRef}>{systemAudioActive ? '0%' : 'OFF'}</span>
+              <span ref={clipBadgeRef} style={{ display: 'none' }}>
+                {' '}
+                · CLIP
+              </span>
             </span>
             <label className="inline-flex items-center gap-1 cursor-pointer font-sans">
               <input
@@ -4092,29 +4135,28 @@ export function AudioCapturePanel({
               <span>Denoise</span>
             </label>
           </div>
-          {/* Live 14-Band Studio Audio Spectrum */}
+          {/* Live 14-Band Studio Audio Spectrum (DOM-ref driven — zero React re-renders) */}
           <div
             className="h-6 w-full bg-[#0B0D11] rounded border border-white/8 px-1.5 py-1 flex items-end gap-0.5"
             aria-label="Live audio spectrum"
           >
-            {spectrumBars.map((val, idx) => {
-              const barPct = Math.max(8, val);
-              const colorClass =
-                val > 82
-                  ? 'bg-amber-400'
-                  : systemAudioActive && !micEnabled
-                  ? 'bg-sky-400'
-                  : 'bg-emerald-400/90';
-              return (
-                <div
-                  key={idx}
-                  className={`flex-1 rounded-t-[1px] transition-transform duration-75 origin-bottom ${
-                    isStreaming ? colorClass : 'bg-white/10'
-                  }`}
-                  style={{ height: `${isStreaming ? barPct : 14}%` }}
-                />
-              );
-            })}
+            {Array.from({ length: 14 }, (_, idx) => (
+              <div
+                key={idx}
+                ref={(el) => {
+                  spectrumBarRefs.current[idx] = el;
+                }}
+                className="flex-1 rounded-t-[1px] origin-bottom"
+                style={{
+                  height: '14%',
+                  backgroundColor: isStreaming
+                    ? systemAudioActive && !micEnabled
+                      ? 'rgb(56 189 248)'
+                      : 'rgba(52, 211, 153, 0.9)'
+                    : 'rgba(255, 255, 255, 0.1)',
+                }}
+              />
+            ))}
           </div>
         </div>
       </div>

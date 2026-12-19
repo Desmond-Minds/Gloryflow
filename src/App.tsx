@@ -58,9 +58,11 @@ export default function App() {
 
   const channelRef = useRef<BroadcastChannel | null>(null);
   const interimInFlightRef = useRef<boolean>(false);
+  const pendingInterimCueRef = useRef<{ text: string; channel: AudioChannelRole } | null>(null);
   const refinementMapRef = useRef<Map<string, string>>(new Map());
   const dismissedIdsRef = useRef<Map<string, number>>(new Map());
   const manualActionTsRef = useRef<number>(0);
+  const lastAutoSlideTsRef = useRef<number>(0);
   const manualProjectSeqRef = useRef<number>(0);
   const stepSeqRef = useRef<number>(0);
   const stepChainRef = useRef<Promise<void>>(Promise.resolve());
@@ -200,21 +202,27 @@ export default function App() {
       }
       const clean = (text || '').replace(/\s+/g, ' ').trim();
       if (!clean) {
-        setStageCaption(null);
-        latestCaptionRef.current = null;
-        broadcastCaption(null, true);
+        if (latestCaptionRef.current !== null) {
+          setStageCaption(null);
+          latestCaptionRef.current = null;
+        }
+        if (showCaptionRef.current) {
+          broadcastCaption(null, true);
+        }
         return;
       }
       const next: StageLiveCaption = { text: clean, isInterim, updatedAt: Date.now() };
-      setStageCaption(next);
       latestCaptionRef.current = next;
       if (showCaptionRef.current) {
+        setStageCaption(next);
         broadcastCaption(next, !isInterim);
       }
       captionClearTimerRef.current = setTimeout(() => {
-        setStageCaption(null);
         latestCaptionRef.current = null;
-        broadcastCaption(null, true);
+        if (showCaptionRef.current) {
+          setStageCaption(null);
+          broadcastCaption(null, true);
+        }
       }, 10_000);
     },
     [broadcastCaption]
@@ -405,6 +413,9 @@ export default function App() {
           bibleCatalog?: DirectorBootstrapPayload['bibleCatalog'];
         };
         if (cancelled || !json.serviceState || !json.visualThemes) return;
+        if (typeof json.version === 'number' && lastVersion >= 0 && json.version < lastVersion) {
+          return;
+        }
         setData((prev) => {
           if (!prev) return prev;
           const sameVersion = typeof json.version === 'number' && json.version === lastVersion;
@@ -474,11 +485,16 @@ export default function App() {
           const sanitizedSuggestions = pruneDismissedSuggestions(
             json.serviceState!.queuedSuggestions || []
           );
-          const preserveManualLive = Date.now() - manualActionTsRef.current < 1500;
+          const prevSlideTs = Date.parse(prev.serviceState.liveSlide.timestamp || '') || 0;
+          const incomingSlideTs = Date.parse(json.serviceState!.liveSlide.timestamp || '') || 0;
+          const preserveRecentLive =
+            Date.now() - manualActionTsRef.current < 1800 ||
+            Date.now() - lastAutoSlideTsRef.current < 2200 ||
+            (prevSlideTs > 0 && incomingSlideTs > 0 && prevSlideTs > incomingSlideTs);
           const mergedServiceState: ServiceState = {
             ...json.serviceState!,
             queuedSuggestions: sanitizedSuggestions,
-            liveSlide: preserveManualLive ? prev.serviceState.liveSlide : json.serviceState!.liveSlide,
+            liveSlide: preserveRecentLive ? prev.serviceState.liveSlide : json.serviceState!.liveSlide,
           };
           const next = {
             ...prev,
@@ -550,8 +566,9 @@ export default function App() {
 
   if (!data) {
     return (
-      <div className="min-h-screen bg-[#0B0D11] text-neutral-300 flex items-center justify-center text-sm">
-        Loading GLORYFLOW AI Studio…
+      <div className="min-h-screen bg-[#0B0D11] text-neutral-300 flex flex-col items-center justify-center gap-3 text-sm">
+        <img src="/icon.png" alt="GLORYFLOW AI" className="w-12 h-12 rounded-xl shadow-lg" />
+        <span>Loading GLORYFLOW AI Studio…</span>
       </div>
     );
   }
@@ -606,11 +623,17 @@ export default function App() {
     const clean = text.trim();
     if (!clean) {
       setLiveInterim(null);
+      pendingInterimCueRef.current = null;
       return;
     }
     setLiveInterim({ text: clean, channel });
     pushStageCaption(clean, true);
-    if (!runCueCheck || interimInFlightRef.current) return;
+    if (!runCueCheck) return;
+    if (interimInFlightRef.current) {
+      // Queue the latest spoken interim text so Bible callouts & verbatim readings are NEVER dropped while a previous check is in flight
+      pendingInterimCueRef.current = { text: clean, channel };
+      return;
+    }
 
     interimInFlightRef.current = true;
     try {
@@ -625,6 +648,7 @@ export default function App() {
         serviceState?: DirectorBootstrapPayload['serviceState'];
       };
       if (json.matched && json.serviceState) {
+        lastAutoSlideTsRef.current = Date.now();
         setData((prev) => {
           if (!prev) return prev;
           const next = { ...prev, serviceState: json.serviceState! };
@@ -636,6 +660,13 @@ export default function App() {
       // ignore transient interim check failures
     } finally {
       interimInFlightRef.current = false;
+      const queued = pendingInterimCueRef.current;
+      if (queued && queued.text !== clean) {
+        pendingInterimCueRef.current = null;
+        void handleInterimTranscript(queued.text, queued.channel, true);
+      } else {
+        pendingInterimCueRef.current = null;
+      }
     }
   }
 
@@ -840,9 +871,15 @@ export default function App() {
         }
       }
 
+      if (instantJson.instantMatched) {
+        lastAutoSlideTsRef.current = Date.now();
+      }
       setData((prev) => {
         if (!prev) return prev;
         const nextState = instantJson.serviceState || prev.serviceState;
+        if (nextState.liveSlide.id !== prev.serviceState.liveSlide.id) {
+          lastAutoSlideTsRef.current = Date.now();
+        }
         const next = {
           ...prev,
           serviceState: nextState,
@@ -1644,16 +1681,17 @@ export default function App() {
     <div className="min-h-screen bg-[#0B0D11] text-[#F4F5F7] flex flex-col">
       {/* Strict 3-Zone Top Bar Contract */}
       <header className="border-b border-white/10 bg-[#0E1117] px-6 py-3.5 flex items-center justify-between gap-8">
-        {/* Zone 1: Single-line Brand Wordmark */}
+        {/* Zone 1: Single-line Brand Wordmark + App Icon */}
         <a
           href="/"
           onClick={(e) => {
             e.preventDefault();
             setActiveTab('director');
           }}
-          className="font-display text-lg font-extrabold tracking-tight text-white whitespace-nowrap shrink-0"
+          className="inline-flex items-center gap-2.5 font-display text-lg font-extrabold tracking-tight text-white whitespace-nowrap shrink-0"
         >
-          GLORYFLOW AI
+          <img src="/icon.png" alt="" className="w-7 h-7 rounded-md shrink-0" />
+          <span>GLORYFLOW AI</span>
         </a>
 
         {/* Zone 2: Concise single-line text nav links */}

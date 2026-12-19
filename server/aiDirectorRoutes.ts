@@ -228,20 +228,21 @@ function shouldAutoProjectBibleQuote(
 ): boolean {
   const top = matches[0];
   if (!top) return false;
-  // Strictly enforce 70%–100% auto-staging gate: anything below 70% remains a suggestion only
-  const threshold = Math.max(0.7, opts.threshold ?? PARAPHRASE_AUTO_THRESHOLD);
   const sim = typeof top.textualSimilarity === 'number' ? top.textualSimilarity : top.score;
-  if (sim < threshold || top.score < 0.7) return false;
+  // Verbatim Bible readings auto-display immediately whenever score >= 70% (not gated by paraphrase slider)
   if (top.matchType === 'verbatim_quote') {
     if (top.score >= 0.7 && top.matchedKeywords >= 3) return true;
-    if (top.score >= 0.9 && top.matchedKeywords >= 2) return true;
+    if (top.score >= 0.85 && top.matchedKeywords >= 2) return true;
     return false;
   }
-  // Paraphrases >= 70% auto-project in Sermon Mode (or >= 85% anytime)
-  if (!opts.sermonModeActive && sim < 0.85) return false;
+  // Strictly enforce 70%–100% auto-staging gate for paraphrases: anything below 70% remains a suggestion only
+  const threshold = Math.max(0.7, opts.threshold ?? PARAPHRASE_AUTO_THRESHOLD);
+  if (sim < threshold || top.score < 0.7) return false;
+  // Paraphrases >= 70% auto-project in Sermon Mode (or >= 82% anytime)
+  if (!opts.sermonModeActive && sim < 0.82) return false;
   if (top.matchedKeywords >= 3) {
     const second = matches[1];
-    if (!second || top.score - second.score >= 0.04 || sim >= 0.82) return true;
+    if (!second || top.score - second.score >= 0.04 || sim >= 0.8) return true;
   }
   return false;
 }
@@ -5075,7 +5076,11 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
         store.serviceState.primaryTranslation = customInterimTrans;
       }
       const sig = `ref:${parsedRef.book}:${parsedRef.chapter}:${parsedRef.verse}:${customInterimTrans || parsedRef.translation || ''}`;
-      if (sig === lastInterimSig && Date.now() - lastInterimAt < 2500) {
+      const expectedRefTitle = `${parsedRef.book} ${parsedRef.chapter}:${parsedRef.verse}`.toLowerCase();
+      const alreadyLive =
+        store.serviceState.autonomyMode !== 'autonomous' ||
+        store.serviceState.liveSlide.title.toLowerCase() === expectedRefTitle;
+      if (sig === lastInterimSig && Date.now() - lastInterimAt < 2500 && alreadyLive) {
         res.json({ matched: false, deduplicated: true, latencyMs: Date.now() - started });
         return;
       }

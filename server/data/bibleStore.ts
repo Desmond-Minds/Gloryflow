@@ -2469,11 +2469,16 @@ export class VerifiedBibleStore {
         const isCanonical = canonicalPrioritySet.has(`${entry.book}|${entry.chapter}|${entry.verse}`);
         const isVerbatim =
           fullExact ||
-          (embeddedExact && (cleanedWords.length <= 9 || bestExactDice >= 0.78)) ||
+          (embeddedExact && (cleanedWords.length <= 9 || bestExactDice >= 0.72)) ||
+          (cleanedWords.length >= 5 &&
+            conceptCoverage >= 0.8 &&
+            bigramRatio >= 0.55 &&
+            bestExactDice >= 0.65) ||
           (cleanedWords.length >= 6 &&
-            conceptCoverage >= 0.9 &&
-            bigramRatio >= 0.72 &&
-            bestExactDice >= 0.8);
+            matchedCount >= 4 &&
+            conceptCoverage >= 0.75 &&
+            bestOrderRatio >= 0.8 &&
+            bestExactDice >= 0.58);
         const rawScore = score + (exactSubstring ? 0.15 : 0) + (isCanonical ? 0.025 : 0);
         const clamped = Math.min(0.99, Number(score.toFixed(2)));
         const minThreshold = strictLive ? (isSubSegment ? 0.64 : 0.56) : 0.36;
@@ -2542,7 +2547,7 @@ export class VerifiedBibleStore {
           );
           if (prefSim > finalScore) {
             finalScore = prefSim;
-            if (prefSim >= 0.92) finalVerbatim = true;
+            if (prefSim >= 0.78) finalVerbatim = true;
           }
         }
         seenRefs.add(refKey);

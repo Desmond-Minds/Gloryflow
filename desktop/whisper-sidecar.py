@@ -38,9 +38,24 @@ USE_CUDA = os.environ.get("GLORYFLOW_USE_CUDA") == "1" or (
 DEVICE = "cuda" if USE_CUDA else "cpu"
 COMPUTE_TYPE = "float16" if DEVICE == "cuda" else "int8"
 
+import ctypes
+import sys
+
 TOTAL_CPUS = os.cpu_count() or 4
-FAST_THREADS = max(1, min(3, TOTAL_CPUS // 2 or 1))
-ACCURATE_THREADS = max(1, min(4, TOTAL_CPUS // 2 or 2))
+FAST_THREADS = max(1, min(2, TOTAL_CPUS // 2 or 1)) if DEVICE == "cpu" else max(1, min(3, TOTAL_CPUS // 2 or 1))
+ACCURATE_THREADS = max(1, min(3, TOTAL_CPUS // 2 or 1)) if DEVICE == "cpu" else max(1, min(4, TOTAL_CPUS // 2 or 2))
+
+# Keep the offline AI sidecar at below-normal OS priority on CPU so it never starves
+# the Windows desktop UI, scrolling, button clicks, or local Express API routes.
+try:
+    if sys.platform == "win32":
+        BELOW_NORMAL_PRIORITY_CLASS = 0x00004000
+        handle = ctypes.windll.kernel32.GetCurrentProcess()
+        ctypes.windll.kernel32.SetPriorityClass(handle, BELOW_NORMAL_PRIORITY_CLASS)
+    elif hasattr(os, "nice"):
+        os.nice(5)
+except Exception:
+    pass
 
 SELECTED_MODEL_DIR = os.environ.get("GLORYFLOW_SELECTED_MODEL_DIR", "").strip()
 ACCURATE_MODEL_PATH = os.environ.get("GLORYFLOW_WHISPER_MODEL_DIR", "large-v3-turbo")
@@ -201,9 +216,10 @@ accurate_executor = ThreadPoolExecutor(max_workers=1)
 SAMPLE_RATE = 16000
 BYTES_PER_SEC = SAMPLE_RATE * 2
 SPEECH_RMS_THRESHOLD = 0.011
-SILENCE_COMMIT_SEC = 0.34
+SILENCE_COMMIT_SEC = 0.36
+SHADOW_SILENCE_COMMIT_SEC = 0.58
 MIN_INTERIM_SEC = 0.42
-INTERIM_INTERVAL_SEC = 0.22
+INTERIM_INTERVAL_SEC = 0.22 if DEVICE == "cuda" else 0.45
 MAX_UTTERANCE_SEC = 4.2
 MAX_BUFFER_BYTES = int(BYTES_PER_SEC * (MAX_UTTERANCE_SEC + 1.0))
 RING_BUFFER_MAX_SEC = 30.0
@@ -327,9 +343,11 @@ async def handle_audio_stream(websocket):
     last_fast_ms = 0.0
     max_pending_refinements = 2 if DEVICE == "cuda" else 1
 
+    shadow_mode = False
+
     async def reader_loop():
         nonlocal speech_active, last_speech_at, closed, session_prompt, session_lang
-        nonlocal verification_enabled, ring_buffer_bytes, session_audio_ms, utterance_start_ms
+        nonlocal verification_enabled, ring_buffer_bytes, session_audio_ms, utterance_start_ms, shadow_mode
         try:
             async for raw in websocket:
                 try:
@@ -366,6 +384,8 @@ async def handle_audio_stream(websocket):
                         session_lang = lang_override.strip()
                     if isinstance(payload.get("backgroundVerification"), bool):
                         verification_enabled = payload["backgroundVerification"]
+                    if isinstance(payload.get("shadowMode"), bool):
+                        shadow_mode = payload["shadowMode"]
                     continue
                 if msg_type == "replay_from":
                     # Retrieve buffered audio starting at audioMs (minus 1.5s overlap) for crash/failover recovery
@@ -487,7 +507,7 @@ async def handle_audio_stream(websocket):
     ):
         nonlocal pending_refinements
         target = accurate_model
-        if target is None or target is fast_model or closed or not verification_enabled:
+        if target is None or target is fast_model or closed or not verification_enabled or shadow_mode:
             return
         if pending_refinements >= max_pending_refinements:
             # Drop stale refinement when CPU is saturated so live latency stays sub-second
@@ -566,11 +586,17 @@ async def handle_audio_stream(websocket):
                 active = speech_active
                 silent_for = now - last_speech_at if last_speech_at > 0 else 0.0
 
+                is_shadow = shadow_mode
+                effective_silence_sec = SHADOW_SILENCE_COMMIT_SEC if is_shadow else SILENCE_COMMIT_SEC
                 should_commit = active and (
-                    silent_for >= SILENCE_COMMIT_SEC or buf_len >= int(BYTES_PER_SEC * MAX_UTTERANCE_SEC)
+                    silent_for >= effective_silence_sec or buf_len >= int(BYTES_PER_SEC * MAX_UTTERANCE_SEC)
                 )
+                # In shadow standby mode (while online primary is healthy), skip repeated interim
+                # inferences to save ~85% CPU while still keeping full audio buffered and committing
+                # completed phrases silently for instant zero-gap failover.
                 should_interim = (
-                    active
+                    not is_shadow
+                    and active
                     and not should_commit
                     and buf_len >= int(BYTES_PER_SEC * MIN_INTERIM_SEC)
                     and (now - last_infer_at) >= INTERIM_INTERVAL_SEC
