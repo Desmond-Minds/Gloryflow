@@ -7,6 +7,7 @@ import type {
   ProviderModelOption,
   SermonState,
 } from '../../shared/types.ts';
+import { SavedTranscriptAnalystPanel } from './SavedTranscriptAnalystPanel.tsx';
 
 interface SermonStudioViewProps {
   sermon: SermonState;
@@ -186,8 +187,16 @@ export function SermonStudioView({
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-      {/* Left: Sermon Intelligence, Summary, Outline & Faithful Quotations */}
+      {/* Left: Saved Transcript Archive + Sermon Intelligence, Summary, Outline & Faithful Quotations */}
       <div className="lg:col-span-8 space-y-5">
+        <SavedTranscriptAnalystPanel
+          churchName={churchName}
+          speakerName={sermon.speaker}
+          sermonTitle={sermon.title}
+          onProjectSlide={onProjectSlide}
+          onRefreshState={onRefreshState}
+        />
+
         <section className="bg-[#12151D] border border-white/10 rounded-lg p-5 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/8 pb-3">
             <div>
@@ -499,12 +508,26 @@ export function SermonStudioView({
               <div key={ann.id} className="py-3 space-y-1.5">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-semibold text-white">{ann.title}</span>
-                  <span className="text-[11px] text-[#D4A853]">{ann.status}</span>
+                  <div className="flex items-center gap-1.5">
+                    {ann.isImplicit && (
+                      <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                        Implicit Draft
+                      </span>
+                    )}
+                    <span className="text-[11px] text-[#D4A853]">{ann.status}</span>
+                  </div>
                 </div>
                 <p className="text-[11px] text-neutral-400">
                   {ann.dateText} · {ann.timeText} · {ann.venue}
                 </p>
-                <p className="text-xs text-neutral-200 leading-relaxed">{ann.summary}</p>
+                <p className="text-xs text-neutral-200 leading-relaxed">
+                  {ann.draftCopy || ann.summary}
+                </p>
+                {ann.sourceExcerpt && (
+                  <p className="text-[11px] text-neutral-500 italic">
+                    Heard: “{ann.sourceExcerpt}”
+                  </p>
+                )}
                 <p className="text-[11px] text-neutral-500">
                   Organizer: {ann.organizer} · Target: {ann.targetGroup}
                 </p>

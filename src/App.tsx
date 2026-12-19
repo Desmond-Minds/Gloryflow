@@ -61,6 +61,7 @@ export default function App() {
   const refinementMapRef = useRef<Map<string, string>>(new Map());
   const dismissedIdsRef = useRef<Map<string, number>>(new Map());
   const manualActionTsRef = useRef<number>(0);
+  const manualProjectSeqRef = useRef<number>(0);
   const pendingActionsRef = useRef<Set<string>>(new Set());
   const captionClearTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingCaptionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -426,7 +427,8 @@ export default function App() {
           const sameAnn = !json.announcements || prev.announcements.length === json.announcements.length;
           const sameCaptionCfg =
             prev.serviceState.showLiveTranscriptionOnStage === json.serviceState!.showLiveTranscriptionOnStage &&
-            prev.serviceState.liveTranscriptionPosition === json.serviceState!.liveTranscriptionPosition;
+            prev.serviceState.liveTranscriptionPosition === json.serviceState!.liveTranscriptionPosition &&
+            prev.serviceState.liveTranscriptionFontScale === json.serviceState!.liveTranscriptionFontScale;
           const sameManualRef =
             prev.serviceState.manualScriptureRef?.book === json.serviceState!.manualScriptureRef?.book &&
             prev.serviceState.manualScriptureRef?.chapter === json.serviceState!.manualScriptureRef?.chapter &&
@@ -483,7 +485,7 @@ export default function App() {
         // ignore transient poll failures
       }
     };
-    const timer = setInterval(() => void poll(), 6_000);
+    const timer = setInterval(() => void poll(), 2_000);
     return () => {
       cancelled = true;
       clearInterval(timer);
@@ -527,6 +529,7 @@ export default function App() {
           liveCaptionText={stageCaption?.text || null}
           liveCaptionPosition={data.serviceState.liveTranscriptionPosition || 'bottom'}
           liveCaptionIsInterim={Boolean(stageCaption?.isInterim)}
+          liveCaptionScale={data.serviceState.liveTranscriptionFontScale ?? 1}
           isStageOutput
           className="w-full h-full"
         />
@@ -1006,22 +1009,51 @@ export default function App() {
     translation: string;
     target: 'preview' | 'live';
     pinManual?: boolean;
+    optimisticSlide?: ProjectionSlide;
   }) {
+    const seq = ++manualProjectSeqRef.current;
     const actionKey = `manual:${params.target}`;
-    if (pendingActionsRef.current.has(actionKey)) return;
     setActionPending(actionKey, true);
     setErrorBanner(null);
-    if (params.target === 'live') manualActionTsRef.current = Date.now();
+
+    const { optimisticSlide, ...serverPayload } = params;
+    // Instant optimistic live/preview update (<10ms) so manual Go Live / Display feels immediate everywhere
+    if (params.target === 'live') {
+      manualActionTsRef.current = Date.now();
+    }
+    if (optimisticSlide) {
+      setData((prev) => {
+        if (!prev) return prev;
+        const nextState: ServiceState =
+          params.target === 'live'
+            ? {
+                ...prev.serviceState,
+                liveSlide: optimisticSlide,
+                previewSlide: optimisticSlide,
+              }
+            : {
+                ...prev.serviceState,
+                previewSlide: optimisticSlide,
+              };
+        const next = { ...prev, serviceState: nextState };
+        if (params.target === 'live') {
+          broadcastStage({ serviceState: next.serviceState, themes: next.visualThemes });
+        }
+        return next;
+      });
+    }
+
     try {
       const res = await fetchJsonWithTimeout<{ serviceState: ServiceState; error?: string }>(
         '/api/bible/passage',
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(params),
+          body: JSON.stringify(serverPayload),
         },
         8000
       );
+      if (seq !== manualProjectSeqRef.current) return;
       if (!res.ok || !res.data?.serviceState) {
         setErrorBanner(res.error || 'Could not load Bible passage.');
         return;
@@ -1041,7 +1073,9 @@ export default function App() {
         return next;
       });
     } finally {
-      setActionPending(actionKey, false);
+      if (seq === manualProjectSeqRef.current) {
+        setActionPending(actionKey, false);
+      }
     }
   }
 
@@ -1305,14 +1339,36 @@ export default function App() {
     setErrorBanner(null);
     if (status === 'projected') manualActionTsRef.current = Date.now();
     const prevAnns = latestDataRef.current?.announcements;
-    setData((prev) =>
-      prev
-        ? {
-            ...prev,
-            announcements: prev.announcements.map((a) => (a.id === id ? { ...a, status } : a)),
-          }
-        : prev
-    );
+    setData((prev) => {
+      if (!prev) return prev;
+      const targetAnn = prev.announcements.find((a) => a.id === id);
+      const nextAnns = prev.announcements.map((a) => (a.id === id ? { ...a, status } : a));
+      let nextServiceState = prev.serviceState;
+      if (status === 'projected' && targetAnn) {
+        const optSlide: ProjectionSlide = {
+          id: `slide-ann-${targetAnn.id}`,
+          type: 'announcement',
+          title: targetAnn.title,
+          body: targetAnn.draftCopy || targetAnn.summary,
+          subtitle: `${targetAnn.dateText} · ${targetAnn.timeText} · ${targetAnn.venue}`,
+          metadataLine: `${prev.serviceState.churchName} · ${targetAnn.targetGroup}`,
+          themeId: 'theme-broadcast-clean',
+          verifiedSource: 'Church Announcement',
+          confidence: 1,
+          timestamp: new Date().toISOString(),
+        };
+        nextServiceState = {
+          ...prev.serviceState,
+          liveSlide: optSlide,
+          previewSlide: optSlide,
+        };
+      }
+      const next = { ...prev, announcements: nextAnns, serviceState: nextServiceState };
+      if (status === 'projected') {
+        broadcastStage({ serviceState: next.serviceState, themes: next.visualThemes });
+      }
+      return next;
+    });
     try {
       const res = await fetchJsonWithTimeout<{
         announcements: AnnouncementItem[];
@@ -1355,18 +1411,42 @@ export default function App() {
     setErrorBanner(null);
     if (status === 'projected') manualActionTsRef.current = Date.now();
     const prevQuotes = latestDataRef.current?.sermon.quotes;
-    // Instant optimistic status feedback (<16ms)
-    setData((prev) =>
-      prev
-        ? {
-            ...prev,
-            sermon: {
-              ...prev.sermon,
-              quotes: prev.sermon.quotes.map((q) => (q.id === id ? { ...q, status } : q)),
-            },
-          }
-        : prev
-    );
+    // Instant optimistic status + Live Stage broadcast (<10ms)
+    setData((prev) => {
+      if (!prev) return prev;
+      const targetQuote = prev.sermon.quotes.find((q) => q.id === id);
+      const nextQuotes = prev.sermon.quotes.map((q) => (q.id === id ? { ...q, status } : q));
+      let nextServiceState = prev.serviceState;
+      if (status === 'projected' && targetQuote) {
+        const optSlide: ProjectionSlide = {
+          id: `slide-q-${targetQuote.id}`,
+          type: targetQuote.contentType === 'verbatim' ? 'quotation' : 'key_point',
+          title: targetQuote.contentType === 'verbatim' ? 'Sermon Quote' : 'Key Point',
+          body: targetQuote.text,
+          subtitle: [targetQuote.speaker, targetQuote.churchName || prev.serviceState.churchName]
+            .filter(Boolean)
+            .join(' · '),
+          themeId: 'theme-broadcast-clean',
+          verifiedSource: 'Live Sermon Key Point',
+          confidence: 1,
+          timestamp: new Date().toISOString(),
+        };
+        nextServiceState = {
+          ...prev.serviceState,
+          liveSlide: optSlide,
+          previewSlide: optSlide,
+        };
+      }
+      const next = {
+        ...prev,
+        sermon: { ...prev.sermon, quotes: nextQuotes },
+        serviceState: nextServiceState,
+      };
+      if (status === 'projected') {
+        broadcastStage({ serviceState: next.serviceState, themes: next.visualThemes });
+      }
+      return next;
+    });
     try {
       const res = await fetchJsonWithTimeout<{
         sermon: DirectorBootstrapPayload['sermon'];
@@ -1719,6 +1799,7 @@ export default function App() {
             onAudioSignal={handleAudioSignal}
             onBroadcastKeyPointNow={handleBroadcastKeyPointNow}
             onBroadcastNextAnnouncement={handleBroadcastNextAnnouncement}
+            onCreateSong={handleCreateSong}
           />
         </div>
 

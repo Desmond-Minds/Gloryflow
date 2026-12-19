@@ -326,40 +326,56 @@ export function ScriptureView({
   }
 
   async function projectVerse(v: BibleVerseRecord, target: 'live' | 'preview') {
-    let secondaryBody: string | undefined;
-    let subtitle = `${v.book} ${v.chapter}:${v.verse} · ${v.translation}`;
+    const baseSubtitle = `${v.book} ${v.chapter}:${v.verse} · ${v.translation}`;
+    const baseSlide: ProjectionSlide = {
+      id: `slide-bib-${v.book}-${v.chapter}-${v.verse}-${Date.now()}`,
+      type: 'scripture',
+      title: `${v.book} ${v.chapter}:${v.verse}`,
+      body: v.text,
+      subtitle: baseSubtitle,
+      themeId: 'theme-scripture',
+      verifiedSource: `Verified Bible Store (${v.translation})`,
+      confidence: 1.0,
+      timestamp: new Date().toISOString(),
+    };
 
+    // Fire projection immediately (<10ms optimistic stage update)
+    const primaryPromise = onProjectSlide(baseSlide, target);
+
+    // If dual translation is enabled, hydrate secondary text without blocking the initial Go Live click
     if (dualTranslationEnabled && secondaryTranslation !== v.translation) {
-      const resp = await fetch('/api/bible/search', {
+      void fetch('/api/bible/passage', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          query: `${v.book} ${v.chapter}:${v.verse}`,
+          book: v.book,
+          chapter: v.chapter,
+          verseStart: v.verse,
+          verseEnd: v.verse,
           translation: secondaryTranslation,
+          target: 'lookup',
+          pinManual: false,
         }),
-      });
-      const data = (await resp.json()) as { results: BibleVerseRecord[] };
-      if (data.results?.[0]) {
-        secondaryBody = data.results[0].text;
-        subtitle = `${v.book} ${v.chapter}:${v.verse} · ${v.translation} / ${secondaryTranslation}`;
-      }
+      })
+        .then(async (resp) => {
+          if (!resp.ok) return;
+          const data = (await resp.json()) as { passage?: { combinedText: string } };
+          if (data.passage?.combinedText) {
+            await onProjectSlide(
+              {
+                ...baseSlide,
+                id: `${baseSlide.id}-dual`,
+                secondaryBody: data.passage.combinedText,
+                subtitle: `${v.book} ${v.chapter}:${v.verse} · ${v.translation} / ${secondaryTranslation}`,
+              },
+              target
+            );
+          }
+        })
+        .catch(() => {});
     }
 
-    await onProjectSlide(
-      {
-        id: `slide-bib-${v.book}-${v.chapter}-${v.verse}-${Date.now()}`,
-        type: 'scripture',
-        title: `${v.book} ${v.chapter}:${v.verse}`,
-        body: v.text,
-        secondaryBody,
-        subtitle,
-        themeId: 'theme-scripture',
-        verifiedSource: `Verified Bible Store (${v.translation})`,
-        confidence: 1.0,
-        timestamp: new Date().toISOString(),
-      },
-      target
-    );
+    await primaryPromise;
   }
 
   async function stepVerse(v: BibleVerseRecord, delta: number) {

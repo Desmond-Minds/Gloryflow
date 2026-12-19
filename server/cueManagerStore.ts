@@ -1676,8 +1676,14 @@ class CueManagerStore {
       }
     }
 
-    // Fuzzy phonetic pass for uploaded Bible books if exact pass didn't already insert a canonical book
-    if (appliedRules.length === 0) {
+    // Fuzzy phonetic pass for uploaded Bible books ONLY when the utterance actually looks like
+    // a Bible navigation/reference phrase (has chapter/verse/number or "turn to / open to / book of").
+    // Never rewrite everyday preaching words (e.g. "look", "mark", "acts", "job") inside Bible quotes!
+    const hasRefOrBookOpener =
+      /\b(?:chapters?|verses?|chapta|vass|vs\.?|v\.?\s*\d|\d{1,3}|book\s+of|turn\s+(?:your\s+bibles?\s+)?to|open\s+(?:your\s+bibles?\s+)?to|go\s+to|read\s+from|flip\s+to)\b/i.test(
+        out
+      );
+    if (appliedRules.length === 0 && hasRefOrBookOpener) {
       const bookEntries = normalizerEntries.filter(
         (e) => e.resolvedAction.type === 'select_bible_book' && e.resolvedAction.book
       );
@@ -1700,7 +1706,7 @@ class CueManagerStore {
             for (let start = 0; start <= normWords.length - patTokens.length; start++) {
               const slice = normWords.slice(start, start + patTokens.length);
               const score = phrasePhoneticScore(slice, patTokens);
-              if (score >= 0.88) {
+              if (score >= 0.9) {
                 const startRawIdx = wordIndices[start];
                 const endRawIdx = wordIndices[start + patTokens.length - 1];
                 rawTokens.splice(startRawIdx, endRawIdx - startRawIdx + 1, targetBook);
@@ -1719,11 +1725,12 @@ class CueManagerStore {
 
   /**
    * Real-time active detection memory matcher.
-   * Prioritizes uploaded cues and their phonetic/mishearing variants in <2ms.
+   * Prioritizes uploaded cues and their phonetic/mishearing variants in <2ms while strictly
+   * protecting normal preaching sentences and Bible quotations/paraphrases from accidental hijacking.
    */
   matchCustomCueInSpeech(
     spokenText: string,
-    options?: { isInterim?: boolean; includeRewrites?: boolean }
+    options?: { isInterim?: boolean; includeRewrites?: boolean; hasQuoteSignal?: boolean }
   ): CustomCueMatchResult | null {
     const enabled = this.getEnabledEntries();
     if (enabled.length === 0) return null;
@@ -1733,15 +1740,26 @@ class CueManagerStore {
     const spokenTokens = normSpoken.split(' ').filter(Boolean);
     if (spokenTokens.length === 0) return null;
 
+    const hasExplicitBookOpener =
+      /\b(?:book\s+of|turn\s+(?:your\s+bibles?\s+)?to|open\s+(?:your\s+bibles?\s+)?to|go\s+to|read\s+(?:from\s+)?(?:the\s+book\s+of\s+)?|flip\s+to|let\s+us\s+read|check\s+(?:the\s+book\s+of\s+)?)\b/i.test(
+        normSpoken
+      );
+    const hasExplicitTranslationOpener =
+      /\b(?:translation|version|bible|switch\s+to|change\s+to|use\s+|read\s+(?:in|from)\s+|give\s+(?:me|us)\s+|put\s+(?:it\s+)?in)\b/i.test(
+        normSpoken
+      );
+    const isLongSentence = spokenTokens.length > 5;
+
     let best: CustomCueMatchResult | null = null;
     let bestRank = -1;
 
     for (const entry of enabled) {
+      const actionType = entry.resolvedAction.type;
+
       // Skip pure keyword/spelling normalizers during live command matching (they run in normalizeSpokenTextWithCustomCues)
       if (
         !options?.includeRewrites &&
-        (entry.resolvedAction.type === 'scripture_keyword_alias' ||
-          entry.resolvedAction.type === 'phonetic_rewrite')
+        (actionType === 'scripture_keyword_alias' || actionType === 'phonetic_rewrite')
       ) {
         continue;
       }
@@ -1749,8 +1767,25 @@ class CueManagerStore {
       // Skip stage blackout/clear on unstable interim captions to prevent accidental flicker
       if (
         options?.isInterim &&
-        (entry.resolvedAction.type === 'stage_blackout' ||
-          entry.resolvedAction.type === 'stage_clear_text')
+        (actionType === 'stage_blackout' || actionType === 'stage_clear_text')
+      ) {
+        continue;
+      }
+
+      // Guard select_bible_book (e.g. BOOK_MARK, BOOK_ACTS, BOOK_JOB, BOOK_JOSHUA):
+      // ONLY fire as a standalone book-selection action when the utterance is short standalone (<=4 words)
+      // OR explicitly announces a Bible book ("turn to ...", "book of ...", "open to ...").
+      // Never hijack preaching sentences like "Mark my words, for God so loved the world..."!
+      if (actionType === 'select_bible_book') {
+        if (options?.hasQuoteSignal && !hasExplicitBookOpener) continue;
+        if (spokenTokens.length > 4 && !hasExplicitBookOpener) continue;
+      }
+
+      // If the utterance is a detected Bible quote/paraphrase, do NOT let non-explicit church/banner cues hijack it
+      if (
+        options?.hasQuoteSignal &&
+        actionType !== 'switch_translation' &&
+        actionType !== 'project_scripture'
       ) {
         continue;
       }
@@ -1762,17 +1797,21 @@ class CueManagerStore {
         const patTokens = normPat.split(' ').filter(Boolean);
         if (patTokens.length === 0) continue;
 
+        const isSingleWord = patTokens.length === 1;
+
         // 1. Exact phrase or clean word-boundary match
         const boundaryRe = new RegExp(`(?:^|\\s)${normPat.replace(/\s+/g, '\\s+')}(?:$|\\s)`, 'i');
         if (normSpoken === normPat || boundaryRe.test(normSpoken)) {
-          // Guard single short word matches during long preaching sentences unless standalone or translation/book
-          const isSingleShort = patTokens.length === 1 && normPat.length <= 3;
-          if (
-            isSingleShort &&
-            spokenTokens.length > 5 &&
-            entry.resolvedAction.type !== 'switch_translation'
-          ) {
-            continue;
+          // Guard single-word cues inside long preaching sentences so words like "next", "back",
+          // "grace", "prayer", "mark", "acts", "job", "read" never hijack a preaching sentence!
+          if (isSingleWord && isLongSentence) {
+            if (actionType === 'switch_translation') {
+              if (!hasExplicitTranslationOpener && normPat.length <= 3) continue;
+            } else if (actionType === 'select_bible_book') {
+              if (!hasExplicitBookOpener) continue;
+            } else {
+              continue;
+            }
           }
           const score = normSpoken === normPat ? 1.0 : 0.97;
           // Prefer longer, more specific cue matches when multiple overlap
@@ -1785,8 +1824,14 @@ class CueManagerStore {
         }
 
         // 2. Phonetic & mishearing similarity match
+        // Strictly block single-word fuzzy phonetic matching inside long (>5 word) preaching sentences
+        // and block fuzzy matching for display_banner in long sentences so normal speech is never hijacked.
+        if (isLongSentence && (isSingleWord || actionType === 'display_banner')) {
+          continue;
+        }
         const pScore = phrasePhoneticScore(spokenTokens, patTokens);
-        if (pScore >= 0.85) {
+        const minPhonetic = isSingleWord ? 0.9 : 0.86;
+        if (pScore >= minPhonetic) {
           const rank = pScore * 92 + patTokens.length * 3;
           if (rank > bestRank) {
             bestRank = rank;

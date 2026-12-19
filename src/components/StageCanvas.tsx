@@ -39,6 +39,7 @@ interface StageCanvasProps {
   liveCaptionText?: string | null;
   liveCaptionPosition?: 'bottom' | 'top';
   liveCaptionIsInterim?: boolean;
+  liveCaptionScale?: number;
   className?: string;
 }
 
@@ -72,6 +73,7 @@ export function StageCanvas({
   liveCaptionText = null,
   liveCaptionPosition = 'bottom',
   liveCaptionIsInterim = false,
+  liveCaptionScale = 1,
   className = '',
 }: StageCanvasProps) {
   const typo: StageTypographySettings = {
@@ -263,6 +265,7 @@ export function StageCanvas({
     trimmedCaption.length > 175
       ? `…${trimmedCaption.slice(-172).replace(/^\S*\s+/, '')}`
       : trimmedCaption;
+  const captionScale = clamp(liveCaptionScale ?? 1, 0.6, 2.0);
   const captionOverlay = visibleCaption ? (
     <div
       className={`pointer-events-none absolute inset-x-0 z-30 flex justify-center ${
@@ -273,21 +276,21 @@ export function StageCanvas({
       }}
     >
       <div
-        className={`max-w-[92%] rounded-md border backdrop-blur-md text-center shadow-lg ${
+        className={`max-w-[94%] rounded-md border backdrop-blur-md text-center shadow-lg ${
           isLightTheme
             ? 'bg-slate-950/82 border-slate-900/30 text-white'
             : 'bg-black/82 border-white/18 text-white'
         }`}
         style={{
-          padding: `${Math.max(3, Math.round(12 * scale))}px ${Math.max(8, Math.round(28 * scale))}px`,
+          padding: `${Math.max(3, Math.round(12 * scale * Math.min(1.35, captionScale)))}px ${Math.max(8, Math.round(28 * scale * Math.min(1.25, captionScale)))}px`,
         }}
       >
         <p
-          className={`font-semibold leading-snug line-clamp-2 ${
+          className={`font-semibold leading-snug line-clamp-3 ${
             liveCaptionIsInterim ? 'text-amber-100/95' : 'text-white'
           }`}
           style={{
-            fontSize: `${Math.max(8, Math.round(34 * scale))}px`,
+            fontSize: `${Math.max(8, Math.round(34 * scale * captionScale))}px`,
             textShadow: '0 1px 4px rgba(0,0,0,0.9)',
           }}
         >

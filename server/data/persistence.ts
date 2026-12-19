@@ -227,6 +227,7 @@ export function createInitialStoreData(): PersistedStoreData {
       nextKeyPointBroadcastAt: null,
       showLiveTranscriptionOnStage: false,
       liveTranscriptionPosition: 'bottom',
+      liveTranscriptionFontScale: 1,
       manualScriptureRef: null,
       recentManualScriptures: [],
       paraphraseAutoThreshold: 0.8,
@@ -476,6 +477,10 @@ export function loadPersistedStore(): PersistedStoreData {
       );
       merged.serviceState.liveTranscriptionPosition =
         parsed.serviceState?.liveTranscriptionPosition === 'top' ? 'top' : 'bottom';
+      const rawCapScale = Number(parsed.serviceState?.liveTranscriptionFontScale);
+      merged.serviceState.liveTranscriptionFontScale = Number.isFinite(rawCapScale)
+        ? Math.min(2, Math.max(0.6, Math.round(rawCapScale * 100) / 100))
+        : 1;
       merged.serviceState.manualScriptureRef =
         parsed.serviceState?.manualScriptureRef &&
         typeof parsed.serviceState.manualScriptureRef.book === 'string' &&

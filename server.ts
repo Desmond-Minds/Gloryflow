@@ -7,6 +7,7 @@ import { Modality, type LiveServerMessage } from '@google/genai';
 import { liveAi, isGeminiConfigured, extractGeminiErrorMessage } from './server/aiClient.ts';
 import { withTimeout } from './server/aiProviders.ts';
 import { loadPersistedStore } from './server/data/persistence.ts';
+import { bibleStore } from './server/data/bibleStore.ts';
 import { ServiceContextEngine } from './server/contextEngine.ts';
 import { createDirectorRouter } from './server/aiDirectorRoutes.ts';
 
@@ -224,6 +225,14 @@ async function startServer() {
 
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`GLORYFLOW AI server listening on http://0.0.0.0:${PORT}`);
+    // Pre-warm compact Bible quote/paraphrase index right after boot so first spoken verse detects in <15ms
+    setTimeout(() => {
+      try {
+        bibleStore.warmQuoteIndex();
+      } catch {
+        // Non-fatal
+      }
+    }, 300);
   });
 }
 

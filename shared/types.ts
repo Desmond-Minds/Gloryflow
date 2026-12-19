@@ -391,7 +391,12 @@ export interface AnnouncementItem {
   targetGroup: string;
   registrationDeadline?: string;
   summary: string;
+  draftCopy?: string;
   rawTranscript: string;
+  sourceExcerpt?: string;
+  isImplicit?: boolean;
+  confidence?: number;
+  sessionId?: string;
   status: 'detected' | 'approved' | 'projected' | 'archived';
   createdAt: string;
 }
@@ -670,6 +675,7 @@ export interface ServiceState {
   lastAnnouncementBroadcastAt?: string | null;
   showLiveTranscriptionOnStage?: boolean;
   liveTranscriptionPosition?: 'bottom' | 'top';
+  liveTranscriptionFontScale?: number; // 0.6 to 2.0 (default 1.0)
   manualScriptureRef?: ManualScriptureReference | null;
   recentManualScriptures?: ManualScriptureReference[];
   paraphraseAutoThreshold?: number; // 0.65 to 0.95 (default 0.80)
@@ -801,3 +807,54 @@ export interface TranscriptionSupervisorStatus {
   contextualCorrectionActive: boolean;
   recentEvents: FailoverEventEntry[];
 }
+
+export type TranscriptAnalystMode = 'auto' | 'online' | 'offline';
+
+export interface SavedTranscriptLine {
+  id: string;
+  text: string;
+  correctedText?: string;
+  channel: AudioChannelRole;
+  timestamp: string;
+  detectedIntent?: string;
+}
+
+export interface SavedTranscriptAnalysis {
+  analyzedAt: string;
+  engineUsed: string;
+  lineCountAnalyzed: number;
+  summary: string;
+  centralTheme: string;
+  keyPoints: string[];
+  draftedAnnouncements: AnnouncementItem[];
+}
+
+export interface SavedTranscriptSessionMeta {
+  id: string;
+  title: string;
+  speaker: string;
+  serviceDate: string;
+  createdAt: string;
+  updatedAt: string;
+  lineCount: number;
+  wordCount: number;
+  lastAnalyzedAt?: string;
+  lastEngineUsed?: string;
+  summaryPreview?: string;
+  keyPointCount: number;
+  announcementCount: number;
+}
+
+export interface SavedTranscriptSession extends SavedTranscriptSessionMeta {
+  lines: SavedTranscriptLine[];
+  analysis?: SavedTranscriptAnalysis;
+}
+
+export interface TranscriptArchiveSummaryPayload {
+  activeSessionId: string;
+  autoAnalyzeEnabled: boolean;
+  preferredAiMode: TranscriptAnalystMode;
+  sessions: SavedTranscriptSessionMeta[];
+  activeSession: SavedTranscriptSession | null;
+}
+

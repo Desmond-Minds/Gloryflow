@@ -491,17 +491,27 @@ export class ServiceContextEngine {
   enqueueSuggestion(rawSlide: ProjectionSlide) {
     const slide = this.withUniversalTheme(rawSlide);
     const q = this.store.serviceState.queuedSuggestions;
-    const isTextNote = slide.type === 'key_point' || slide.type === 'quotation';
-    const filtered = isTextNote
-      ? q.filter(
-          (item) =>
-            !(
-              item.type === slide.type &&
-              item.body.trim().toLowerCase() === slide.body.trim().toLowerCase()
+    const isTextNote =
+      slide.type === 'key_point' || slide.type === 'quotation';
+    const filtered =
+      slide.type === 'sermon_recap'
+        ? q.filter((item) => item.type !== 'sermon_recap')
+        : isTextNote
+          ? q.filter(
+              (item) =>
+                !(
+                  item.type === slide.type &&
+                  item.body.trim().toLowerCase() === slide.body.trim().toLowerCase()
+                )
             )
-        )
-      : q.filter((item) => item.title !== slide.title);
-    this.store.serviceState.queuedSuggestions = [slide, ...filtered].slice(0, 10);
+          : q.filter((item) => item.title !== slide.title);
+
+    const combined = [slide, ...filtered];
+    const scriptureBucket = combined.filter((item) => item.type === 'scripture').slice(0, 6);
+    const otherBucket = combined.filter((item) => item.type !== 'scripture').slice(0, 8);
+    // Keep newest items ordered cleanly while preserving both buckets intact
+    const keepSet = new Set([...scriptureBucket.map((i) => i.id), ...otherBucket.map((i) => i.id)]);
+    this.store.serviceState.queuedSuggestions = combined.filter((i) => keepSet.has(i.id)).slice(0, 14);
   }
 
   promotePreviewToLive() {

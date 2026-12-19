@@ -1,12 +1,18 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ChevronDown,
+  ExternalLink,
+  Headphones,
   Mic,
   MicOff,
+  MonitorSpeaker,
   Radio,
   RefreshCw,
+  Square,
   Upload,
   Volume2,
+  X,
   Zap,
 } from 'lucide-react';
 import type {
@@ -130,6 +136,7 @@ const VAD_SILENCE_MS = 550;
 const VAD_MAX_CHUNK_SAMPLES = SAMPLE_RATE * 5;
 const VAD_MIN_CHUNK_SAMPLES = Math.floor(SAMPLE_RATE * 0.45);
 const WS_MAX_BUFFERED_BYTES = 512 * 1024;
+const ONLINE_LAG_TAKEOVER_MS = 3_000;
 const SPEECH_STALL_FAILOVER_MS = 18_000;
 
 interface AudioCapturePanelProps {
@@ -321,11 +328,27 @@ export function AudioCapturePanel({
     mapSelectedModelToEngine(engineMode, selectedLiveModel)
   );
   const [activeEngineLabel, setActiveEngineLabel] = useState<string>('');
+  const [hybridStatus, setHybridStatus] = useState<
+    'idle' | 'offline_warmup' | 'online_active' | 'offline_takeover' | 'offline_only'
+  >('idle');
   const [isStreaming, setIsStreaming] = useState(false);
   const [wsConnected, setWsConnected] = useState(false);
   const [noiseSuppression, setNoiseSuppression] = useState(true);
   const [autoGain] = useState(true);
   const [audioLevel, setAudioLevel] = useState(0);
+  const [micLevel, setMicLevel] = useState(0);
+  const [systemLevel, setSystemLevel] = useState(0);
+  const [spectrumBars, setSpectrumBars] = useState<number[]>(() => Array(14).fill(0));
+  const [micEnabled, setMicEnabled] = useState(true);
+  const [systemAudioActive, setSystemAudioActive] = useState(false);
+  const [systemAudioLabel, setSystemAudioLabel] = useState('');
+  const [isAcquiringSystemAudio, setIsAcquiringSystemAudio] = useState(false);
+  const [showSystemAudioDrawer, setShowSystemAudioDrawer] = useState(false);
+  const [systemAudioBlockedByFrame, setSystemAudioBlockedByFrame] = useState(false);
+  const [loopbackDeviceId, setLoopbackDeviceId] = useState('');
+  const [mediaDeckUrl, setMediaDeckUrl] = useState<string | null>(null);
+  const [mediaDeckName, setMediaDeckName] = useState('');
+  const [mediaDeckKey, setMediaDeckKey] = useState(0);
   const [isClipping, setIsClipping] = useState(false);
   const [interimText, setInterimText] = useState('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -390,10 +413,38 @@ export function AudioCapturePanel({
   const osSpeechUnsubRef = useRef<(() => void) | null>(null);
   const osSpeechActiveRef = useRef(false);
 
+  // Always-on Instant Offline Warm-Up & 3-Second Lag Takeover Shield
+  const offlineShieldRecRef = useRef<BrowserSpeechRecognition | null>(null);
+  const offlineShieldRestartTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const offlineShieldOsUnsubRef = useRef<(() => void) | null>(null);
+  const offlineShieldOsActiveRef = useRef(false);
+  const offlineShieldActiveRef = useRef(false);
+  const onlinePrimaryReadyRef = useRef(false);
+  const onlineSpeechPendingSinceRef = useRef(0);
+  const onlineReqStartedMsRef = useRef(0);
+  const onlineDisconnectedSinceRef = useRef(0);
+  const lagWatchdogTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const onlineRecoveryTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
   const audioCtxRef = useRef<AudioContext | null>(null);
+  const mixerBusRef = useRef<GainNode | null>(null);
+  const micGainRef = useRef<GainNode | null>(null);
+  const micAnalyserRef = useRef<AnalyserNode | null>(null);
+  const systemGainRef = useRef<GainNode | null>(null);
+  const systemAnalyserRef = useRef<AnalyserNode | null>(null);
   const sourceRef = useRef<MediaStreamAudioSourceNode | null>(null);
+  const systemSourceRef = useRef<MediaStreamAudioSourceNode | MediaElementAudioSourceNode | null>(null);
   const processorRef = useRef<ScriptProcessorNode | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  const systemStreamRef = useRef<MediaStream | null>(null);
+  const mediaDeckInputRef = useRef<HTMLInputElement | null>(null);
+  const mediaDeckElRef = useRef<HTMLAudioElement | null>(null);
+  const mediaDeckBoundElRef = useRef<HTMLAudioElement | null>(null);
+  const mediaDeckSourceNodeRef = useRef<MediaElementAudioSourceNode | null>(null);
+  const micEnabledRef = useRef<boolean>(true);
+  micEnabledRef.current = micEnabled;
+  const systemAudioActiveRef = useRef<boolean>(false);
+  systemAudioActiveRef.current = systemAudioActive;
   const watchdogTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const rafRef = useRef<number | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -739,11 +790,221 @@ export function AudioCapturePanel({
     setWsConnected(false);
   }
 
+  function stopOfflineShield() {
+    offlineShieldActiveRef.current = false;
+    if (offlineShieldRestartTimerRef.current) {
+      clearTimeout(offlineShieldRestartTimerRef.current);
+      offlineShieldRestartTimerRef.current = null;
+    }
+    if (offlineShieldOsUnsubRef.current) {
+      try {
+        offlineShieldOsUnsubRef.current();
+      } catch {
+        // ignore
+      }
+      offlineShieldOsUnsubRef.current = null;
+    }
+    if (offlineShieldOsActiveRef.current) {
+      offlineShieldOsActiveRef.current = false;
+      void window.gloryflowDesktop?.stopOsSpeech?.().catch(() => {});
+    }
+    if (offlineShieldRecRef.current) {
+      const rec = offlineShieldRecRef.current;
+      offlineShieldRecRef.current = null;
+      try {
+        rec.onresult = null;
+        rec.onerror = null;
+        rec.onend = null;
+        rec.stop();
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  function startOfflineShield(token: number): boolean {
+    if (!isStreamingRef.current || token !== sessionTokenRef.current) return false;
+    if (offlineShieldActiveRef.current) return true;
+    if (!micEnabledRef.current) return false;
+
+    const desktopBridge = typeof window !== 'undefined' ? window.gloryflowDesktop : undefined;
+    if (desktopBridge?.startOsSpeech && desktopBridge?.onOsSpeechEvent) {
+      offlineShieldActiveRef.current = true;
+      offlineShieldOsActiveRef.current = true;
+      offlineShieldOsUnsubRef.current = desktopBridge.onOsSpeechEvent((ev) => {
+        if (!isStreamingRef.current || token !== sessionTokenRef.current || !offlineShieldActiveRef.current) {
+          return;
+        }
+        // Only emit when online is still warming up or lagging >= 3s
+        if (onlinePrimaryReadyRef.current) return;
+        if (ev.type === 'interim' && ev.text) {
+          const interim = ev.text.trim();
+          setInterimText(interim);
+          emitLiveInterim(interim);
+        } else if (ev.type === 'final' && ev.text) {
+          setInterimText('');
+          emitLiveInterim('');
+          queueFinalFragment(ev.text, undefined, { engineId: 'offline-os-shield' });
+        }
+      });
+      void desktopBridge.startOsSpeech().catch(() => {
+        offlineShieldActiveRef.current = false;
+        offlineShieldOsActiveRef.current = false;
+      });
+      return true;
+    }
+
+    const SpeechRec =
+      typeof window !== 'undefined'
+        ? window.SpeechRecognition || window.webkitSpeechRecognition
+        : undefined;
+    if (!SpeechRec) return false;
+
+    const rec = new SpeechRec();
+    rec.continuous = true;
+    rec.interimResults = true;
+    rec.lang = 'en-US';
+    offlineShieldRecRef.current = rec;
+    offlineShieldActiveRef.current = true;
+
+    rec.onresult = (event) => {
+      if (!isStreamingRef.current || token !== sessionTokenRef.current || !offlineShieldActiveRef.current) {
+        return;
+      }
+      // Silent hot-standby whenever online model is actively responsive!
+      if (onlinePrimaryReadyRef.current) return;
+      let interimChunk = '';
+      for (let i = event.resultIndex; i < event.results.length; i++) {
+        const res = event.results[i];
+        const transcript = res[0]?.transcript?.trim() || '';
+        if (!transcript) continue;
+        if (res.isFinal) {
+          setInterimText('');
+          emitLiveInterim('');
+          queueFinalFragment(transcript, undefined, { engineId: 'offline-browser-shield' });
+        } else {
+          interimChunk = `${interimChunk} ${transcript}`.trim();
+        }
+      }
+      if (interimChunk) {
+        setInterimText(interimChunk);
+        emitLiveInterim(interimChunk);
+      }
+    };
+
+    rec.onerror = (ev) => {
+      if (ev.error === 'not-allowed' || ev.error === 'service-not-allowed') {
+        offlineShieldActiveRef.current = false;
+      }
+    };
+
+    rec.onend = () => {
+      if (
+        !isStreamingRef.current ||
+        token !== sessionTokenRef.current ||
+        !offlineShieldActiveRef.current ||
+        offlineShieldRecRef.current !== rec
+      ) {
+        return;
+      }
+      offlineShieldRestartTimerRef.current = setTimeout(() => {
+        if (
+          !isStreamingRef.current ||
+          token !== sessionTokenRef.current ||
+          !offlineShieldActiveRef.current ||
+          offlineShieldRecRef.current !== rec
+        ) {
+          return;
+        }
+        try {
+          rec.start();
+        } catch {
+          // ignore restart race
+        }
+      }, 260);
+    };
+
+    try {
+      rec.start();
+      return true;
+    } catch {
+      offlineShieldActiveRef.current = false;
+      offlineShieldRecRef.current = null;
+      return false;
+    }
+  }
+
+  function promoteOnlineReady(engine: VoiceEngineType, labelOverride?: string) {
+    if (!isStreamingRef.current) return;
+    const wasOfflineTakingOver = !onlinePrimaryReadyRef.current;
+    onlinePrimaryReadyRef.current = true;
+    onlineSpeechPendingSinceRef.current = 0;
+    onlineDisconnectedSinceRef.current = 0;
+    setWsConnected(true);
+    setErrorMsg(null);
+    setShowOfflineOffer(false);
+    const label = labelOverride || ENGINE_LABELS[engine] || engine;
+    setActiveEngineLabel(label);
+    setHybridStatus('online_active');
+    if (wasOfflineTakingOver) {
+      setFailoverNote(
+        `Online model ready — auto-switched to ${label} (offline shield on 3s lag standby).`
+      );
+    }
+  }
+
+  function triggerOfflineLagTakeover(token: number, reason: string) {
+    if (!isStreamingRef.current || token !== sessionTokenRef.current) return;
+    const alreadyTakenOver = !onlinePrimaryReadyRef.current && hybridStatus === 'offline_takeover';
+    onlinePrimaryReadyRef.current = false;
+    onlineSpeechPendingSinceRef.current = 0;
+    const shieldStarted = startOfflineShield(token);
+    setHybridStatus('offline_takeover');
+    setWsConnected(true);
+    if (!alreadyTakenOver) {
+      setFailoverNote(
+        shieldStarted
+          ? `Online lagged (${reason}) — Offline model took over seamlessly. Auto-switching back when online responds.`
+          : `Online lagged (${reason}) — keeping capture alive while online reconnects.`
+      );
+    }
+  }
+
   function handleAllOnlineExhausted(reason: string) {
-    // STRICT online-only rule: never silently switch to Offline Whisper
+    // Keep Auto-Listen alive via the instant offline shield while probing for online recovery!
+    const token = sessionTokenRef.current;
+    if (isStreamingRef.current && startOfflineShield(token)) {
+      onlinePrimaryReadyRef.current = false;
+      setHybridStatus('offline_takeover');
+      setWsConnected(true);
+      setActiveEngineLabel('Offline Speech (Auto-Takeover)');
+      setFailoverNote(
+        `${reason} Offline model took over automatically — will switch back once an online model is ready.`
+      );
+      if (!onlineRecoveryTimerRef.current) {
+        onlineRecoveryTimerRef.current = setInterval(() => {
+          if (!isStreamingRef.current || token !== sessionTokenRef.current) {
+            if (onlineRecoveryTimerRef.current) {
+              clearInterval(onlineRecoveryTimerRef.current);
+              onlineRecoveryTimerRef.current = null;
+            }
+            return;
+          }
+          const recovered = pickNextOnlineEngine();
+          if (recovered) {
+            if (onlineRecoveryTimerRef.current) {
+              clearInterval(onlineRecoveryTimerRef.current);
+              onlineRecoveryTimerRef.current = null;
+            }
+            attachTransport(recovered, token);
+          }
+        }, 12_000);
+      }
+      return;
+    }
     stopCapture();
     setErrorMsg(
-      `${reason} Staying in online mode — retry shortly, or switch to Offline Mode manually.`
+      `${reason} Retry shortly, or switch to Offline Mode manually.`
     );
     setShowOfflineOffer(Boolean(onSwitchToOffline));
   }
@@ -816,10 +1077,11 @@ export function AudioCapturePanel({
 
     vadInFlightRef.current = true;
     const reqStartedAt = Date.now();
+    onlineReqStartedMsRef.current = reqStartedAt;
     const chunkEndMs = rollingBufferRef.current.getStats().lastAudioMs;
     const controller = new AbortController();
     chunkAbortRef.current = controller;
-    const timer = setTimeout(() => controller.abort(), 20_000);
+    const timer = setTimeout(() => controller.abort(), 16_000);
 
     try {
       const wavB64 = encodeWavBase64(samples, SAMPLE_RATE);
@@ -912,8 +1174,16 @@ export function AudioCapturePanel({
 
       setWsConnected(true);
       setErrorMsg(null);
+      onlineSpeechPendingSinceRef.current = 0;
+      onlineReqStartedMsRef.current = 0;
       if (data.providerUsed) {
         setActiveEngineLabel(data.providerUsed);
+      }
+      // Auto-switch from offline warm-up or offline takeover to online as soon as online responds crisply (< 3s)!
+      if (latencyMs < ONLINE_LAG_TAKEOVER_MS) {
+        promoteOnlineReady(engine, data.providerUsed || ENGINE_LABELS[engine]);
+      } else if (!onlinePrimaryReadyRef.current) {
+        // Online responded, albeit slowly (>3s): still accept the refined text, keep offline ready on lag watch
       }
       if (data.failoverNote) {
         setFailoverNote(data.failoverNote);
@@ -940,6 +1210,7 @@ export function AudioCapturePanel({
       }
     } finally {
       clearTimeout(timer);
+      onlineReqStartedMsRef.current = 0;
       vadInFlightRef.current = false;
       chunkAbortRef.current = null;
       const queued = vadQueuedRef.current;
@@ -1101,6 +1372,9 @@ export function AudioCapturePanel({
           setShowOfflineOffer(false);
           wsConnectedAtRef.current = Date.now();
           wsReconnectAttemptsRef.current = 0;
+          if (ONLINE_STREAM_ENGINES.has(engine)) {
+            promoteOnlineReady(engine);
+          }
 
           if (ONLINE_STREAM_ENGINES.has(engine)) {
             const bufStats = rollingBufferRef.current.getStats();
@@ -1149,10 +1423,18 @@ export function AudioCapturePanel({
             connectWebSocketEngine(engine, token, 0);
           }, 250);
         } else if (msg.type === 'interim' && msg.text) {
+          if (ONLINE_STREAM_ENGINES.has(engine)) {
+            onlineSpeechPendingSinceRef.current = 0;
+            if (!onlinePrimaryReadyRef.current) promoteOnlineReady(engine);
+          }
           const interim = msg.text.trim();
           setInterimText(interim);
           emitLiveInterim(interim);
         } else if (msg.type === 'final' && msg.text) {
+          if (ONLINE_STREAM_ENGINES.has(engine)) {
+            onlineSpeechPendingSinceRef.current = 0;
+            if (!onlinePrimaryReadyRef.current) promoteOnlineReady(engine);
+          }
           setInterimText('');
           emitLiveInterim('');
           const msgAny = msg as {
@@ -1220,6 +1502,14 @@ export function AudioCapturePanel({
       }
       if (!isStreamingRef.current || token !== sessionTokenRef.current || intentionalReconnect || switchedAway) {
         return;
+      }
+
+      if (ONLINE_STREAM_ENGINES.has(engine)) {
+        if (!onlineDisconnectedSinceRef.current) {
+          onlineDisconnectedSinceRef.current = Date.now();
+        }
+        // Immediately engage offline takeover on disconnect so zero speech is missed while reconnecting
+        triggerOfflineLagTakeover(token, 'online stream reconnecting');
       }
 
       const wasStable = opened && Date.now() - wsConnectedAtRef.current > 30_000;
@@ -1476,41 +1766,250 @@ export function AudioCapturePanel({
     }
   }
 
-  async function bindAudioStream(stream: MediaStream, token: number) {
+  async function acquireSystemAudioStream(): Promise<MediaStream> {
+    if (!navigator.mediaDevices?.getDisplayMedia) {
+      throw new Error(
+        'Browser Tab / System Audio sharing is unavailable in this browser. Use the Live Audio Deck or a Loopback Input Device below.'
+      );
+    }
+    let displayStream: MediaStream;
+    try {
+      displayStream = await navigator.mediaDevices.getDisplayMedia({
+        video: true,
+        audio: true,
+        systemAudio: 'include',
+        selfBrowserSurface: 'exclude',
+      } as DisplayMediaStreamOptions);
+    } catch (firstErr) {
+      const firstName = (firstErr as { name?: string })?.name || '';
+      if (firstName === 'TypeError' || firstName === 'OverconstrainedError') {
+        displayStream = await navigator.mediaDevices.getDisplayMedia({
+          video: true,
+          audio: true,
+        });
+      } else {
+        throw firstErr;
+      }
+    }
+    const audioTracks = displayStream.getAudioTracks();
+    if (audioTracks.length === 0) {
+      displayStream.getTracks().forEach((t) => t.stop());
+      throw new Error(
+        'No system/tab audio track was shared. In the browser picker, select a Tab or Entire Screen and tick "Also share tab/system audio".'
+      );
+    }
+    // Disable video track rather than stopping it outright — stopping video kills the companion audio track in several Chromium builds.
+    displayStream.getVideoTracks().forEach((vt) => {
+      try {
+        vt.enabled = false;
+      } catch {
+        // ignore
+      }
+    });
+    return displayStream;
+  }
+
+  async function acquireLoopbackDeviceStream(deviceId: string): Promise<MediaStream> {
+    if (!navigator.mediaDevices?.getUserMedia) {
+      throw new Error('Audio device capture is unavailable in this browser context.');
+    }
+    const constraints: MediaTrackConstraints = {
+      echoCancellation: false,
+      noiseSuppression: false,
+      autoGainControl: false,
+      ...(deviceId ? { deviceId: { exact: deviceId } } : {}),
+    };
+    return await navigator.mediaDevices.getUserMedia({ audio: constraints });
+  }
+
+  function connectMediaDeckToMixer(
+    audioEl: HTMLAudioElement,
+    audioCtx: AudioContext,
+    mixerBus: GainNode,
+    label: string
+  ) {
+    disconnectSystemInput(false);
+    let mediaSrc: MediaElementAudioSourceNode;
+    if (mediaDeckBoundElRef.current === audioEl && mediaDeckSourceNodeRef.current) {
+      mediaSrc = mediaDeckSourceNodeRef.current;
+    } else {
+      mediaSrc = audioCtx.createMediaElementSource(audioEl);
+      mediaDeckBoundElRef.current = audioEl;
+      mediaDeckSourceNodeRef.current = mediaSrc;
+    }
+    const sysGain = audioCtx.createGain();
+    sysGain.gain.value = 1.15;
+    const sysAnalyser = audioCtx.createAnalyser();
+    sysAnalyser.fftSize = 256;
+    mediaSrc.connect(sysGain);
+    sysGain.connect(sysAnalyser);
+    sysGain.connect(mixerBus);
+    // Also route directly to speakers so the user hears the audio player cleanly while AI transcribes it!
+    mediaSrc.connect(audioCtx.destination);
+    systemSourceRef.current = mediaSrc;
+    systemGainRef.current = sysGain;
+    systemAnalyserRef.current = sysAnalyser;
+    setSystemAudioLabel(label || 'Live Media Deck');
+    setSystemAudioActive(true);
+    systemAudioActiveRef.current = true;
+  }
+
+  function disconnectMicInput() {
+    if (sourceRef.current) {
+      try {
+        sourceRef.current.disconnect();
+      } catch {
+        // ignore
+      }
+      sourceRef.current = null;
+    }
+    if (micGainRef.current) {
+      try {
+        micGainRef.current.disconnect();
+      } catch {
+        // ignore
+      }
+      micGainRef.current = null;
+    }
+    micAnalyserRef.current = null;
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((t) => {
+        t.onended = null;
+        t.stop();
+      });
+      streamRef.current = null;
+    }
+    setMicLevel(0);
+  }
+
+  function disconnectSystemInput(pauseDeck = true) {
+    if (systemSourceRef.current) {
+      try {
+        systemSourceRef.current.disconnect();
+      } catch {
+        // ignore
+      }
+      systemSourceRef.current = null;
+    }
+    if (systemGainRef.current) {
+      try {
+        systemGainRef.current.disconnect();
+      } catch {
+        // ignore
+      }
+      systemGainRef.current = null;
+    }
+    systemAnalyserRef.current = null;
+    if (systemStreamRef.current) {
+      systemStreamRef.current.getTracks().forEach((t) => {
+        t.onended = null;
+        t.stop();
+      });
+      systemStreamRef.current = null;
+    }
+    if (pauseDeck && mediaDeckElRef.current && !mediaDeckElRef.current.paused) {
+      try {
+        mediaDeckElRef.current.pause();
+      } catch {
+        // ignore
+      }
+    }
+    setSystemAudioActive(false);
+    systemAudioActiveRef.current = false;
+    setSystemAudioLabel('');
+    setSystemLevel(0);
+  }
+
+  function connectMicToMixer(stream: MediaStream, audioCtx: AudioContext, mixerBus: GainNode, token: number) {
+    disconnectMicInput();
     streamRef.current = stream;
     const track = stream.getAudioTracks()[0];
     if (track) {
       track.onended = () => {
-        if (!isStreamingRef.current || token !== sessionTokenRef.current || trackRecoveringRef.current) {
+        if (!isStreamingRef.current || token !== sessionTokenRef.current || !micEnabledRef.current || trackRecoveringRef.current) {
           return;
         }
         trackRecoveringRef.current = true;
-        setFailoverNote('Audio device disconnected briefly — re-acquiring microphone…');
+        setFailoverNote('Microphone disconnected briefly — re-acquiring microphone…');
         void acquireMicStream(selectedDeviceIdRef.current)
-          .then(async (newStream) => {
+          .then((newStream) => {
             trackRecoveringRef.current = false;
-            if (!isStreamingRef.current || token !== sessionTokenRef.current) {
+            if (!isStreamingRef.current || token !== sessionTokenRef.current || !micEnabledRef.current) {
               newStream.getTracks().forEach((t) => t.stop());
               return;
             }
-            try {
-              sourceRef.current?.disconnect();
-              processorRef.current?.disconnect();
-            } catch {
-              // ignore
+            if (audioCtxRef.current && mixerBusRef.current) {
+              connectMicToMixer(newStream, audioCtxRef.current, mixerBusRef.current, token);
+              setFailoverNote('Microphone reconnected.');
             }
-            await audioCtxRef.current?.close().catch(() => {});
-            await bindAudioStream(newStream, token);
-            setFailoverNote('Microphone reconnected.');
           })
           .catch(() => {
             trackRecoveringRef.current = false;
-            stopCapture();
-            setErrorMsg('Audio input device stopped. Check your microphone connection and click Start Listening.');
+            if (systemStreamRef.current) {
+              setMicEnabled(false);
+              setFailoverNote('Microphone disconnected — continuing seamlessly on System Audio.');
+            } else {
+              stopCapture();
+              setErrorMsg('Audio input device stopped. Check your microphone connection and click Start Listening.');
+            }
           });
       };
     }
 
+    const micSource = audioCtx.createMediaStreamSource(stream);
+    const micGain = audioCtx.createGain();
+    micGain.gain.value = micEnabledRef.current ? 1 : 0;
+    const micAnalyser = audioCtx.createAnalyser();
+    micAnalyser.fftSize = 256;
+    micSource.connect(micGain);
+    micGain.connect(micAnalyser);
+    micGain.connect(mixerBus);
+    sourceRef.current = micSource;
+    micGainRef.current = micGain;
+    micAnalyserRef.current = micAnalyser;
+  }
+
+  function connectSystemToMixer(stream: MediaStream, audioCtx: AudioContext, mixerBus: GainNode, token: number) {
+    disconnectSystemInput();
+    systemStreamRef.current = stream;
+    const track = stream.getAudioTracks()[0];
+    const label = track?.label || 'Browser / System Audio';
+    setSystemAudioLabel(label);
+    setSystemAudioActive(true);
+    systemAudioActiveRef.current = true;
+    if (track) {
+      track.onended = () => {
+        if (token !== sessionTokenRef.current) return;
+        disconnectSystemInput();
+        if (isStreamingRef.current && !micEnabledRef.current && !streamRef.current) {
+          stopCapture();
+          setFailoverNote('System audio share ended. Click Start Listening or System Audio to resume.');
+        } else if (isStreamingRef.current) {
+          setFailoverNote('System audio share ended — continuing on Microphone.');
+        }
+      };
+    }
+
+    const sysSource = audioCtx.createMediaStreamSource(stream);
+    const sysGain = audioCtx.createGain();
+    sysGain.gain.value = 1.15;
+    const sysAnalyser = audioCtx.createAnalyser();
+    sysAnalyser.fftSize = 256;
+    sysSource.connect(sysGain);
+    sysGain.connect(sysAnalyser);
+    sysGain.connect(mixerBus);
+    systemSourceRef.current = sysSource;
+    systemGainRef.current = sysGain;
+    systemAnalyserRef.current = sysAnalyser;
+  }
+
+  async function bindAudioMixer(
+    micStream: MediaStream | null,
+    sysStream: MediaStream | null,
+    token: number,
+    mediaDeckEl?: HTMLAudioElement | null,
+    mediaDeckTitle?: string
+  ) {
     const AudioCtxCtor =
       window.AudioContext ||
       (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
@@ -1534,34 +2033,78 @@ export function AudioCapturePanel({
       await audioCtx.resume().catch(() => {});
     }
 
-    const source = audioCtx.createMediaStreamSource(stream);
-    sourceRef.current = source;
+    const mixerBus = audioCtx.createGain();
+    mixerBus.gain.value = 1;
+    mixerBusRef.current = mixerBus;
 
-    const analyser = audioCtx.createAnalyser();
-    analyser.fftSize = 256;
-    source.connect(analyser);
+    const masterAnalyser = audioCtx.createAnalyser();
+    masterAnalyser.fftSize = 256;
+    masterAnalyser.smoothingTimeConstant = 0.72;
+    mixerBus.connect(masterAnalyser);
+
+    if (micStream) {
+      connectMicToMixer(micStream, audioCtx, mixerBus, token);
+    }
+    if (sysStream) {
+      connectSystemToMixer(sysStream, audioCtx, mixerBus, token);
+    } else if (mediaDeckEl) {
+      connectMediaDeckToMixer(mediaDeckEl, audioCtx, mixerBus, mediaDeckTitle || 'Live Media Deck');
+    }
 
     if (rafRef.current) cancelAnimationFrame(rafRef.current);
-    const dataArray = new Uint8Array(analyser.frequencyBinCount);
-    const tick = () => {
-      if (!isStreamingRef.current || token !== sessionTokenRef.current) return;
-      analyser.getByteTimeDomainData(dataArray);
-      let peak = 0;
-      for (let i = 0; i < dataArray.length; i++) {
-        const v = Math.abs(dataArray[i] - 128) / 128;
-        if (v > peak) peak = v;
+    const timeData = new Uint8Array(masterAnalyser.frequencyBinCount);
+    const freqData = new Uint8Array(masterAnalyser.frequencyBinCount);
+    const chData = new Uint8Array(128);
+    let lastUiDraw = 0;
+
+    const readPeak = (an: AnalyserNode | null): number => {
+      if (!an) return 0;
+      an.getByteTimeDomainData(chData);
+      let p = 0;
+      for (let i = 0; i < chData.length; i++) {
+        const v = Math.abs(chData[i] - 128) / 128;
+        if (v > p) p = v;
       }
-      setAudioLevel(Math.min(100, Math.round(peak * 140)));
-      setIsClipping(peak > 0.96);
+      return Math.min(100, Math.round(p * 145));
+    };
+
+    const tick = (nowTs: number) => {
+      if (!isStreamingRef.current || token !== sessionTokenRef.current) return;
+      if (nowTs - lastUiDraw >= 55) {
+        lastUiDraw = nowTs;
+        masterAnalyser.getByteTimeDomainData(timeData);
+        let peak = 0;
+        for (let i = 0; i < timeData.length; i++) {
+          const v = Math.abs(timeData[i] - 128) / 128;
+          if (v > peak) peak = v;
+        }
+        setAudioLevel(Math.min(100, Math.round(peak * 140)));
+        setIsClipping(peak > 0.96);
+        setMicLevel(micEnabledRef.current ? readPeak(micAnalyserRef.current) : 0);
+        setSystemLevel(systemAudioActiveRef.current ? readPeak(systemAnalyserRef.current) : 0);
+
+        masterAnalyser.getByteFrequencyData(freqData);
+        const bars: number[] = [];
+        const binSpan = 3;
+        for (let b = 0; b < 14; b++) {
+          let sum = 0;
+          const start = 2 + b * binSpan;
+          for (let k = 0; k < binSpan; k++) {
+            sum += freqData[Math.min(freqData.length - 1, start + k)] || 0;
+          }
+          bars.push(Math.min(100, Math.round((sum / binSpan / 255) * 115)));
+        }
+        setSpectrumBars(bars);
+      }
       rafRef.current = requestAnimationFrame(tick);
     };
     rafRef.current = requestAnimationFrame(tick);
 
     // 1024 samples @ 16kHz = 64ms ultra-low-latency frames.
-    // Stored in processorRef & sourceRef so Chromium/Electron never garbage-collects it during 3+ hour services.
+    // Processor reads the merged Mic + System Audio bus (outputs silence so zero echo/feedback!).
     const processor = audioCtx.createScriptProcessor(1024, 1, 1);
     processorRef.current = processor;
-    source.connect(processor);
+    mixerBus.connect(processor);
     processor.connect(audioCtx.destination);
 
     processor.onaudioprocess = (e) => {
@@ -1642,6 +2185,9 @@ export function AudioCapturePanel({
       }
 
       if (rms >= VAD_STALL_RMS && (ONLINE_STREAM_ENGINES.has(eng) || ONLINE_CHUNK_ENGINES.has(eng))) {
+        if (onlinePrimaryReadyRef.current && !onlineSpeechPendingSinceRef.current) {
+          onlineSpeechPendingSinceRef.current = Date.now();
+        }
         activeSpeechMsRef.current += frameMs;
         if (activeSpeechMsRef.current >= SPEECH_STALL_FAILOVER_MS) {
           activeSpeechMsRef.current = 0;
@@ -1688,63 +2234,103 @@ export function AudioCapturePanel({
     };
   }
 
-  async function startCapture(overrideEngine?: VoiceEngineType, overrideDeviceId?: string) {
+  function resolvePcmFriendlyEngine(requested: VoiceEngineType, needsSystemAudio: boolean): VoiceEngineType | null {
+    // Browser SpeechRecognition ("instant_local") only hears physical mics, not Web Audio system streams.
+    // When System Audio is active, automatically route through an active PCM streaming/chunk engine!
+    if (needsSystemAudio && requested === 'instant_local') {
+      const configured = getConfiguredOnlineEngines();
+      if (configured.length > 0) {
+        return pickNextOnlineEngine() || configured[0];
+      }
+      return 'local_whisper';
+    }
+    if (requested === 'local_whisper') return 'local_whisper';
+    if (requested === 'instant_local') return 'instant_local';
+    if (requested === 'auto_online') {
+      const configured = getConfiguredOnlineEngines();
+      if (configured.length === 0) return null;
+      return pickNextOnlineEngine() || configured[0];
+    }
+    if (!isEngineConfigured(requested)) return null;
+    return requested;
+  }
+
+  async function startCapture(
+    overrideEngine?: VoiceEngineType,
+    overrideDeviceId?: string,
+    opts?: {
+      includeSystemAudio?: boolean;
+      preAcquiredSystemStream?: MediaStream | null;
+      mediaDeckEl?: HTMLAudioElement | null;
+      mediaDeckTitle?: string;
+      useMic?: boolean;
+    }
+  ) {
     if (isStartingRef.current) return;
     isStartingRef.current = true;
     const requested = overrideEngine || voiceEngineRef.current;
     const targetDeviceId = overrideDeviceId !== undefined ? overrideDeviceId : selectedDeviceIdRef.current;
+    const wantMediaDeck = Boolean(opts?.mediaDeckEl);
+    const wantSystem = Boolean(
+      opts?.includeSystemAudio || opts?.preAcquiredSystemStream || wantMediaDeck || systemAudioActiveRef.current
+    );
+    const wantMic = opts?.useMic !== undefined ? opts.useMic : micEnabledRef.current;
     setErrorMsg(null);
     setShowOfflineOffer(false);
     setFailoverNote(null);
 
     try {
-      // Resolve engine under strict online-only policy
-      let resolved: VoiceEngineType = requested;
-      if (requested === 'local_whisper') {
-        resolved = 'local_whisper';
-      } else if (requested === 'instant_local') {
+      let resolved = resolvePcmFriendlyEngine(requested, wantSystem);
+      if (!resolved) {
+        // Always allow instant offline transcription even if no online key is configured!
         resolved = 'instant_local';
-      } else if (requested === 'auto_online') {
-        const configured = getConfiguredOnlineEngines();
-        if (configured.length === 0) {
-          setErrorMsg(
-            'No online listening API key is configured. Add a Gemini, OpenAI, Deepgram, AssemblyAI, or Azure Speech key in Settings (.env), or switch to Offline Mode.'
-          );
-          setShowOfflineOffer(Boolean(onSwitchToOffline));
-          return;
-        }
-        const next = pickNextOnlineEngine();
-        resolved = next || configured[0];
-      } else {
-        // Explicit online model selected
-        if (!isEngineConfigured(requested)) {
-          setErrorMsg(
-            `${ENGINE_LABELS[requested]} is not configured (API key missing in .env). Add the key in Settings, choose Auto Online Failover, or switch to Offline Mode.`
-          );
-          setShowOfflineOffer(Boolean(onSwitchToOffline));
-          return;
-        }
-        resolved = requested;
+        setFailoverNote(
+          'No online listening API key is configured — transcribing live with built-in Offline Speech.'
+        );
+      }
+
+      if (wantSystem && requested === 'instant_local' && resolved !== 'instant_local') {
+        setFailoverNote(
+          `System Audio active — routed through ${ENGINE_LABELS[resolved]} so browser/player audio transcribes even with Mic OFF.`
+        );
       }
 
       const token = ++sessionTokenRef.current;
+      const isOnlineTarget = ONLINE_STREAM_ENGINES.has(resolved) || ONLINE_CHUNK_ENGINES.has(resolved);
       const usesDesktopOsSpeech =
         resolved === 'instant_local' &&
+        !wantSystem &&
         typeof window !== 'undefined' &&
         Boolean(window.gloryflowDesktop?.startOsSpeech);
 
-      let stream: MediaStream | null = null;
-      try {
-        stream = await acquireMicStream(targetDeviceId);
-      } catch (micErr) {
-        if (!usesDesktopOsSpeech) {
-          throw micErr;
+      let sysStream: MediaStream | null = opts?.preAcquiredSystemStream || null;
+      if (wantSystem && !sysStream && !wantMediaDeck) {
+        sysStream = await acquireSystemAudioStream();
+      }
+
+      let micStream: MediaStream | null = null;
+      if (wantMic) {
+        try {
+          micStream = await acquireMicStream(targetDeviceId);
+        } catch (micErr) {
+          if (!usesDesktopOsSpeech && !sysStream && !wantMediaDeck) {
+            throw micErr;
+          }
+          if (sysStream || wantMediaDeck) {
+            setMicEnabled(false);
+            micEnabledRef.current = false;
+            setFailoverNote('Microphone unavailable — listening seamlessly via System Audio.');
+          }
         }
-        // Windows OS Speech accesses the system default mic directly; proceed even if level-meter capture fails.
+      }
+
+      if (!micStream && !sysStream && !wantMediaDeck && !usesDesktopOsSpeech) {
+        throw new Error('Enable Microphone or System Audio to start listening.');
       }
 
       if (token !== sessionTokenRef.current) {
-        stream?.getTracks().forEach((t) => t.stop());
+        micStream?.getTracks().forEach((t) => t.stop());
+        sysStream?.getTracks().forEach((t) => t.stop());
         return;
       }
 
@@ -1757,10 +2343,57 @@ export function AudioCapturePanel({
       setIsStreaming(true);
       onListeningStateChange?.(true);
 
-      if (stream) {
-        await bindAudioStream(stream, token);
+      // Reset hybrid warm-up & 3-second lag shield timers
+      onlinePrimaryReadyRef.current = false;
+      onlineSpeechPendingSinceRef.current = 0;
+      onlineReqStartedMsRef.current = 0;
+      onlineDisconnectedSinceRef.current = 0;
+
+      if (micStream || sysStream || wantMediaDeck) {
+        await bindAudioMixer(micStream, sysStream, token, opts?.mediaDeckEl, opts?.mediaDeckTitle);
       }
+
+      // 1. ALWAYS start instant offline transcription IMMEDIATELY before online models finish warming up!
+      if (isOnlineTarget) {
+        const shieldStarted = startOfflineShield(token);
+        if (shieldStarted) {
+          setHybridStatus('offline_warmup');
+          setWsConnected(true);
+          setActiveEngineLabel(`Offline Warm-Up → ${ENGINE_LABELS[resolved]}`);
+        } else {
+          setHybridStatus('online_active');
+          onlinePrimaryReadyRef.current = true;
+        }
+      } else {
+        stopOfflineShield();
+        setHybridStatus('offline_only');
+      }
+
+      // 2. Connect / warm up primary engine in parallel
       attachTransport(resolved, token);
+
+      // 3. Fast 400ms Lag Watchdog: if online lags >= 3 seconds, offline takes over automatically!
+      if (lagWatchdogTimerRef.current) clearInterval(lagWatchdogTimerRef.current);
+      if (isOnlineTarget) {
+        lagWatchdogTimerRef.current = setInterval(() => {
+          if (!isStreamingRef.current || token !== sessionTokenRef.current) return;
+          if (!onlinePrimaryReadyRef.current) return;
+          const now = Date.now();
+          const reqLag = onlineReqStartedMsRef.current > 0 ? now - onlineReqStartedMsRef.current : 0;
+          const speechLag =
+            onlineSpeechPendingSinceRef.current > 0 ? now - onlineSpeechPendingSinceRef.current : 0;
+          const discLag =
+            onlineDisconnectedSinceRef.current > 0 ? now - onlineDisconnectedSinceRef.current : 0;
+
+          if (reqLag >= ONLINE_LAG_TAKEOVER_MS) {
+            triggerOfflineLagTakeover(token, '3s API lag');
+          } else if (discLag >= ONLINE_LAG_TAKEOVER_MS) {
+            triggerOfflineLagTakeover(token, '3s disconnect');
+          } else if (speechLag >= ONLINE_LAG_TAKEOVER_MS) {
+            triggerOfflineLagTakeover(token, '3s response lag');
+          }
+        }, 400);
+      }
 
       if (watchdogTimerRef.current) clearInterval(watchdogTimerRef.current);
       watchdogTimerRef.current = setInterval(() => {
@@ -1774,25 +2407,247 @@ export function AudioCapturePanel({
       const name = (err as { name?: string })?.name || '';
       if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
         setErrorMsg(
-          'Microphone permission was denied. Allow microphone access for this app in your browser or Windows Privacy settings, then click Start Listening.'
+          'Audio capture permission was cancelled or denied. Allow Microphone or System/Tab Audio sharing and try again.'
         );
       } else if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
         setErrorMsg(
-          'No microphone or audio input device was found. Connect a microphone or sound mixer and try again.'
+          'No microphone or audio input device was found. Connect a microphone or use System Audio capture.'
         );
       } else if (name === 'NotReadableError' || name === 'TrackStartError') {
         setErrorMsg(
-          'Your microphone is currently in use by another app. Close the other app or pick a different Input Device.'
+          'Your microphone is currently in use by another app. Close the other app, pick another Input Device, or use System Audio.'
         );
       } else {
         setErrorMsg(
           err instanceof Error
             ? `Audio capture failed: ${err.message}`
-            : 'Could not access microphone or audio interface.'
+            : 'Could not access microphone or system audio.'
         );
       }
     } finally {
       isStartingRef.current = false;
+    }
+  }
+
+  async function toggleMicInput() {
+    const nextMic = !micEnabledRef.current;
+    setErrorMsg(null);
+    if (!isStreamingRef.current) {
+      setMicEnabled(nextMic);
+      micEnabledRef.current = nextMic;
+      return;
+    }
+
+    if (!nextMic) {
+      // Turn Mic OFF without stopping listening if System Audio is active!
+      if (!systemAudioActiveRef.current) {
+        setFailoverNote('Turn on System Audio first if you want listening to keep running with Mic OFF.');
+      }
+      setMicEnabled(false);
+      micEnabledRef.current = false;
+      disconnectMicInput();
+      stopOfflineShield();
+      if (systemAudioActiveRef.current) {
+        onlinePrimaryReadyRef.current = true;
+        // If browser speech recognition was running, seamlessly switch transport to PCM mixer so System Audio continues!
+        if (activeEngineRef.current === 'instant_local') {
+          const pcmEng = resolvePcmFriendlyEngine('instant_local', true);
+          if (pcmEng && pcmEng !== 'instant_local') {
+            closeTransportOnly();
+            attachTransport(pcmEng, sessionTokenRef.current);
+          }
+        }
+        setFailoverNote('Microphone muted & released — continuing live listening from System Audio.');
+      }
+      return;
+    }
+
+    // Turn Mic ON live and mix it right into the active Web Audio bus
+    try {
+      const micStream = await acquireMicStream(selectedDeviceIdRef.current);
+      setMicEnabled(true);
+      micEnabledRef.current = true;
+      if (audioCtxRef.current && mixerBusRef.current) {
+        connectMicToMixer(micStream, audioCtxRef.current, mixerBusRef.current, sessionTokenRef.current);
+        const curEng = activeEngineRef.current;
+        if (ONLINE_STREAM_ENGINES.has(curEng) || ONLINE_CHUNK_ENGINES.has(curEng)) {
+          startOfflineShield(sessionTokenRef.current);
+        }
+        setFailoverNote(
+          systemAudioActiveRef.current
+            ? 'Microphone re-enabled and mixed live with System Audio.'
+            : 'Microphone active.'
+        );
+      } else {
+        micStream.getTracks().forEach((t) => t.stop());
+      }
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? `Could not enable microphone: ${err.message}` : 'Could not enable microphone.');
+    }
+  }
+
+  function upgradeLiveTransportForSystemAudio(note: string) {
+    if (activeEngineRef.current === 'instant_local') {
+      const pcmEng = resolvePcmFriendlyEngine('instant_local', true);
+      if (pcmEng && pcmEng !== 'instant_local') {
+        closeTransportOnly();
+        attachTransport(pcmEng, sessionTokenRef.current);
+        setFailoverNote(
+          `${note} Switched to ${ENGINE_LABELS[pcmEng]} so system/player audio transcribes live even with Mic OFF.`
+        );
+        return;
+      }
+    }
+    setFailoverNote(note);
+  }
+
+  async function toggleSystemAudioCapture() {
+    if (isAcquiringSystemAudio) return;
+    setErrorMsg(null);
+    if (systemAudioActiveRef.current) {
+      disconnectSystemInput();
+      if (isStreamingRef.current && !micEnabledRef.current && !streamRef.current) {
+        stopCapture();
+      } else if (isStreamingRef.current) {
+        setFailoverNote('System audio disconnected — continuing on Microphone.');
+      }
+      return;
+    }
+
+    setIsAcquiringSystemAudio(true);
+    const startedAt = Date.now();
+    try {
+      const sysStream = await acquireSystemAudioStream();
+      setSystemAudioBlockedByFrame(false);
+      if (!isStreamingRef.current) {
+        await startCapture(undefined, undefined, {
+          includeSystemAudio: true,
+          preAcquiredSystemStream: sysStream,
+          useMic: micEnabledRef.current,
+        });
+        return;
+      }
+
+      if (audioCtxRef.current && mixerBusRef.current) {
+        connectSystemToMixer(sysStream, audioCtxRef.current, mixerBusRef.current, sessionTokenRef.current);
+        upgradeLiveTransportForSystemAudio(
+          'System Audio connected live — you can turn Mic OFF anytime and listening will continue.'
+        );
+      } else {
+        sysStream.getTracks().forEach((t) => t.stop());
+      }
+    } catch (err) {
+      const name = (err as { name?: string })?.name || '';
+      const rawMsg = err instanceof Error ? err.message : String(err || '');
+      const elapsedMs = Date.now() - startedAt;
+      let inEmbeddedFrame = false;
+      try {
+        inEmbeddedFrame = window.self !== window.top;
+      } catch {
+        inEmbeddedFrame = true;
+      }
+      const isPolicyBlocked =
+        /permissions?\s*policy|disallowed|not\s+allowed\s+in\s+this\s+document/i.test(rawMsg) ||
+        name === 'SecurityError' ||
+        (inEmbeddedFrame && elapsedMs < 450 && (name === 'NotAllowedError' || name === 'AbortError'));
+
+      if (isPolicyBlocked) {
+        setSystemAudioBlockedByFrame(true);
+        setShowSystemAudioDrawer(true);
+        setFailoverNote(
+          'This embedded preview blocks browser Tab/Screen sharing. Use the System Audio panel below (Live Audio Deck, Loopback Input Device, or Open Full Window).'
+        );
+      } else if (name === 'NotAllowedError' || name === 'AbortError') {
+        setShowSystemAudioDrawer(true);
+        setFailoverNote(
+          'Browser tab/screen picker was cancelled. Retry above, or use the Live Audio Deck / Loopback Input Device below.'
+        );
+      } else {
+        setShowSystemAudioDrawer(true);
+        setErrorMsg(rawMsg || 'Could not capture system audio.');
+      }
+    } finally {
+      setIsAcquiringSystemAudio(false);
+    }
+  }
+
+  async function connectLoopbackDevice(deviceId: string) {
+    if (!deviceId) {
+      setErrorMsg('Choose an audio loopback / mixer input device first (e.g., Stereo Mix, VB-Cable, BlackHole, or USB Line-In).');
+      return;
+    }
+    setErrorMsg(null);
+    setIsAcquiringSystemAudio(true);
+    try {
+      const loopStream = await acquireLoopbackDeviceStream(deviceId);
+      if (!isStreamingRef.current) {
+        await startCapture(undefined, undefined, {
+          includeSystemAudio: true,
+          preAcquiredSystemStream: loopStream,
+          useMic: micEnabledRef.current,
+        });
+        return;
+      }
+      if (audioCtxRef.current && mixerBusRef.current) {
+        connectSystemToMixer(loopStream, audioCtxRef.current, mixerBusRef.current, sessionTokenRef.current);
+        upgradeLiveTransportForSystemAudio(
+          'Loopback audio device connected live — turn Mic OFF anytime and system audio keeps transcribing.'
+        );
+      } else {
+        loopStream.getTracks().forEach((t) => t.stop());
+      }
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? `Could not connect loopback input: ${err.message}`
+          : 'Could not connect loopback audio device.'
+      );
+    } finally {
+      setIsAcquiringSystemAudio(false);
+    }
+  }
+
+  function handleLoadMediaDeckFile(file: File) {
+    setErrorMsg(null);
+    if (mediaDeckUrl) {
+      try {
+        URL.revokeObjectURL(mediaDeckUrl);
+      } catch {
+        // ignore
+      }
+    }
+    const url = URL.createObjectURL(file);
+    setMediaDeckUrl(url);
+    setMediaDeckName(file.name);
+    setShowSystemAudioDrawer(true);
+    setFailoverNote(`Loaded "${file.name}" in Live Audio Deck — press Play to stream straight into the AI listener (works with Mic OFF).`);
+  }
+
+  async function handleMediaDeckPlay() {
+    const el = mediaDeckElRef.current;
+    if (!el) return;
+    setErrorMsg(null);
+    try {
+      if (!isStreamingRef.current) {
+        await startCapture(undefined, undefined, {
+          includeSystemAudio: true,
+          mediaDeckEl: el,
+          mediaDeckTitle: mediaDeckName || 'Live Media Deck',
+          useMic: micEnabledRef.current,
+        });
+        return;
+      }
+      if (audioCtxRef.current && mixerBusRef.current) {
+        if (audioCtxRef.current.state === 'suspended') {
+          await audioCtxRef.current.resume().catch(() => {});
+        }
+        connectMediaDeckToMixer(el, audioCtxRef.current, mixerBusRef.current, mediaDeckName || 'Live Media Deck');
+        upgradeLiveTransportForSystemAudio(
+          `Listening live to "${mediaDeckName || 'Media Deck'}" — you can mute Mic anytime.`
+        );
+      }
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? `Live Media Deck error: ${err.message}` : 'Could not route media deck audio.');
     }
   }
 
@@ -1804,6 +2659,16 @@ export function AudioCapturePanel({
     interimThrottleTimerRef.current = null;
     if (watchdogTimerRef.current) clearInterval(watchdogTimerRef.current);
     watchdogTimerRef.current = null;
+    if (lagWatchdogTimerRef.current) clearInterval(lagWatchdogTimerRef.current);
+    lagWatchdogTimerRef.current = null;
+    if (onlineRecoveryTimerRef.current) clearInterval(onlineRecoveryTimerRef.current);
+    onlineRecoveryTimerRef.current = null;
+    stopOfflineShield();
+    onlinePrimaryReadyRef.current = false;
+    onlineSpeechPendingSinceRef.current = 0;
+    onlineReqStartedMsRef.current = 0;
+    onlineDisconnectedSinceRef.current = 0;
+    setHybridStatus('idle');
     latestInterimRef.current = '';
     setInterimText('');
     onInterimRef.current?.('', activeChannelRef.current, false);
@@ -1821,23 +2686,21 @@ export function AudioCapturePanel({
       }
       processorRef.current = null;
     }
-    if (sourceRef.current) {
+    disconnectMicInput();
+    disconnectSystemInput();
+    if (mixerBusRef.current) {
       try {
-        sourceRef.current.disconnect();
+        mixerBusRef.current.disconnect();
       } catch {
         // ignore
       }
-      sourceRef.current = null;
-    }
-    if (streamRef.current) {
-      streamRef.current.getTracks().forEach((t) => {
-        t.onended = null;
-        t.stop();
-      });
-      streamRef.current = null;
+      mixerBusRef.current = null;
     }
     audioCtxRef.current?.close().catch(() => {});
     audioCtxRef.current = null;
+    mediaDeckBoundElRef.current = null;
+    mediaDeckSourceNodeRef.current = null;
+    setMediaDeckKey((k) => k + 1);
     activeSpeechMsRef.current = 0;
     if (singingStateRef.current.active) {
       onAudioSignalRef.current?.({ kind: 'singing_stopped', confidence: 1, intensity: 0 });
@@ -1853,6 +2716,9 @@ export function AudioCapturePanel({
     setIsStreaming(false);
     setWsConnected(false);
     setAudioLevel(0);
+    setMicLevel(0);
+    setSystemLevel(0);
+    setSpectrumBars(Array(14).fill(0));
     setIsClipping(false);
     setActiveEngineLabel('');
     whisperFailoverActiveRef.current = false;
@@ -1862,10 +2728,16 @@ export function AudioCapturePanel({
   function handleDeviceChange(nextId: string) {
     setSelectedDeviceId(nextId);
     selectedDeviceIdRef.current = nextId;
-    if (isStreamingRef.current) {
-      const curEngine = voiceEngineRef.current;
-      stopCapture();
-      setTimeout(() => void startCapture(curEngine, nextId), 120);
+    if (isStreamingRef.current && micEnabledRef.current) {
+      void acquireMicStream(nextId)
+        .then((newStream) => {
+          if (audioCtxRef.current && mixerBusRef.current && isStreamingRef.current) {
+            connectMicToMixer(newStream, audioCtxRef.current, mixerBusRef.current, sessionTokenRef.current);
+          } else {
+            newStream.getTracks().forEach((t) => t.stop());
+          }
+        })
+        .catch(() => {});
     }
   }
 
@@ -1882,8 +2754,15 @@ export function AudioCapturePanel({
     }
 
     if (isStreamingRef.current) {
-      stopCapture();
-      setTimeout(() => void startCapture(nextEng), 100);
+      const hadSystem = systemAudioActiveRef.current;
+      const resolved = resolvePcmFriendlyEngine(nextEng, hadSystem);
+      if (resolved) {
+        closeTransportOnly();
+        attachTransport(resolved, sessionTokenRef.current);
+      } else {
+        stopCapture();
+        setTimeout(() => void startCapture(nextEng), 100);
+      }
     }
   }
 
@@ -1979,21 +2858,39 @@ export function AudioCapturePanel({
   return (
     <div className="bg-[#12151D] border border-white/10 rounded-lg p-3.5 space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2.5 min-w-0">
+        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 min-w-0">
           <Volume2 className="w-4 h-4 text-[#D4A853] shrink-0" />
-          <h3 className="text-xs font-semibold text-white truncate">
-            Live Audio &amp; Voice Recognition
+          <h3 className="text-xs font-semibold text-white whitespace-nowrap">
+            Live Audio &amp; Dual-Source Mixer
           </h3>
           {isStreaming && (
-            <span className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-400">
-              <Mic className="w-3 h-3" />
-              {wsConnected
+            <span
+              className={`inline-flex items-center gap-1.5 text-xs font-medium ${
+                hybridStatus === 'offline_takeover'
+                  ? 'text-amber-300'
+                  : hybridStatus === 'offline_warmup'
+                  ? 'text-sky-300'
+                  : 'text-emerald-400'
+              }`}
+            >
+              {hybridStatus === 'offline_warmup'
+                ? `Offline Active (Warming ${activeEngineLabel.replace(/^Offline Warm-Up → /, '')}…)`
+                : hybridStatus === 'offline_takeover'
+                ? 'Offline Takeover (>3s Lag · Waiting for Online)'
+                : hybridStatus === 'online_active'
+                ? `Online · ${activeEngineLabel} (3s Offline Shield)`
+                : wsConnected
                 ? `Listening${activeEngineLabel ? ` · ${activeEngineLabel}` : ''}`
                 : 'Connecting…'}
             </span>
           )}
+          {systemAudioActive && (
+            <span className="text-[11px] text-sky-300 truncate max-w-[220px]">
+              · System: {systemAudioLabel || 'Tab / Player Audio'}
+            </span>
+          )}
         </div>
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
           <input
             ref={fileInputRef}
             type="file"
@@ -2013,6 +2910,59 @@ export function AudioCapturePanel({
             <Upload className="w-3.5 h-3.5" />
             Audio File
           </button>
+
+          {/* Independent Microphone Mute / Enable Toggle (keeps System Audio listening even when Mic is OFF!) */}
+          <button
+            type="button"
+            onClick={() => void toggleMicInput()}
+            title="Toggle Microphone independently — turn Mic OFF while keeping System/Browser Audio listening"
+            className={`px-2.5 py-1.5 rounded text-xs font-semibold border inline-flex items-center gap-1.5 transition-colors whitespace-nowrap ${
+              micEnabled
+                ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35 hover:bg-emerald-500/25'
+                : 'bg-white/5 text-neutral-400 border-white/10 hover:text-white'
+            }`}
+          >
+            {micEnabled ? <Mic className="w-3.5 h-3.5" /> : <MicOff className="w-3.5 h-3.5" />}
+            {micEnabled ? 'Mic: ON' : 'Mic: OFF'}
+          </button>
+
+          {/* System / Browser Tab / Media Player Audio Capture Button + Source Options Toggle */}
+          <div className="inline-flex items-center">
+            <button
+              type="button"
+              disabled={isAcquiringSystemAudio}
+              onClick={() => void toggleSystemAudioCapture()}
+              title="Listen directly to browser tab, YouTube, Zoom, or desktop audio player — works even with Mic OFF"
+              className={`px-2.5 py-1.5 rounded-l text-xs font-semibold border inline-flex items-center gap-1.5 transition-colors whitespace-nowrap disabled:opacity-60 ${
+                systemAudioActive
+                  ? 'bg-sky-500/20 text-sky-200 border-sky-400/45 hover:bg-sky-500/30'
+                  : 'bg-white/5 text-neutral-200 border-white/15 hover:bg-white/10'
+              }`}
+            >
+              <MonitorSpeaker className="w-3.5 h-3.5" />
+              {isAcquiringSystemAudio
+                ? 'Connecting…'
+                : systemAudioActive
+                ? 'System Audio: ON'
+                : '+ System Audio'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowSystemAudioDrawer((v) => !v)}
+              title="Choose System Audio source: Browser Tab/Screen, Live Media Player Deck, or Loopback Input Device"
+              aria-label="Open System Audio source options"
+              className={`px-1.5 py-1.5 rounded-r border-y border-r text-xs transition-colors ${
+                showSystemAudioDrawer
+                  ? 'bg-sky-500/25 border-sky-400/45 text-sky-200'
+                  : 'bg-white/5 border-white/15 text-neutral-300 hover:bg-white/10 hover:text-white'
+              }`}
+            >
+              <ChevronDown
+                className={`w-3.5 h-3.5 transition-transform ${showSystemAudioDrawer ? 'rotate-180' : ''}`}
+              />
+            </button>
+          </div>
+
           <button
             type="button"
             onClick={isStreaming ? stopCapture : () => void startCapture()}
@@ -2022,11 +2972,147 @@ export function AudioCapturePanel({
                 : 'bg-[#D4A853] text-[#0B0D11] hover:bg-[#e1b96b]'
             }`}
           >
-            {isStreaming ? <MicOff className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
-            {isStreaming ? 'Stop Mic' : 'Start Listening'}
+            {isStreaming ? <Square className="w-3 h-3" /> : <Mic className="w-3.5 h-3.5" />}
+            {isStreaming ? 'Stop Listening' : 'Start Listening'}
           </button>
         </div>
       </div>
+
+      {/* System Audio Source Drawer (Browser Tab/Screen + Live Media Player Loopback + Virtual Audio Device) */}
+      {showSystemAudioDrawer && (
+        <div className="bg-[#0B0D11] border border-sky-400/30 rounded-md p-3 space-y-2.5 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <Headphones className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+              <span className="font-semibold text-white">System Audio Sources</span>
+              <span className="text-[11px] text-neutral-400">
+                · Turn Mic OFF anytime and listening continues
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowSystemAudioDrawer(false)}
+              aria-label="Close System Audio sources"
+              className="p-1 text-neutral-400 hover:text-white"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          {systemAudioBlockedByFrame && (
+            <div className="bg-sky-950/35 border border-sky-400/30 rounded px-2.5 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-sky-100">
+              <span className="leading-snug flex-1 min-w-[200px]">
+                Browser Tab / Screen audio capture is restricted inside embedded preview frames.
+                Open GloryFlow in a standalone tab for native Tab/YouTube/Zoom capture, OR use the
+                built-in Live Audio Deck / Loopback Input below right now.
+              </span>
+              <a
+                href={typeof window !== 'undefined' ? window.location.href : '/'}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="px-2.5 py-1 rounded bg-sky-400 hover:bg-sky-300 text-[#0B0D11] font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+              >
+                <ExternalLink className="w-3 h-3" />
+                Open Full Window
+              </a>
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+            {/* Path 1: Built-In Live Media Player Deck (Direct Web Audio Loopback — works inside iframes & with Mic OFF!) */}
+            <div className="bg-[#12151D] border border-white/10 rounded p-2.5 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-semibold text-white">
+                  1. Live Audio / Sermon Player (Loopback)
+                </span>
+                <input
+                  ref={mediaDeckInputRef}
+                  type="file"
+                  accept="audio/*,video/*"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) handleLoadMediaDeckFile(f);
+                    e.target.value = '';
+                  }}
+                />
+                <button
+                  type="button"
+                  onClick={() => mediaDeckInputRef.current?.click()}
+                  className="px-2 py-0.5 rounded bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/40 text-sky-200 text-[10px] font-semibold whitespace-nowrap"
+                >
+                  {mediaDeckUrl ? 'Change File' : 'Load Audio/Video'}
+                </button>
+              </div>
+              {mediaDeckUrl ? (
+                <div className="space-y-1.5">
+                  <p className="text-[10px] text-sky-300 truncate">{mediaDeckName}</p>
+                  <audio
+                    key={mediaDeckKey}
+                    ref={mediaDeckElRef}
+                    src={mediaDeckUrl}
+                    controls
+                    onPlay={() => void handleMediaDeckPlay()}
+                    className="w-full h-8"
+                  />
+                </div>
+              ) : (
+                <p className="text-[10px] text-neutral-400 leading-relaxed">
+                  Load any MP3, WAV, M4A, or MP4 sermon/media recording and press Play. It plays out
+                  loud while streaming straight into GloryFlow&apos;s live AI listener — even with Mic OFF.
+                </p>
+              )}
+            </div>
+
+            {/* Path 2: Virtual Loopback / Mixer Input Device (Stereo Mix, VB-Cable, BlackHole, Soundboard USB) */}
+            <div className="bg-[#12151D] border border-white/10 rounded p-2.5 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-semibold text-white">
+                  2. Loopback / Soundboard Input
+                </span>
+                {!systemAudioBlockedByFrame && (
+                  <button
+                    type="button"
+                    disabled={isAcquiringSystemAudio}
+                    onClick={() => void toggleSystemAudioCapture()}
+                    className="px-2 py-0.5 rounded bg-white/10 hover:bg-white/15 text-neutral-200 text-[10px] font-medium whitespace-nowrap"
+                  >
+                    Retry Tab/Screen Picker
+                  </button>
+                )}
+              </div>
+              <div className="flex gap-1.5">
+                <select
+                  aria-label="System Loopback Input Device"
+                  value={loopbackDeviceId}
+                  onChange={(e) => setLoopbackDeviceId(e.target.value)}
+                  className="flex-1 min-w-0 bg-[#0B0D11] border border-white/10 rounded px-2 py-1 text-[11px] text-neutral-200"
+                >
+                  <option value="">Select Stereo Mix / VB-Cable / Line-In…</option>
+                  {namedDevices.map((d, i) => (
+                    <option key={d.deviceId} value={d.deviceId}>
+                      {d.label || `Audio Input ${i + 1}`}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  disabled={!loopbackDeviceId || isAcquiringSystemAudio}
+                  onClick={() => void connectLoopbackDevice(loopbackDeviceId)}
+                  className="px-2.5 py-1 rounded bg-sky-400 hover:bg-sky-300 text-[#0B0D11] text-[10px] font-bold whitespace-nowrap disabled:opacity-40"
+                >
+                  Connect
+                </button>
+              </div>
+              <p className="text-[10px] text-neutral-400 leading-relaxed">
+                Route desktop/browser sound via Windows <strong>Stereo Mix</strong>,{' '}
+                <strong>VB-Cable</strong>, <strong>BlackHole</strong>, or your church mixer USB
+                output as an independent System Audio channel.
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
 
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 items-end">
         <div>
@@ -2059,12 +3145,13 @@ export function AudioCapturePanel({
         </div>
 
         <div>
-          <label className="block text-[11px] text-neutral-400 mb-1">Input Device</label>
+          <label className="block text-[11px] text-neutral-400 mb-1">Microphone Device</label>
           <select
             aria-label="Input Device"
             value={selectedDeviceId}
             onChange={(e) => handleDeviceChange(e.target.value)}
-            className="w-full bg-[#0B0D11] border border-white/10 rounded-md px-2.5 py-1.5 text-xs text-neutral-200"
+            disabled={!micEnabled}
+            className="w-full bg-[#0B0D11] border border-white/10 rounded-md px-2.5 py-1.5 text-xs text-neutral-200 disabled:opacity-45"
           >
             <option value="">Default — System Microphone (Auto)</option>
             {namedDevices.map((d, i) => (
@@ -2090,12 +3177,14 @@ export function AudioCapturePanel({
           </select>
         </div>
 
-        <div className="space-y-1">
-          <div className="flex items-center justify-between text-[11px] text-neutral-400">
-            <span className="font-mono-tabular">
-              Level {audioLevel}% {isClipping ? '· CLIP' : ''}
+        {/* Live Dual-Channel Level Meters & Real-Time Audio Spectrum */}
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between text-[10px] text-neutral-400 font-mono-tabular">
+            <span>
+              Mic {micEnabled ? `${micLevel}%` : 'OFF'} · Sys {systemAudioActive ? `${systemLevel}%` : 'OFF'}
+              {isClipping ? ' · CLIP' : ''}
             </span>
-            <label className="inline-flex items-center gap-1 cursor-pointer">
+            <label className="inline-flex items-center gap-1 cursor-pointer font-sans">
               <input
                 type="checkbox"
                 checked={noiseSuppression}
@@ -2105,13 +3194,29 @@ export function AudioCapturePanel({
               <span>Denoise</span>
             </label>
           </div>
-          <div className="h-2 w-full bg-[#0B0D11] rounded-sm overflow-hidden border border-white/5">
-            <div
-              className={`h-full transition-all duration-75 ${
-                isClipping ? 'bg-red-500' : audioLevel > 75 ? 'bg-amber-400' : 'bg-emerald-500'
-              }`}
-              style={{ width: `${audioLevel}%` }}
-            />
+          {/* Live 14-Band Studio Audio Spectrum */}
+          <div
+            className="h-6 w-full bg-[#0B0D11] rounded border border-white/8 px-1.5 py-1 flex items-end gap-0.5"
+            aria-label="Live audio spectrum"
+          >
+            {spectrumBars.map((val, idx) => {
+              const barPct = Math.max(8, val);
+              const colorClass =
+                val > 82
+                  ? 'bg-amber-400'
+                  : systemAudioActive && !micEnabled
+                  ? 'bg-sky-400'
+                  : 'bg-emerald-400/90';
+              return (
+                <div
+                  key={idx}
+                  className={`flex-1 rounded-t-[1px] transition-transform duration-75 origin-bottom ${
+                    isStreaming ? colorClass : 'bg-white/10'
+                  }`}
+                  style={{ height: `${isStreaming ? barPct : 14}%` }}
+                />
+              );
+            })}
           </div>
         </div>
       </div>
@@ -2121,10 +3226,19 @@ export function AudioCapturePanel({
           <Zap className="w-3.5 h-3.5 text-[#D4A853] shrink-0 mt-0.5" />
           <div className="min-w-0 flex-1">
             <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-400 mr-2">
-              {interimText ? 'Live Speech:' : 'Mic Ready:'}
+              {interimText
+                ? 'Live Speech:'
+                : systemAudioActive && !micEnabled
+                ? 'System Audio Listening:'
+                : systemAudioActive
+                ? 'Mic + System Audio Ready:'
+                : 'Mic Ready:'}
             </span>
             <span className="text-[#D4A853] leading-relaxed break-words">
-              {interimText || 'Listening continuously… speak normally.'}
+              {interimText ||
+                (systemAudioActive && !micEnabled
+                  ? 'Listening to browser / system audio with Mic OFF…'
+                  : 'Listening continuously… speak or play audio normally.')}
             </span>
           </div>
         </div>

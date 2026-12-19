@@ -1,0 +1,22 @@
+{
+  "activeSessionId": "session-2026-12-19-mxtrsoia",
+  "autoAnalyzeEnabled": true,
+  "preferredAiMode": "auto",
+  "sessions": [
+    {
+      "id": "session-2026-12-19-mxtrsoia",
+      "title": "Faith and Obedience in Uncharted Seasons",
+      "speaker": "Pastor David Adeyemi",
+      "serviceDate": "2026-12-19",
+      "createdAt": "2026-12-19T02:00:34.066Z",
+      "updatedAt": "2026-12-19T02:24:23.518Z",
+      "lineCount": 158,
+      "wordCount": 1383,
+      "lastAnalyzedAt": "2026-12-19T02:24:00.407Z",
+      "lastEngineUsed": "Offline Local Analyst (Extractive + Implicit Announcement Engine)",
+      "summaryPreview": "Based on 156 saved transcript lines, the message centers on death, jesus, light in the word. What do you observe that the first reason that was mentioned was because of sin? Turn t",
+      "keyPointCount": 7,
+      "announcementCount": 0
+    }
+  ]
+}
