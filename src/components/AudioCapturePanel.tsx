@@ -471,6 +471,7 @@ export function AudioCapturePanel({
   const offlineShieldActiveRef = useRef(false);
   const shadowWhisperWsRef = useRef<WebSocket | null>(null);
   const shadowWhisperReadyRef = useRef(false);
+  const shadowWhisperRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const shadowOfflineBufferRef = useRef<Array<{ text: string; atMs: number; engineId: string }>>([]);
   const shadowOfflineLastInterimRef = useRef<{ text: string; atMs: number }>({ text: '', atMs: 0 });
   const onlinePrimaryReadyRef = useRef(false);
@@ -989,6 +990,10 @@ export function AudioCapturePanel({
     shadowOfflineBufferRef.current = [];
     shadowOfflineLastInterimRef.current = { text: '', atMs: 0 };
     setShadowOfflineLabel('');
+    if (shadowWhisperRetryTimerRef.current) {
+      clearTimeout(shadowWhisperRetryTimerRef.current);
+      shadowWhisperRetryTimerRef.current = null;
+    }
     if (shadowWhisperWsRef.current) {
       const sws = shadowWhisperWsRef.current;
       shadowWhisperWsRef.current = null;
@@ -1076,9 +1081,14 @@ export function AudioCapturePanel({
     }
   }
 
-  function startShadowWhisperConnection(token: number) {
+  function startShadowWhisperConnection(token: number, attempt = 0) {
     if (!isStreamingRef.current || token !== sessionTokenRef.current) return;
     if (shadowWhisperWsRef.current) return;
+    if (shadowWhisperRetryTimerRef.current) {
+      clearTimeout(shadowWhisperRetryTimerRef.current);
+      shadowWhisperRetryTimerRef.current = null;
+    }
+    let noLocalModel = false;
     try {
       const sws = new WebSocket('ws://127.0.0.1:8765');
       shadowWhisperWsRef.current = sws;
@@ -1113,6 +1123,7 @@ export function AudioCapturePanel({
           };
           if (msg.type === 'connected') {
             if (msg.modelsLoaded === false) {
+              noLocalModel = true;
               shadowWhisperReadyRef.current = false;
               try {
                 sws.close();
@@ -1122,11 +1133,15 @@ export function AudioCapturePanel({
               return;
             }
             shadowWhisperReadyRef.current = true;
-            const label = msg.model?.startsWith('vosk:')
-              ? 'Vosk Offline'
-              : 'Offline Whisper';
+            const chosenEntry = offlineSttModelsRef.current.find(
+              (m) => m.id === selectedOfflineModelIdRef.current && m.id !== 'windows-os-speech'
+            );
+            const label =
+              chosenEntry?.name ||
+              (msg.model?.startsWith('vosk:') ? 'Vosk Offline' : 'Offline Whisper');
             setShadowOfflineLabel(label);
           } else if (msg.type === 'error' && msg.code === 'NO_LOCAL_WHISPER_MODEL') {
+            noLocalModel = true;
             shadowWhisperReadyRef.current = false;
             try {
               sws.close();
@@ -1149,6 +1164,20 @@ export function AudioCapturePanel({
         if (shadowWhisperWsRef.current === sws) {
           shadowWhisperWsRef.current = null;
           shadowWhisperReadyRef.current = false;
+          // If the deferred desktop sidecar is still warming up, retry attaching in parallel!
+          if (
+            !noLocalModel &&
+            isStreamingRef.current &&
+            token === sessionTokenRef.current &&
+            attempt < 8 &&
+            (ONLINE_STREAM_ENGINES.has(activeEngineRef.current) ||
+              ONLINE_CHUNK_ENGINES.has(activeEngineRef.current))
+          ) {
+            shadowWhisperRetryTimerRef.current = setTimeout(() => {
+              shadowWhisperRetryTimerRef.current = null;
+              startShadowWhisperConnection(token, attempt + 1);
+            }, 3000);
+          }
         }
       };
     } catch {

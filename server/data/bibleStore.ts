@@ -827,22 +827,14 @@ export class VerifiedBibleStore {
     } catch {
       this.offlinePackCounts = {};
     }
-    const timer = setTimeout(() => {
-      try {
-        this.ensureQuoteIndex();
-      } catch {
-        // ignore lazy fallback
-      }
-    }, 350);
-    if (typeof timer.unref === 'function') timer.unref();
   }
 
   /**
    * When installed as a Desktop app, DATA_DIR points to the writable userData folder
    * (%AppData%/gloryflow-ai) while packaged Preview & built-in Bibles live inside
-   * resources/app/data/offline-bibles. Copy any missing bundled/uploaded Bible packs
-   * and merge custom-catalog metadata into userData so every Bible uploaded in Preview
-   * is retained permanently on desktop install and upgrades.
+   * resources/app/data/offline-bibles. Merge only the tiny index/custom-catalog metadata
+   * synchronously (~1ms); getOfflinePack() reads .json.gz files directly from both userData
+   * and the bundled folder with zero 46MB startup disk-copy lag.
    */
   private seedBundledOfflineBiblesIfNeeded() {
     const sameDir =
@@ -853,19 +845,6 @@ export class VerifiedBibleStore {
 
     try {
       fs.mkdirSync(OFFLINE_BIBLES_DIR, { recursive: true });
-      const bundledFiles = fs.readdirSync(BUNDLED_OFFLINE_BIBLES_DIR);
-      for (const file of bundledFiles) {
-        if (!file.endsWith('.json.gz') && file !== 'ATTRIBUTION.txt') continue;
-        const src = path.join(BUNDLED_OFFLINE_BIBLES_DIR, file);
-        const dst = path.join(OFFLINE_BIBLES_DIR, file);
-        if (!fs.existsSync(dst)) {
-          try {
-            fs.copyFileSync(src, dst);
-          } catch {
-            // Skip individual copy errors
-          }
-        }
-      }
 
       // Merge bundled index.json counts without overwriting user edits
       const bundledIdxPath = path.join(BUNDLED_OFFLINE_BIBLES_DIR, 'index.json');
@@ -958,12 +937,30 @@ export class VerifiedBibleStore {
    * index.json or custom-catalog.json fell out of sync across restarts.
    */
   private reconcileDiskOfflinePacks() {
-    if (!fs.existsSync(OFFLINE_BIBLES_DIR)) return;
+    const dirsToScan: string[] = [];
+    if (fs.existsSync(OFFLINE_BIBLES_DIR)) dirsToScan.push(OFFLINE_BIBLES_DIR);
+    const sameDir =
+      process.platform === 'win32'
+        ? OFFLINE_BIBLES_DIR.toLowerCase() === BUNDLED_OFFLINE_BIBLES_DIR.toLowerCase()
+        : OFFLINE_BIBLES_DIR === BUNDLED_OFFLINE_BIBLES_DIR;
+    if (!sameDir && fs.existsSync(BUNDLED_OFFLINE_BIBLES_DIR)) {
+      dirsToScan.push(BUNDLED_OFFLINE_BIBLES_DIR);
+    }
+    if (dirsToScan.length === 0) return;
+
     let dirty = false;
-    const diskFiles = fs.readdirSync(OFFLINE_BIBLES_DIR).filter((f) => f.endsWith('.json.gz'));
+    const seenFiles = new Map<string, string>();
+    for (const dir of dirsToScan) {
+      for (const f of fs.readdirSync(dir)) {
+        if (f.endsWith('.json.gz') && !seenFiles.has(f.toLowerCase())) {
+          seenFiles.set(f.toLowerCase(), path.join(dir, f));
+        }
+      }
+    }
     const diskSafeLower = new Set<string>();
 
-    for (const file of diskFiles) {
+    for (const [, fullPath] of seenFiles.entries()) {
+      const file = path.basename(fullPath);
       const fileCode = file.replace(/\.json\.gz$/, '');
       if (!fileCode) continue;
       const lower = fileCode.toLowerCase();
@@ -992,7 +989,7 @@ export class VerifiedBibleStore {
       if (!existingCountKey || !(this.offlinePackCounts[existingCountKey] > 0)) {
         try {
           const raw = zlib
-            .gunzipSync(fs.readFileSync(path.join(OFFLINE_BIBLES_DIR, file)))
+            .gunzipSync(fs.readFileSync(fullPath))
             .toString('utf-8');
           const parsed = JSON.parse(raw) as OfflineBibleMap;
           let count = 0;

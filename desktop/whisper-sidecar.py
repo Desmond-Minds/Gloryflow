@@ -167,7 +167,10 @@ if _should_load_whisper:
 
     if same_model and fast_model is not None:
         accurate_model = fast_model
-    elif _accurate_is_local_ct2 or os.environ.get("GLORYFLOW_ALLOW_HF_DOWNLOAD") == "1":
+    elif (
+        (DEVICE == "cuda" or os.environ.get("GLORYFLOW_ENABLE_DUAL_STAGE") == "1" or fast_model is None)
+        and (_accurate_is_local_ct2 or os.environ.get("GLORYFLOW_ALLOW_HF_DOWNLOAD") == "1")
+    ):
         accurate_loading_in_bg = True
 
         def _load_accurate_bg():

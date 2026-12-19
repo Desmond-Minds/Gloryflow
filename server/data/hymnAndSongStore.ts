@@ -1311,8 +1311,21 @@ export class HymnAndSongStore {
   private songById = new Map<string, SongRecord>();
   private tokenIndex = new Map<string, number[]>();
   private editionCounts: Array<{ name: string; count: number }> = [];
+  private corpusLoaded = false;
 
   constructor() {
+    // Index curated initial hymns immediately (<2ms) so server binds HTTP instantly;
+    // load the full 9,572-hymn compressed archive lazily right after first paint or on first query.
+    this.rebuildIndex();
+    const timer = setTimeout(() => {
+      this.ensureCorpusLoaded();
+    }, 1200);
+    if (typeof timer.unref === 'function') timer.unref();
+  }
+
+  private ensureCorpusLoaded(): void {
+    if (this.corpusLoaded) return;
+    this.corpusLoaded = true;
     this.loadOfflineHymnCorpus();
     this.rebuildIndex();
   }
@@ -1425,18 +1438,22 @@ export class HymnAndSongStore {
   }
 
   getTotalCount(): number {
+    this.ensureCorpusLoaded();
     return this.songs.length;
   }
 
   getEditions(): Array<{ name: string; count: number }> {
+    this.ensureCorpusLoaded();
     return this.editionCounts;
   }
 
   getAllSongs(): SongRecord[] {
+    this.ensureCorpusLoaded();
     return this.songs;
   }
 
   getFeaturedSongs(limit = 160): SongRecord[] {
+    this.ensureCorpusLoaded();
     if (this.songs.length <= limit) return this.songs;
     const picked: SongRecord[] = [];
     const seen = new Set<string>();
@@ -1475,6 +1492,7 @@ export class HymnAndSongStore {
     category: 'all' | 'hymn' | 'worship' = 'all',
     limit = 80
   ): { songs: SongRecord[]; totalMatched: number } {
+    this.ensureCorpusLoaded();
     const trimmed = query.trim().toLowerCase();
     const cleanEdition = edition?.trim();
     const filterEdition = cleanEdition && cleanEdition !== 'all' ? cleanEdition.toLowerCase() : null;
@@ -1598,10 +1616,12 @@ export class HymnAndSongStore {
   }
 
   getSongById(id: string): SongRecord | undefined {
+    this.ensureCorpusLoaded();
     return this.songById.get(id) || this.songs.find((s) => s.id === id);
   }
 
   addOrUpdateSong(song: SongRecord): SongRecord {
+    this.ensureCorpusLoaded();
     const idx = this.songs.findIndex((s) => s.id === song.id);
     if (idx >= 0) {
       this.songs[idx] = song;
@@ -1629,6 +1649,7 @@ export class HymnAndSongStore {
     requestedAction?: 'refrain' | 'first_last' | 'specific_stanza';
     matchReason: 'number' | 'hymnal_title' | 'title_cue' | 'title_exact';
   } | null {
+    this.ensureCorpusLoaded();
     const rawLower = utterance.toLowerCase().trim();
     if (!rawLower) return null;
 

@@ -1,12 +1,18 @@
 const { app, BrowserWindow, Menu, desktopCapturer, dialog, ipcMain, powerSaveBlocker, screen, session, shell } = require('electron');
 const path = require('path');
 const fs = require('fs');
+const http = require('http');
+const net = require('net');
 const { execFile, spawn } = require('child_process');
 
 let mainWindow = null;
 let stageWindow = null;
 let serverProcess = null;
+let serverStderrTail = '';
+let serverExitedEarly = false;
+let serverExitCode = null;
 let whisperProcess = null;
+let whisperDeferredTimer = null;
 let osSpeechProcess = null;
 let osSpeechBuffer = '';
 let osSpeechSawError = false;
@@ -22,7 +28,20 @@ let reconcileTimer = null;
 let displayConfig = { autoOpenStage: true, preferredDisplayId: null };
 let pendingDesktopAudioSelection = null;
 
-const APP_PORT = process.env.PORT || '3000';
+let APP_PORT = process.env.PORT || '3000';
+
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
+      mainWindow.focus();
+    }
+  });
+}
 
 const DEFAULT_ENV_ENTRIES = [
   { key: 'GEMINI_API_KEY', line: 'GEMINI_API_KEY=' },
@@ -152,10 +171,96 @@ function attachSafePipeDrain(child) {
   child.stderr?.on('error', () => {});
 }
 
+function appendStartupLog(line) {
+  try {
+    const logDir = app.getPath('userData');
+    fs.mkdirSync(logDir, { recursive: true });
+    const logFile = path.join(logDir, 'startup.log');
+    fs.appendFileSync(logFile, `[${new Date().toISOString()}] ${line}\n`, 'utf8');
+  } catch {
+    // ignore log errors
+  }
+}
+
+function findAvailablePort(preferredPort) {
+  const startPort = Number(preferredPort) || 3000;
+  const checkPort = (port) =>
+    new Promise((resolve) => {
+      const srv = net.createServer();
+      srv.unref();
+      srv.on('error', () => resolve(false));
+      srv.listen(port, '127.0.0.1', () => {
+        srv.close(() => resolve(true));
+      });
+    });
+  return (async () => {
+    for (let p = startPort; p < startPort + 25; p++) {
+      if (await checkPort(p)) return String(p);
+    }
+    return String(startPort);
+  })();
+}
+
+function waitForBackendReady(port, timeoutMs = 45000) {
+  const deadline = Date.now() + timeoutMs;
+  return new Promise((resolve) => {
+    const probe = () => {
+      if (isQuitting) {
+        resolve({ ok: false, reason: 'quitting' });
+        return;
+      }
+      if (serverExitedEarly) {
+        resolve({
+          ok: false,
+          reason: `Local backend exited early (code=${serverExitCode}). ${serverStderrTail.trim().slice(-400)}`,
+        });
+        return;
+      }
+      const req = http.get(
+        {
+          hostname: '127.0.0.1',
+          port: Number(port),
+          path: '/',
+          timeout: 1500,
+        },
+        (res) => {
+          res.resume();
+          if (res.statusCode && res.statusCode < 500) {
+            resolve({ ok: true });
+          } else if (Date.now() < deadline) {
+            setTimeout(probe, 200);
+          } else {
+            resolve({ ok: false, reason: `Backend returned HTTP ${res.statusCode}` });
+          }
+        }
+      );
+      req.on('error', () => {
+        if (Date.now() < deadline) {
+          setTimeout(probe, 180);
+        } else {
+          resolve({
+            ok: false,
+            reason: `Timed out waiting for local server on port ${port}. ${serverStderrTail.trim().slice(-300)}`,
+          });
+        }
+      });
+      req.on('timeout', () => {
+        req.destroy();
+      });
+    };
+    probe();
+  });
+}
+
 function startBackendServer(userDataDir, userEnv) {
   const rootDir = getAppRoot();
   const resBase = getResourcesBase();
   const bundledServer = path.join(rootDir, 'dist-server', 'server.mjs');
+  serverStderrTail = '';
+  serverExitedEarly = false;
+  serverExitCode = null;
+  appendStartupLog(`Starting backend on port ${APP_PORT} (bundled=${fs.existsSync(bundledServer)})`);
+
   if (fs.existsSync(bundledServer)) {
     // Runs inside Electron's built-in Node runtime — no external Node.js install required on the church PC
     serverProcess = spawn(process.execPath, [bundledServer], {
@@ -187,6 +292,23 @@ function startBackendServer(userDataDir, userEnv) {
       stdio: ['ignore', 'pipe', 'pipe'],
     });
   }
+  serverProcess.stderr?.on('data', (chunk) => {
+    const txt = String(chunk || '');
+    serverStderrTail = (serverStderrTail + txt).slice(-2000);
+    if (txt.trim()) appendStartupLog(`[server stderr] ${txt.trim().slice(0, 400)}`);
+  });
+  serverProcess.on('error', (err) => {
+    serverExitedEarly = true;
+    serverStderrTail = `${serverStderrTail}\n${err.message}`.slice(-2000);
+    appendStartupLog(`[server spawn error] ${err.message}`);
+  });
+  serverProcess.on('exit', (code, signal) => {
+    serverExitCode = code;
+    if (!isQuitting) {
+      serverExitedEarly = true;
+      appendStartupLog(`[server exit] code=${code} signal=${signal}`);
+    }
+  });
   attachSafePipeDrain(serverProcess);
 }
 
@@ -373,7 +495,11 @@ function startOfflineWhisperSidecar(userEnv, preferredModelId) {
   const modelDir = accurateCandidates.find((d) => dirHasFiles(d) && isCt2Dir(d)) || accurateCandidates.find(dirHasFiles);
   const fastModelDir = fastCandidates.find((d) => dirHasFiles(d) && isCt2Dir(d)) || fastCandidates.find(dirHasFiles);
   const voskModelDir = voskCandidates.find(dirHasFiles) || '';
-  const compiledSidecar = path.join(resBase, 'desktop', 'sidecar-bin', 'whisper-sidecar.exe');
+  const compiledSidecarOnedir = path.join(resBase, 'desktop', 'sidecar-bin', 'whisper-sidecar', 'whisper-sidecar.exe');
+  const compiledSidecarOnefile = path.join(resBase, 'desktop', 'sidecar-bin', 'whisper-sidecar.exe');
+  const compiledSidecar = fs.existsSync(compiledSidecarOnedir)
+    ? compiledSidecarOnedir
+    : compiledSidecarOnefile;
   const sidecarScript = path.join(__dirname, 'whisper-sidecar.py');
 
   const env = {
@@ -392,7 +518,7 @@ function startOfflineWhisperSidecar(userEnv, preferredModelId) {
   let child = null;
   if (fs.existsSync(compiledSidecar)) {
     child = spawn(compiledSidecar, [], {
-      cwd: getAppRoot(),
+      cwd: path.dirname(compiledSidecar),
       windowsHide: true,
       env,
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -1691,7 +1817,41 @@ function setupMenuAndIpc() {
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
-function createWindows() {
+function buildSplashHtml(titleText, subtitleText, showRetry = false) {
+  const esc = (s) =>
+    String(s || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
+  return `<!doctype html>
+<html>
+<head>
+<meta charset="utf-8" />
+<title>GLORYFLOW AI</title>
+<style>
+  html,body{margin:0;height:100%;background:#0B0D11;color:#F5F5F7;font-family:Segoe UI,system-ui,-apple-system,sans-serif;display:flex;align-items:center;justify-content:center;}
+  .card{max-width:460px;padding:32px;text-align:center;background:#12151D;border:1px solid rgba(255,255,255,0.1);border-radius:14px;box-shadow:0 20px 60px rgba(0,0,0,0.6);}
+  .brand{font-size:22px;font-weight:700;letter-spacing:0.08em;color:#D4A853;margin-bottom:8px;}
+  .title{font-size:15px;font-weight:600;color:#fff;margin-bottom:8px;}
+  .sub{font-size:12px;color:#A1A1AA;line-height:1.5;word-break:break-word;}
+  .spinner{width:28px;height:28px;border:3px solid rgba(212,168,83,0.2);border-top-color:#D4A853;border-radius:50%;margin:18px auto 14px;animation:spin .8s linear infinite;}
+  @keyframes spin{to{transform:rotate(360deg)}}
+  .btn{margin-top:16px;padding:8px 18px;border:0;border-radius:6px;background:#D4A853;color:#0B0D11;font-weight:700;font-size:12px;cursor:pointer;}
+</style>
+</head>
+<body>
+  <div class="card">
+    <div class="brand">GLORYFLOW AI</div>
+    ${showRetry ? '' : '<div class="spinner"></div>'}
+    <div class="title">${esc(titleText)}</div>
+    <div class="sub">${esc(subtitleText)}</div>
+    ${showRetry ? `<button class="btn" onclick="location.href='http://127.0.0.1:${APP_PORT}/'">Retry Loading App</button>` : ''}
+  </div>
+</body>
+</html>`;
+}
+
+function createWindows(userEnv) {
   const primary = screen.getPrimaryDisplay();
   const wa = primary.workArea;
   const width = Math.min(1480, Math.max(960, wa.width - 20));
@@ -1730,12 +1890,67 @@ function createWindows() {
     return { action: 'deny' };
   });
 
-  mainWindow.loadURL(`http://127.0.0.1:${APP_PORT}/`);
+  // Show an immediate branded loading splash so the user NEVER stares at a blank black window
+  void mainWindow.loadURL(
+    `data:text/html;charset=utf-8,${encodeURIComponent(
+      buildSplashHtml(
+        'Starting Sanctuary Media Director…',
+        'Preparing offline Bibles, hymnals, and local broadcast engine.'
+      )
+    )}`
+  );
 
-  // EasyWorship-style: auto-open Stage Output fullscreen on any connected external/HDMI display
-  if (displayConfig.autoOpenStage) {
-    openOrMoveStageWindow(null, false);
-  }
+  let loadRetries = 0;
+  let sidecarScheduled = false;
+  const appUrl = `http://127.0.0.1:${APP_PORT}/`;
+
+  mainWindow.webContents.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL) => {
+    if (!mainWindow || mainWindow.isDestroyed() || isQuitting) return;
+    if (validatedURL && validatedURL.startsWith('data:')) return;
+    if (errorCode === -3) return; // ERR_ABORTED during normal navigation
+    appendStartupLog(`Main window load failed (${errorCode}: ${errorDescription}) attempt=${loadRetries + 1}`);
+    if (loadRetries < 15 && !serverExitedEarly) {
+      loadRetries += 1;
+      setTimeout(() => {
+        if (mainWindow && !mainWindow.isDestroyed() && !isQuitting) {
+          void mainWindow.loadURL(appUrl);
+        }
+      }, 400);
+    } else {
+      void mainWindow.loadURL(
+        `data:text/html;charset=utf-8,${encodeURIComponent(
+          buildSplashHtml(
+            'Local Server Could Not Load',
+            `${errorDescription || 'Connection failed'} ${serverStderrTail.trim().slice(-240)}`,
+            true
+          )
+        )}`
+      );
+    }
+  });
+
+  mainWindow.webContents.on('did-finish-load', () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    const currentUrl = mainWindow.webContents.getURL();
+    if (!currentUrl.startsWith(`http://127.0.0.1:${APP_PORT}`)) return;
+    loadRetries = 0;
+
+    // Auto-open Stage Output on external HDMI display AFTER main app is live
+    if (displayConfig.autoOpenStage && !stageWindow) {
+      openOrMoveStageWindow(null, false);
+    }
+
+    // Defer offline Whisper/Vosk sidecar until AFTER the UI is painted & responsive so startup stays fast and light!
+    if (!sidecarScheduled) {
+      sidecarScheduled = true;
+      whisperDeferredTimer = setTimeout(() => {
+        whisperDeferredTimer = null;
+        if (!isQuitting && !whisperProcess) {
+          startOfflineWhisperSidecar(userEnv);
+        }
+      }, 3000);
+    }
+  });
 
   attachDisplayWatchers();
 
@@ -1743,6 +1958,24 @@ function createWindows() {
     stopWindowsOsSpeech();
     if (stageWindow && !stageWindow.isDestroyed()) stageWindow.destroy();
     app.quit();
+  });
+
+  void waitForBackendReady(APP_PORT, 45000).then((res) => {
+    if (!mainWindow || mainWindow.isDestroyed() || isQuitting) return;
+    if (res.ok) {
+      void mainWindow.loadURL(appUrl);
+    } else {
+      appendStartupLog(`Backend failed readiness check: ${res.reason}`);
+      void mainWindow.loadURL(
+        `data:text/html;charset=utf-8,${encodeURIComponent(
+          buildSplashHtml(
+            'Could Not Start Local Engine',
+            res.reason || 'Please close and reopen GLORYFLOW AI, or check startup.log in AppData.',
+            true
+          )
+        )}`
+      );
+    }
   });
 }
 
@@ -1973,27 +2206,29 @@ function setupMediaPermissions() {
   }
 }
 
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
+  if (!gotSingleInstanceLock) return;
   try {
     // Keep audio capture, timers, and HDMI stage output awake across 2-3+ hour services
     powerBlockerId = powerSaveBlocker.start('prevent-app-suspension');
   } catch {
     powerBlockerId = null;
   }
+  APP_PORT = await findAvailablePort(process.env.PORT || '3000');
   setupMediaPermissions();
   const userDataDir = app.getPath('userData');
   const userEnv = loadOrInitUserEnv(userDataDir);
   loadDisplayConfig();
   setupMenuAndIpc();
   startBackendServer(userDataDir, userEnv);
-  startOfflineWhisperSidecar(userEnv);
-  setTimeout(createWindows, 1800);
+  createWindows(userEnv);
 });
 
 app.on('will-quit', () => {
   isQuitting = true;
   if (reconcileTimer) clearTimeout(reconcileTimer);
   if (whisperRestartTimer) clearTimeout(whisperRestartTimer);
+  if (whisperDeferredTimer) clearTimeout(whisperDeferredTimer);
   if (powerBlockerId !== null && powerSaveBlocker.isStarted(powerBlockerId)) {
     try {
       powerSaveBlocker.stop(powerBlockerId);

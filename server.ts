@@ -225,14 +225,14 @@ async function startServer() {
 
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`GLORYFLOW AI server listening on http://0.0.0.0:${PORT}`);
-    // Pre-warm compact Bible quote/paraphrase index right after boot so first spoken verse detects in <15ms
+    // Warm Bible quote/paraphrase index gently AFTER the desktop UI has loaded and painted
     setTimeout(() => {
       try {
         bibleStore.warmQuoteIndex();
       } catch {
         // Non-fatal
       }
-    }, 300);
+    }, 6000);
   });
 }
 

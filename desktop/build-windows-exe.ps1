@@ -49,7 +49,7 @@ Assert-LastExitCode "pip install whisper and vosk packages"
 Assert-LastExitCode "download dual-stage whisper models"
 
 Write-Host "=== Step 3: Building standalone offline Whisper + Vosk sidecar (.exe) ===" -ForegroundColor Cyan
-& $PyCmd -m PyInstaller --noconfirm --onefile --collect-all faster_whisper --collect-all ctranslate2 --collect-all vosk --hidden-import vosk --exclude-module tkinter --exclude-module matplotlib --exclude-module scipy --exclude-module PIL --exclude-module pytest --distpath "desktop/sidecar-bin" --name "whisper-sidecar" "desktop/whisper-sidecar.py"
+& $PyCmd -m PyInstaller --noconfirm --onedir --collect-all faster_whisper --collect-all ctranslate2 --collect-all vosk --hidden-import vosk --exclude-module tkinter --exclude-module matplotlib --exclude-module scipy --exclude-module PIL --exclude-module pytest --distpath "desktop/sidecar-bin" --name "whisper-sidecar" "desktop/whisper-sidecar.py"
 Assert-LastExitCode "PyInstaller whisper-sidecar.exe"
 
 Write-Host "=== Step 4: Packaging final GLORYFLOW AI Windows app & installer ===" -ForegroundColor Cyan
