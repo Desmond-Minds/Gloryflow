@@ -76,7 +76,7 @@ const WHISPER_SLOT_IDS = [
 ];
 
 const UNIVERSAL_MODEL_ACCEPT =
-  '.bin,.gguf,.ggml,.onnx,.safetensors,.ckpt,.pt,.pth,.tflite,.pb,.zip,.tar,.gz,.7z,.json,.txt,.vocab,.tiktoken,.model,.modelfile';
+  '.bin,.gguf,.ggml,.onnx,.safetensors,.ckpt,.pt,.pth,.tflite,.pb,.zip,.tar,.gz,.7z,.json,.txt,.vocab,.tiktoken,.model,.modelfile,.mdl,.conf,.fst,.mat,.stats,.dubm,.ie';
 
 function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
@@ -129,6 +129,8 @@ export function LocalAiUploadCard({ isDesktopApp, refreshTrigger = 0 }: LocalAiU
   const [urlFeedback, setUrlFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
 
   const whisperInputRef = useRef<HTMLInputElement | null>(null);
+  const whisperFolderInputRef = useRef<HTMLInputElement | null>(null);
+  const pendingWhisperSlotRef = useRef<string>('faster-whisper-base');
   const ollamaInputRef = useRef<HTMLInputElement | null>(null);
   const sdInputRef = useRef<HTMLInputElement | null>(null);
   const completedDlRef = useRef<Set<string>>(new Set());
@@ -194,10 +196,15 @@ export function LocalAiUploadCard({ isDesktopApp, refreshTrigger = 0 }: LocalAiU
                   completedDlRef.current.add(id);
                   setWhisperFeedback({
                     kind: 'ok',
-                    text: `Downloaded ${id} cleanly! Ready for offline transcription.`,
+                    text: `Downloaded ${id} cleanly! Now selectable under Built-In / Offline listening models.`,
                   });
-                  if (isDesktopApp && id.includes('whisper') && window.gloryflowDesktop?.restartWhisperSidecar) {
-                    void window.gloryflowDesktop.restartWhisperSidecar().catch(() => {});
+                  window.dispatchEvent(new CustomEvent('gloryflow:models-updated'));
+                  if (
+                    isDesktopApp &&
+                    /whisper|vosk|stt/i.test(id) &&
+                    window.gloryflowDesktop?.restartWhisperSidecar
+                  ) {
+                    void window.gloryflowDesktop.restartWhisperSidecar(id).catch(() => {});
                   }
                 } else if (dl.status === 'error' && dl.error) {
                   setWhisperFeedback({ kind: 'err', text: `Download failed for ${id}: ${dl.error}` });
@@ -250,12 +257,14 @@ export function LocalAiUploadCard({ isDesktopApp, refreshTrigger = 0 }: LocalAiU
   function uploadOfflineModelViaHttp(
     modelId: string,
     file: File,
-    customName?: string
+    customName?: string,
+    relativePath?: string
   ): Promise<{ ok: boolean; error?: string; message?: string; models?: OfflineModelRegistryEntry[]; modelId?: string }> {
     return new Promise((resolve) => {
       const xhr = new XMLHttpRequest();
-      const params = new URLSearchParams({ modelId, filename: file.name });
+      const params = new URLSearchParams({ modelId, filename: file.name, customType: 'stt' });
       if (customName) params.set('customName', customName);
+      if (relativePath) params.set('relativePath', relativePath);
       xhr.open('POST', `/api/ai/models/upload?${params.toString()}`);
       xhr.setRequestHeader('Content-Type', 'application/octet-stream');
       xhr.upload.onprogress = (evt) => {
@@ -287,20 +296,20 @@ export function LocalAiUploadCard({ isDesktopApp, refreshTrigger = 0 }: LocalAiU
     });
   }
 
-  async function importDesktopOfflineModelPaths(paths: string[]) {
+  async function importDesktopOfflineModelPaths(paths: string[], slotOverride?: string) {
     const bridge = window.gloryflowDesktop;
     if (!bridge?.importOfflineModelPath || paths.length === 0) return;
 
-    let effectiveSlot = whisperTargetSlot;
+    let effectiveSlot = slotOverride || whisperTargetSlot;
     if (effectiveSlot === 'custom') {
-      const base = paths[0].split(/[\\/]/).pop() || 'custom-model';
+      const base = paths[0].replace(/[\\/]+$/, '').split(/[\\/]/).pop() || 'custom-model';
       const created = await fetch('/api/ai/models/registry', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          name: (customWhisperName.trim() || base.replace(/\.[^.]+$/, '')),
+          name: customWhisperName.trim() || base.replace(/\.[^.]+$/, ''),
           type: 'stt',
-          runtime: 'Uploaded Offline Model',
+          runtime: 'Uploaded Offline Speech Model (Local)',
           enabled: true,
           role: 'secondary',
         }),
@@ -321,24 +330,30 @@ export function LocalAiUploadCard({ isDesktopApp, refreshTrigger = 0 }: LocalAiU
         setWhisperFeedback({ kind: 'err', text: res.error || 'Could not import selected model.' });
         return;
       }
-      setWhisperFeedback({ kind: 'ok', text: res.message || 'Model imported successfully.' });
+      setWhisperFeedback({
+        kind: 'ok',
+        text: `${res.message || 'Model imported successfully.'} Now selectable under Built-In / Offline listening models.`,
+      });
       setCustomWhisperName('');
       await refreshAll();
+      window.dispatchEvent(new CustomEvent('gloryflow:models-updated'));
     } finally {
       setWhisperBusy(false);
     }
   }
 
-  async function handleWhisperFiles(files: FileList | File[]) {
-    const list = Array.from(files);
+  async function handleWhisperFiles(files: FileList | File[], slotOverride?: string) {
+    const list = Array.from(files).filter((f) => !f.name.startsWith('.') && !/^thumbs\.db$/i.test(f.name));
     if (list.length === 0) return;
+
+    const chosenSlot = slotOverride || pendingWhisperSlotRef.current || whisperTargetSlot;
 
     if (isDesktopApp && window.gloryflowDesktop?.getPathForFile && window.gloryflowDesktop?.importOfflineModelPath) {
       const diskPaths = list
         .map((f) => window.gloryflowDesktop?.getPathForFile?.(f) || '')
         .filter(Boolean);
       if (diskPaths.length > 0) {
-        await importDesktopOfflineModelPaths(diskPaths);
+        await importDesktopOfflineModelPaths(diskPaths, chosenSlot);
         return;
       }
     }
@@ -347,21 +362,26 @@ export function LocalAiUploadCard({ isDesktopApp, refreshTrigger = 0 }: LocalAiU
     setWhisperUploadPct(0);
     setWhisperFeedback(null);
     try {
-      let activeSlot = whisperTargetSlot;
+      let activeSlot = chosenSlot;
       let lastMsg = '';
       for (let i = 0; i < list.length; i++) {
         const file = list[i];
+        const relPath = (file as File & { webkitRelativePath?: string }).webkitRelativePath || '';
+        const folderLabel = relPath ? relPath.split('/')[0] : '';
         setWhisperUploadPct(0);
         const res = await uploadOfflineModelViaHttp(
           activeSlot,
           file,
-          i === 0 && whisperTargetSlot === 'custom' ? customWhisperName.trim() || undefined : undefined
+          i === 0 && chosenSlot === 'custom'
+            ? customWhisperName.trim() || folderLabel || undefined
+            : undefined,
+          relPath || undefined
         );
         if (!res.ok) {
           setWhisperFeedback({ kind: 'err', text: res.error || `Failed uploading ${file.name}.` });
           return;
         }
-        if (i === 0 && whisperTargetSlot === 'custom' && res.modelId) {
+        if (i === 0 && chosenSlot === 'custom' && res.modelId) {
           activeSlot = res.modelId;
         }
         if (res.models) setRegistryModels(res.models);
@@ -369,27 +389,34 @@ export function LocalAiUploadCard({ isDesktopApp, refreshTrigger = 0 }: LocalAiU
       }
       setWhisperFeedback({
         kind: 'ok',
-        text: list.length > 1 ? `Uploaded ${list.length} files (${lastMsg})` : lastMsg,
+        text: `${list.length > 1 ? `Uploaded ${list.length} files (${lastMsg})` : lastMsg} Now selectable under Built-In / Offline listening models.`,
       });
       setCustomWhisperName('');
       await refreshAll();
+      window.dispatchEvent(new CustomEvent('gloryflow:models-updated'));
     } finally {
       setWhisperBusy(false);
       setWhisperUploadPct(null);
     }
   }
 
-  async function handleWhisperBrowse(mode: 'file' | 'folder') {
+  async function handleWhisperBrowse(mode: 'file' | 'folder', slotOverride?: string) {
+    const slot = slotOverride || whisperTargetSlot;
+    pendingWhisperSlotRef.current = slot;
     if (isDesktopApp && window.gloryflowDesktop?.selectOfflineModelPath) {
       const pick = await window.gloryflowDesktop.selectOfflineModelPath(mode);
       if (pick.ok && pick.paths && pick.paths.length > 0) {
-        await importDesktopOfflineModelPaths(pick.paths);
+        await importDesktopOfflineModelPaths(pick.paths, slot);
       } else if (!pick.canceled && pick.error) {
         setWhisperFeedback({ kind: 'err', text: pick.error });
       }
       return;
     }
-    whisperInputRef.current?.click();
+    if (mode === 'folder') {
+      whisperFolderInputRef.current?.click();
+    } else {
+      whisperInputRef.current?.click();
+    }
   }
 
   async function handleRestartWhisperSidecar() {
@@ -802,7 +829,7 @@ export function LocalAiUploadCard({ isDesktopApp, refreshTrigger = 0 }: LocalAiU
               Offline Whisper &amp; Speech-to-Text Models (Direct Download + Upload)
             </h4>
             <p className="text-[10px] text-neutral-400 mt-0.5">
-              Click <span className="text-[#D4A853]">Download</span> for 1-click install, open the official Hugging Face / Vosk link, or drop/upload any downloaded model file or folder below.
+              Click <span className="text-[#D4A853]">Download</span> for 1-click install, open the official Hugging Face / Vosk link, or drop/upload any Faster-Whisper or Vosk file/folder below. Every model added here immediately appears under <span className="text-neutral-200">Built-In / Offline</span> in the Live Listening Model selector.
             </p>
           </div>
           <span
@@ -882,7 +909,7 @@ export function LocalAiUploadCard({ isDesktopApp, refreshTrigger = 0 }: LocalAiU
                       type="button"
                       onClick={() => {
                         setWhisperTargetSlot(m.id);
-                        void handleWhisperBrowse('file');
+                        void handleWhisperBrowse('file', m.id);
                       }}
                       className="px-2 py-1 rounded bg-white/8 hover:bg-white/15 border border-white/15 text-neutral-200 text-[10px] font-medium inline-flex items-center gap-1"
                     >
@@ -938,7 +965,20 @@ export function LocalAiUploadCard({ isDesktopApp, refreshTrigger = 0 }: LocalAiU
             className="hidden"
             onChange={(e) => {
               if (e.target.files?.length) {
-                void handleWhisperFiles(e.target.files);
+                void handleWhisperFiles(e.target.files, pendingWhisperSlotRef.current);
+              }
+              e.target.value = '';
+            }}
+          />
+          <input
+            ref={whisperFolderInputRef}
+            type="file"
+            multiple
+            {...({ webkitdirectory: '', directory: '' } as Record<string, string>)}
+            className="hidden"
+            onChange={(e) => {
+              if (e.target.files?.length) {
+                void handleWhisperFiles(e.target.files, pendingWhisperSlotRef.current);
               }
               e.target.value = '';
             }}
@@ -949,7 +989,10 @@ export function LocalAiUploadCard({ isDesktopApp, refreshTrigger = 0 }: LocalAiU
             <select
               aria-label="Target Offline Model Slot"
               value={whisperTargetSlot}
-              onChange={(e) => setWhisperTargetSlot(e.target.value)}
+              onChange={(e) => {
+                setWhisperTargetSlot(e.target.value);
+                pendingWhisperSlotRef.current = e.target.value;
+              }}
               className="bg-[#0B0D11] border border-white/15 rounded px-2 py-1 text-[11px] text-white"
             >
               <option value="faster-whisper-base">Faster-Whisper Base (Fast ~145 MB)</option>
@@ -989,17 +1032,17 @@ export function LocalAiUploadCard({ isDesktopApp, refreshTrigger = 0 }: LocalAiU
                 <Upload className="w-3 h-3" />
                 {isDesktopApp ? 'Select Model File(s)' : 'Upload Model File(s)'}
               </button>
+              <button
+                type="button"
+                disabled={whisperBusy}
+                onClick={() => void handleWhisperBrowse('folder')}
+                className="px-2.5 py-1 rounded bg-white/10 hover:bg-white/15 border border-white/10 text-neutral-200 text-[10px] font-medium inline-flex items-center gap-1 disabled:opacity-60"
+              >
+                <FolderOpen className="w-3 h-3" />
+                {isDesktopApp ? 'Select Folder' : 'Upload Folder'}
+              </button>
               {isDesktopApp && (
                 <>
-                  <button
-                    type="button"
-                    disabled={whisperBusy}
-                    onClick={() => void handleWhisperBrowse('folder')}
-                    className="px-2.5 py-1 rounded bg-white/10 hover:bg-white/15 border border-white/10 text-neutral-200 text-[10px] font-medium inline-flex items-center gap-1 disabled:opacity-60"
-                  >
-                    <FolderOpen className="w-3 h-3" />
-                    Select Folder
-                  </button>
                   <button
                     type="button"
                     disabled={restartingWhisper}

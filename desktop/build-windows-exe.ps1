@@ -42,14 +42,14 @@ New-Item -ItemType Directory -Force -Path "desktop/sidecar-bin" | Out-Null
 & $PyCmd -m pip install --upgrade pip
 Assert-LastExitCode "pip upgrade"
 
-& $PyCmd -m pip install "faster-whisper>=1.1.0" websockets numpy huggingface_hub pyinstaller
-Assert-LastExitCode "pip install whisper packages"
+& $PyCmd -m pip install "faster-whisper>=1.1.0" vosk websockets numpy huggingface_hub pyinstaller
+Assert-LastExitCode "pip install whisper and vosk packages"
 
 & $PyCmd desktop/download-whisper-models.py
 Assert-LastExitCode "download dual-stage whisper models"
 
-Write-Host "=== Step 3: Building standalone offline Whisper sidecar (.exe) ===" -ForegroundColor Cyan
-& $PyCmd -m PyInstaller --noconfirm --onefile --collect-all faster_whisper --collect-all ctranslate2 --exclude-module tkinter --exclude-module matplotlib --exclude-module scipy --exclude-module PIL --exclude-module pytest --distpath "desktop/sidecar-bin" --name "whisper-sidecar" "desktop/whisper-sidecar.py"
+Write-Host "=== Step 3: Building standalone offline Whisper + Vosk sidecar (.exe) ===" -ForegroundColor Cyan
+& $PyCmd -m PyInstaller --noconfirm --onefile --collect-all faster_whisper --collect-all ctranslate2 --collect-all vosk --hidden-import vosk --exclude-module tkinter --exclude-module matplotlib --exclude-module scipy --exclude-module PIL --exclude-module pytest --distpath "desktop/sidecar-bin" --name "whisper-sidecar" "desktop/whisper-sidecar.py"
 Assert-LastExitCode "PyInstaller whisper-sidecar.exe"
 
 Write-Host "=== Step 4: Packaging final GLORYFLOW AI Windows app & installer ===" -ForegroundColor Cyan

@@ -2,17 +2,21 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   AppWindow,
+  CheckCircle2,
   ChevronDown,
   ExternalLink,
+  FolderOpen,
   Headphones,
   Mic,
   MicOff,
   Monitor,
   MonitorSpeaker,
+  Plus,
   Radio,
   RefreshCw,
   Search,
   Square,
+  Trash2,
   Upload,
   Volume2,
   X,
@@ -21,6 +25,7 @@ import {
 import type {
   AIEngineMode,
   AudioChannelRole,
+  OfflineModelRegistryEntry,
   ProviderModelOption,
 } from '../../shared/types.ts';
 import { deduplicateOverlapText, RollingAudioBuffer } from '../audio/rollingAudioBuffer.ts';
@@ -69,6 +74,16 @@ const ONLINE_FAILOVER_ORDER: VoiceEngineType[] = [
   'gemini-3.5-transcribe',
 ];
 
+const ONLINE_MODEL_IDS = new Set<string>([
+  'gemini-3.5-transcribe-live',
+  'gemini-4-live',
+  'gemini-3.5-transcribe',
+  'openai-whisper',
+  'deepgram-nova',
+  'assemblyai-streaming',
+  'azure-ai-speech',
+]);
+
 const ENGINE_LABELS: Record<VoiceEngineType, string> = {
   auto_online: 'Auto Online Failover',
   'gemini-3.5-transcribe-live': 'Gemini 3.5 Live',
@@ -79,7 +94,7 @@ const ENGINE_LABELS: Record<VoiceEngineType, string> = {
   'assemblyai-streaming': 'AssemblyAI',
   'azure-ai-speech': 'Azure AI Speech',
   instant_local: 'Browser / OS Speech',
-  local_whisper: 'Offline Whisper',
+  local_whisper: 'Offline Whisper / Vosk',
 };
 
 interface BrowserSpeechRecognitionAlternative {
@@ -331,6 +346,26 @@ export function AudioCapturePanel({
   const [voiceEngine, setVoiceEngine] = useState<VoiceEngineType>(() =>
     mapSelectedModelToEngine(engineMode, selectedLiveModel)
   );
+  const [offlineSttModels, setOfflineSttModels] = useState<OfflineModelRegistryEntry[]>([]);
+  const [selectedOfflineModelId, setSelectedOfflineModelId] = useState<string>(() => {
+    try {
+      return localStorage.getItem('gloryflow.selectedOfflineSttModelId') || 'faster-whisper-base';
+    } catch {
+      return 'faster-whisper-base';
+    }
+  });
+  const selectedOfflineModelIdRef = useRef<string>(selectedOfflineModelId);
+  selectedOfflineModelIdRef.current = selectedOfflineModelId;
+  const offlineSttModelsRef = useRef<OfflineModelRegistryEntry[]>(offlineSttModels);
+  offlineSttModelsRef.current = offlineSttModels;
+  const [shadowOfflineLabel, setShadowOfflineLabel] = useState<string>('');
+  const [showOfflineUploadDrawer, setShowOfflineUploadDrawer] = useState(false);
+  const [customSttName, setCustomSttName] = useState('');
+  const [uploadingSttProgress, setUploadingSttProgress] = useState<{ label: string; percent: number } | null>(null);
+  const [sttUploadMsg, setSttUploadMsg] = useState<string | null>(null);
+  const [sttUploadErr, setSttUploadErr] = useState<string | null>(null);
+  const sttFilesInputRef = useRef<HTMLInputElement | null>(null);
+  const sttFolderInputRef = useRef<HTMLInputElement | null>(null);
   const [activeEngineLabel, setActiveEngineLabel] = useState<string>('');
   const [hybridStatus, setHybridStatus] = useState<
     'idle' | 'offline_warmup' | 'online_active' | 'offline_takeover' | 'offline_only'
@@ -428,18 +463,24 @@ export function AudioCapturePanel({
   const osSpeechUnsubRef = useRef<(() => void) | null>(null);
   const osSpeechActiveRef = useRef(false);
 
-  // Always-on Instant Offline Warm-Up & 3-Second Lag Takeover Shield
+  // Always-on Simultaneous Dual-Mode: Parallel Shadow Offline Whisper/Vosk + OS/Browser Speech
   const offlineShieldRecRef = useRef<BrowserSpeechRecognition | null>(null);
   const offlineShieldRestartTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const offlineShieldOsUnsubRef = useRef<(() => void) | null>(null);
   const offlineShieldOsActiveRef = useRef(false);
   const offlineShieldActiveRef = useRef(false);
+  const shadowWhisperWsRef = useRef<WebSocket | null>(null);
+  const shadowWhisperReadyRef = useRef(false);
+  const shadowOfflineBufferRef = useRef<Array<{ text: string; atMs: number; engineId: string }>>([]);
+  const shadowOfflineLastInterimRef = useRef<{ text: string; atMs: number }>({ text: '', atMs: 0 });
   const onlinePrimaryReadyRef = useRef(false);
   const onlineSpeechPendingSinceRef = useRef(0);
   const onlineReqStartedMsRef = useRef(0);
   const onlineDisconnectedSinceRef = useRef(0);
   const lagWatchdogTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const onlineRecoveryTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const sidecarWarmupTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const sidecarWarmupProbeWsRef = useRef<WebSocket | null>(null);
 
   const audioCtxRef = useRef<AudioContext | null>(null);
   const mixerBusRef = useRef<GainNode | null>(null);
@@ -569,6 +610,41 @@ export function AudioCapturePanel({
     return () => {
       navigator.mediaDevices?.removeEventListener?.('devicechange', refreshDevices);
       stopCapture();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  async function refreshOfflineSttRegistry() {
+    try {
+      const resp = await fetch('/api/ai/models/registry');
+      if (!resp.ok) return;
+      const json = (await resp.json()) as { models?: OfflineModelRegistryEntry[] };
+      if (!Array.isArray(json.models)) return;
+      const localStt = json.models.filter(
+        (m) => m.type === 'stt' && !ONLINE_MODEL_IDS.has(m.id)
+      );
+      setOfflineSttModels(localStt);
+      // If user hasn't explicitly chosen one yet, prefer an installed primary offline STT model
+      const curId = selectedOfflineModelIdRef.current;
+      if (!localStt.some((m) => m.id === curId) && localStt.length > 0) {
+        const best =
+          localStt.find((m) => m.role === 'primary' && (m.installedFilesCount || 0) > 0) ||
+          localStt.find((m) => (m.installedFilesCount || 0) > 0) ||
+          localStt.find((m) => m.id === 'windows-os-speech') ||
+          localStt[0];
+        if (best) setSelectedOfflineModelId(best.id);
+      }
+    } catch {
+      // ignore transient fetch errors
+    }
+  }
+
+  useEffect(() => {
+    void refreshOfflineSttRegistry();
+    const onModelsUpdated = () => void refreshOfflineSttRegistry();
+    window.addEventListener('gloryflow:models-updated', onModelsUpdated);
+    return () => {
+      window.removeEventListener('gloryflow:models-updated', onModelsUpdated);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -741,6 +817,108 @@ export function AudioCapturePanel({
     }
   }
 
+  function stopSidecarWarmupProbe() {
+    if (sidecarWarmupTimerRef.current) {
+      clearInterval(sidecarWarmupTimerRef.current);
+      sidecarWarmupTimerRef.current = null;
+    }
+    if (sidecarWarmupProbeWsRef.current) {
+      const probe = sidecarWarmupProbeWsRef.current;
+      sidecarWarmupProbeWsRef.current = null;
+      try {
+        probe.onopen = null;
+        probe.onmessage = null;
+        probe.onerror = null;
+        probe.onclose = null;
+        probe.close();
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  function startSidecarWarmupProbe(token: number) {
+    stopSidecarWarmupProbe();
+    const startedAt = Date.now();
+    sidecarWarmupTimerRef.current = setInterval(() => {
+      if (
+        !isStreamingRef.current ||
+        token !== sessionTokenRef.current ||
+        activeEngineRef.current !== 'instant_local' ||
+        voiceEngineRef.current !== 'local_whisper'
+      ) {
+        stopSidecarWarmupProbe();
+        return;
+      }
+      if (Date.now() - startedAt > 42_000) {
+        stopSidecarWarmupProbe();
+        return;
+      }
+      if (sidecarWarmupProbeWsRef.current) return;
+      try {
+        const probe = new WebSocket('ws://127.0.0.1:8765');
+        sidecarWarmupProbeWsRef.current = probe;
+        const probeTimeout = setTimeout(() => {
+          if (sidecarWarmupProbeWsRef.current === probe) {
+            sidecarWarmupProbeWsRef.current = null;
+            try {
+              probe.close();
+            } catch {
+              // ignore
+            }
+          }
+        }, 1800);
+        probe.onmessage = (ev) => {
+          clearTimeout(probeTimeout);
+          try {
+            const msg = JSON.parse(String(ev.data)) as {
+              type?: string;
+              modelsLoaded?: boolean;
+              loadingInBackground?: boolean;
+            };
+            if (msg.type === 'connected') {
+              const readyNow = msg.modelsLoaded !== false || Boolean(msg.loadingInBackground);
+              try {
+                probe.close(1000, 'probe_done');
+              } catch {
+                // ignore
+              }
+              sidecarWarmupProbeWsRef.current = null;
+              if (
+                readyNow &&
+                isStreamingRef.current &&
+                token === sessionTokenRef.current &&
+                activeEngineRef.current === 'instant_local' &&
+                voiceEngineRef.current === 'local_whisper'
+              ) {
+                stopSidecarWarmupProbe();
+                whisperFailoverActiveRef.current = false;
+                setFailoverNote(null);
+                closeTransportOnly();
+                attachTransport('local_whisper', token);
+              } else if (!readyNow) {
+                // Sidecar responded but confirmed no supported model files are installed
+                stopSidecarWarmupProbe();
+              }
+            }
+          } catch {
+            // ignore
+          }
+        };
+        probe.onerror = () => {
+          clearTimeout(probeTimeout);
+          if (sidecarWarmupProbeWsRef.current === probe) sidecarWarmupProbeWsRef.current = null;
+        };
+        probe.onclose = () => {
+          clearTimeout(probeTimeout);
+          if (sidecarWarmupProbeWsRef.current === probe) sidecarWarmupProbeWsRef.current = null;
+        };
+      } catch {
+        sidecarWarmupProbeWsRef.current = null;
+      }
+    }, 2500);
+  }
+
   function closeTransportOnly() {
     if (wsReconnectTimerRef.current) {
       clearTimeout(wsReconnectTimerRef.current);
@@ -807,6 +985,23 @@ export function AudioCapturePanel({
 
   function stopOfflineShield() {
     offlineShieldActiveRef.current = false;
+    shadowWhisperReadyRef.current = false;
+    shadowOfflineBufferRef.current = [];
+    shadowOfflineLastInterimRef.current = { text: '', atMs: 0 };
+    setShadowOfflineLabel('');
+    if (shadowWhisperWsRef.current) {
+      const sws = shadowWhisperWsRef.current;
+      shadowWhisperWsRef.current = null;
+      try {
+        sws.onopen = null;
+        sws.onmessage = null;
+        sws.onerror = null;
+        sws.onclose = null;
+        sws.close();
+      } catch {
+        // ignore
+      }
+    }
     if (offlineShieldRestartTimerRef.current) {
       clearTimeout(offlineShieldRestartTimerRef.current);
       offlineShieldRestartTimerRef.current = null;
@@ -837,29 +1032,158 @@ export function AudioCapturePanel({
     }
   }
 
+  function handleShadowOfflineInterim(text: string) {
+    const interim = text.trim();
+    if (!interim) return;
+    shadowOfflineLastInterimRef.current = { text: interim, atMs: Date.now() };
+    // While Online Primary is healthy, keep Offline Shadow silent in the background (not displayed)
+    if (onlinePrimaryReadyRef.current) return;
+    setInterimText(interim);
+    emitLiveInterim(interim);
+  }
+
+  function handleShadowOfflineFinal(text: string, engineId: string) {
+    const clean = text.trim();
+    if (!clean) return;
+    const now = Date.now();
+    shadowOfflineLastInterimRef.current = { text: '', atMs: 0 };
+    if (onlinePrimaryReadyRef.current) {
+      // Buffer silently for instant zero-gap flush if Online glitches/lags within the next few seconds
+      shadowOfflineBufferRef.current.push({ text: clean, atMs: now, engineId });
+      const cutoff = now - 8_000;
+      shadowOfflineBufferRef.current = shadowOfflineBufferRef.current.filter((item) => item.atMs >= cutoff);
+      return;
+    }
+    setInterimText('');
+    emitLiveInterim('');
+    queueFinalFragment(clean, undefined, { engineId });
+  }
+
+  function flushRecentShadowOfflineTranscripts() {
+    const now = Date.now();
+    const recent = shadowOfflineBufferRef.current.filter((item) => now - item.atMs <= 3_800);
+    shadowOfflineBufferRef.current = [];
+    for (const item of recent) {
+      const deduped = deduplicateOverlapText(lastTailWordsRef.current, item.text);
+      if (deduped && deduped.length >= 2) {
+        queueFinalFragment(deduped, undefined, { engineId: item.engineId });
+      }
+    }
+    const lastInt = shadowOfflineLastInterimRef.current;
+    if (lastInt.text && now - lastInt.atMs <= 2_500) {
+      setInterimText(lastInt.text);
+      emitLiveInterim(lastInt.text);
+    }
+  }
+
+  function startShadowWhisperConnection(token: number) {
+    if (!isStreamingRef.current || token !== sessionTokenRef.current) return;
+    if (shadowWhisperWsRef.current) return;
+    try {
+      const sws = new WebSocket('ws://127.0.0.1:8765');
+      shadowWhisperWsRef.current = sws;
+      sws.onopen = () => {
+        if (shadowWhisperWsRef.current !== sws || !isStreamingRef.current || token !== sessionTokenRef.current) {
+          sws.close();
+          return;
+        }
+        try {
+          sws.send(
+            JSON.stringify({
+              type: 'config',
+              dictionary: dictionaryTermsRef.current || [],
+            })
+          );
+        } catch {
+          // ignore
+        }
+      };
+      sws.onmessage = (event) => {
+        if (shadowWhisperWsRef.current !== sws || !isStreamingRef.current || token !== sessionTokenRef.current) {
+          return;
+        }
+        try {
+          const msg = JSON.parse(String(event.data)) as {
+            type?: string;
+            text?: string;
+            model?: string;
+            modelsLoaded?: boolean;
+            code?: string;
+            engineId?: string;
+          };
+          if (msg.type === 'connected') {
+            if (msg.modelsLoaded === false) {
+              shadowWhisperReadyRef.current = false;
+              try {
+                sws.close();
+              } catch {
+                // ignore
+              }
+              return;
+            }
+            shadowWhisperReadyRef.current = true;
+            const label = msg.model?.startsWith('vosk:')
+              ? 'Vosk Offline'
+              : 'Offline Whisper';
+            setShadowOfflineLabel(label);
+          } else if (msg.type === 'error' && msg.code === 'NO_LOCAL_WHISPER_MODEL') {
+            shadowWhisperReadyRef.current = false;
+            try {
+              sws.close();
+            } catch {
+              // ignore
+            }
+          } else if (msg.type === 'interim' && msg.text) {
+            handleShadowOfflineInterim(msg.text);
+          } else if (msg.type === 'final' && msg.text) {
+            handleShadowOfflineFinal(msg.text, msg.engineId || 'offline-whisper-shadow');
+          }
+        } catch {
+          // ignore malformed frames
+        }
+      };
+      sws.onerror = () => {
+        shadowWhisperReadyRef.current = false;
+      };
+      sws.onclose = () => {
+        if (shadowWhisperWsRef.current === sws) {
+          shadowWhisperWsRef.current = null;
+          shadowWhisperReadyRef.current = false;
+        }
+      };
+    } catch {
+      shadowWhisperReadyRef.current = false;
+    }
+  }
+
   function startOfflineShield(token: number): boolean {
     if (!isStreamingRef.current || token !== sessionTokenRef.current) return false;
+
+    // 1. Always try connecting the local Offline Whisper/Vosk sidecar in parallel shadow mode
+    // (works with BOTH Mic AND System Audio, even when Mic is OFF!)
+    startShadowWhisperConnection(token);
+
     if (offlineShieldActiveRef.current) return true;
-    if (!micEnabledRef.current) return false;
+    if (!micEnabledRef.current) {
+      // Even with Mic OFF, shadow Whisper WebSocket handles System Audio in parallel
+      return true;
+    }
 
     const desktopBridge = typeof window !== 'undefined' ? window.gloryflowDesktop : undefined;
     if (desktopBridge?.startOsSpeech && desktopBridge?.onOsSpeechEvent) {
       offlineShieldActiveRef.current = true;
       offlineShieldOsActiveRef.current = true;
+      setShadowOfflineLabel((prev) => prev || 'Windows OS Speech');
       offlineShieldOsUnsubRef.current = desktopBridge.onOsSpeechEvent((ev) => {
         if (!isStreamingRef.current || token !== sessionTokenRef.current || !offlineShieldActiveRef.current) {
           return;
         }
-        // Only emit when online is still warming up or lagging >= 3s
-        if (onlinePrimaryReadyRef.current) return;
+        // If local Whisper/Vosk shadow is already loaded & running, let it lead so we don't duplicate
+        if (shadowWhisperReadyRef.current) return;
         if (ev.type === 'interim' && ev.text) {
-          const interim = ev.text.trim();
-          setInterimText(interim);
-          emitLiveInterim(interim);
+          handleShadowOfflineInterim(ev.text);
         } else if (ev.type === 'final' && ev.text) {
-          setInterimText('');
-          emitLiveInterim('');
-          queueFinalFragment(ev.text, undefined, { engineId: 'offline-os-shield' });
+          handleShadowOfflineFinal(ev.text, 'offline-os-shield');
         }
       });
       void desktopBridge.startOsSpeech().catch(() => {
@@ -873,7 +1197,7 @@ export function AudioCapturePanel({
       typeof window !== 'undefined'
         ? window.SpeechRecognition || window.webkitSpeechRecognition
         : undefined;
-    if (!SpeechRec) return false;
+    if (!SpeechRec) return Boolean(shadowWhisperWsRef.current);
 
     const rec = new SpeechRec();
     rec.continuous = true;
@@ -881,29 +1205,26 @@ export function AudioCapturePanel({
     rec.lang = 'en-US';
     offlineShieldRecRef.current = rec;
     offlineShieldActiveRef.current = true;
+    setShadowOfflineLabel((prev) => prev || 'Offline Speech');
 
     rec.onresult = (event) => {
       if (!isStreamingRef.current || token !== sessionTokenRef.current || !offlineShieldActiveRef.current) {
         return;
       }
-      // Silent hot-standby whenever online model is actively responsive!
-      if (onlinePrimaryReadyRef.current) return;
+      if (shadowWhisperReadyRef.current) return;
       let interimChunk = '';
       for (let i = event.resultIndex; i < event.results.length; i++) {
         const res = event.results[i];
         const transcript = res[0]?.transcript?.trim() || '';
         if (!transcript) continue;
         if (res.isFinal) {
-          setInterimText('');
-          emitLiveInterim('');
-          queueFinalFragment(transcript, undefined, { engineId: 'offline-browser-shield' });
+          handleShadowOfflineFinal(transcript, 'offline-browser-shield');
         } else {
           interimChunk = `${interimChunk} ${transcript}`.trim();
         }
       }
       if (interimChunk) {
-        setInterimText(interimChunk);
-        emitLiveInterim(interimChunk);
+        handleShadowOfflineInterim(interimChunk);
       }
     };
 
@@ -945,7 +1266,7 @@ export function AudioCapturePanel({
     } catch {
       offlineShieldActiveRef.current = false;
       offlineShieldRecRef.current = null;
-      return false;
+      return Boolean(shadowWhisperWsRef.current);
     }
   }
 
@@ -955,6 +1276,8 @@ export function AudioCapturePanel({
     onlinePrimaryReadyRef.current = true;
     onlineSpeechPendingSinceRef.current = 0;
     onlineDisconnectedSinceRef.current = 0;
+    // Clear hidden shadow buffer on promote so already-spoken words won't replay later
+    shadowOfflineBufferRef.current = [];
     setWsConnected(true);
     setErrorMsg(null);
     setShowOfflineOffer(false);
@@ -963,7 +1286,7 @@ export function AudioCapturePanel({
     setHybridStatus('online_active');
     if (wasOfflineTakingOver) {
       setFailoverNote(
-        `Online model ready — auto-switched to ${label} (offline shield on 3s lag standby).`
+        `Online priority active (${label}) — Offline engine running silently in parallel for instant takeover.`
       );
     }
   }
@@ -976,11 +1299,13 @@ export function AudioCapturePanel({
     const shieldStarted = startOfflineShield(token);
     setHybridStatus('offline_takeover');
     setWsConnected(true);
+    // Immediately flush any words captured by the parallel shadow offline engine during the glitch!
+    flushRecentShadowOfflineTranscripts();
     if (!alreadyTakenOver) {
       setFailoverNote(
         shieldStarted
-          ? `Online lagged (${reason}) — Offline model took over seamlessly. Auto-switching back when online responds.`
-          : `Online lagged (${reason}) — keeping capture alive while online reconnects.`
+          ? `Online paused (${reason}) — parallel Offline transcription is now live on screen. Online will resume automatically once ready.`
+          : `Online paused (${reason}) — keeping capture alive while online reconnects.`
       );
     }
   }
@@ -1270,7 +1595,7 @@ export function AudioCapturePanel({
     lastWsActivityRef.current = Date.now();
 
     if (wsConnectTimeoutRef.current) clearTimeout(wsConnectTimeoutRef.current);
-    const connectLimitMs = engine === 'local_whisper' ? 8_000 : 16_000;
+    const connectLimitMs = engine === 'local_whisper' ? 2_200 : 16_000;
     wsConnectTimeoutRef.current = setTimeout(() => {
       if (ready || wsRef.current !== ws || !isStreamingRef.current || token !== sessionTokenRef.current) {
         return;
@@ -1284,9 +1609,22 @@ export function AudioCapturePanel({
       if (ONLINE_STREAM_ENGINES.has(engine)) {
         failoverToAnotherOnline(engine, 'connection timed out', 90_000);
       } else {
-        setErrorMsg(
-          'Offline Whisper sidecar did not respond at ws://127.0.0.1:8765. Wait a few seconds if it is still loading, or verify the desktop app sidecar is running.'
+        const hasOsOrWebSpeech = Boolean(
+          (typeof window !== 'undefined' && window.gloryflowDesktop?.startOsSpeech) ||
+            (typeof window !== 'undefined' && (window.SpeechRecognition || window.webkitSpeechRecognition))
         );
+        if (hasOsOrWebSpeech) {
+          setFailoverNote(
+            'Offline Whisper/Vosk model is warming up — transcribing immediately with built-in OS Speech and auto-switching once ready.'
+          );
+          closeTransportOnly();
+          attachTransport('instant_local', token);
+          startSidecarWarmupProbe(token);
+        } else {
+          setErrorMsg(
+            'Offline Whisper/Vosk sidecar did not respond at ws://127.0.0.1:8765. Upload or download an offline STT model in Settings or verify the desktop sidecar is running.'
+          );
+        }
       }
     }, connectLimitMs);
 
@@ -1372,11 +1710,38 @@ export function AudioCapturePanel({
           code?: string;
           reason?: string;
           refinementId?: string;
+          model?: string;
+          modelsLoaded?: boolean;
+          loadingInBackground?: boolean;
         };
         if (msg.type === 'pong') {
           return;
         }
         if (msg.type === 'connected') {
+          if (engine === 'local_whisper' && msg.modelsLoaded === false && !msg.loadingInBackground) {
+            switchedAway = true;
+            try {
+              ws.close(1000, 'no_local_model');
+            } catch {
+              // ignore
+            }
+            const hasOsOrWebSpeech = Boolean(
+              (typeof window !== 'undefined' && window.gloryflowDesktop?.startOsSpeech) ||
+                (typeof window !== 'undefined' && (window.SpeechRecognition || window.webkitSpeechRecognition))
+            );
+            if (hasOsOrWebSpeech) {
+              setFailoverNote(
+                'Selected offline model files are not installed yet — listening immediately with built-in OS Speech. Upload your model files in Settings to activate Whisper/Vosk.'
+              );
+              closeTransportOnly();
+              attachTransport('instant_local', token);
+              return;
+            }
+            setErrorMsg(
+              'No offline Whisper or Vosk model files are installed yet. Upload or download a speech model in Settings.'
+            );
+            return;
+          }
           ready = true;
           if (wsConnectTimeoutRef.current) {
             clearTimeout(wsConnectTimeoutRef.current);
@@ -1387,6 +1752,16 @@ export function AudioCapturePanel({
           setShowOfflineOffer(false);
           wsConnectedAtRef.current = Date.now();
           wsReconnectAttemptsRef.current = 0;
+          if (engine === 'local_whisper') {
+            stopSidecarWarmupProbe();
+            const chosenEntry = offlineSttModelsRef.current.find(
+              (m) => m.id === selectedOfflineModelIdRef.current
+            );
+            const activeLabel =
+              chosenEntry?.name ||
+              (msg.model?.startsWith('vosk:') ? 'Vosk Offline Speech' : ENGINE_LABELS.local_whisper);
+            setActiveEngineLabel(activeLabel);
+          }
           if (ONLINE_STREAM_ENGINES.has(engine)) {
             promoteOnlineReady(engine);
           }
@@ -1490,6 +1865,19 @@ export function AudioCapturePanel({
               markEngineCooldown('gemini-4-live', 300_000);
             }
             failoverToAnotherOnline(engine, msg.message, isKey ? 300_000 : isQuota ? 180_000 : 90_000);
+          } else if (engine === 'local_whisper' && msg.code === 'NO_LOCAL_WHISPER_MODEL') {
+            switchedAway = true;
+            const hasOsOrWebSpeech = Boolean(
+              (typeof window !== 'undefined' && window.gloryflowDesktop?.startOsSpeech) ||
+                (typeof window !== 'undefined' && (window.SpeechRecognition || window.webkitSpeechRecognition))
+            );
+            if (hasOsOrWebSpeech) {
+              setFailoverNote(msg.message);
+              closeTransportOnly();
+              attachTransport('instant_local', token);
+            } else {
+              setErrorMsg(msg.message);
+            }
           } else {
             setErrorMsg(msg.message);
           }
@@ -1539,7 +1927,7 @@ export function AudioCapturePanel({
       }
 
       const delayMs = Math.min(15_000, 1000 * Math.pow(2, Math.min(nextAttempt, 4)));
-      if (engine === 'local_whisper' && !opened && nextAttempt >= 2) {
+      if (engine === 'local_whisper' && !opened && nextAttempt >= 1) {
         const hasOsOrWebSpeech = Boolean(
           (typeof window !== 'undefined' && window.gloryflowDesktop?.startOsSpeech) ||
             (typeof window !== 'undefined' && (window.SpeechRecognition || window.webkitSpeechRecognition))
@@ -1552,23 +1940,24 @@ export function AudioCapturePanel({
           );
           reportSupervisor({
             kind: 'failover',
-            fromEngine: 'faster-whisper-base',
+            fromEngine: selectedOfflineModelIdRef.current || 'faster-whisper-base',
             toEngine: 'windows-os-speech',
-            reason: 'Offline Whisper sidecar unreachable — activated warm secondary speech engine',
+            reason: 'Offline Whisper/Vosk sidecar unreachable — activated instant OS/Browser speech engine',
             recoveredFromMs: replayWin.fromMs,
             replayedChunks: replayWin.chunks.length,
             bufferDurationSec: rollingBufferRef.current.getStats().durationSec,
             bufferChunkCount: rollingBufferRef.current.getStats().chunkCount,
           });
           setFailoverNote(
-            'Offline Whisper sidecar unavailable — seamlessly switched to secondary OS/Browser Speech while keeping the rolling audio buffer active.'
+            'Offline Whisper/Vosk model is starting up — transcribing live immediately with built-in OS Speech and upgrading automatically once ready.'
           );
           closeTransportOnly();
           attachTransport('instant_local', token);
+          startSidecarWarmupProbe(token);
           return;
         }
         setErrorMsg(
-          'Reconnecting to Offline Whisper sidecar at ws://127.0.0.1:8765… Make sure the desktop app (or desktop/whisper-sidecar.py) is running.'
+          'Reconnecting to Offline Whisper/Vosk sidecar at ws://127.0.0.1:8765… Make sure the desktop app (or desktop/whisper-sidecar.py) is running.'
         );
       } else if (ONLINE_STREAM_ENGINES.has(engine)) {
         setFailoverNote(
@@ -2217,6 +2606,23 @@ export function AudioCapturePanel({
         }
       }
 
+      // Feed the parallel Shadow Offline Whisper/Vosk WebSocket simultaneously whenever online is active!
+      const shadowWs = shadowWhisperWsRef.current;
+      let sharedB64: string | null = null;
+      if (
+        shadowWs &&
+        shadowWs.readyState === WebSocket.OPEN &&
+        shadowWs.bufferedAmount < WS_MAX_BUFFERED_BYTES &&
+        eng !== 'local_whisper'
+      ) {
+        sharedB64 = bytesToBase64(new Uint8Array(pcmAll.buffer, pcmAll.byteOffset, pcmAll.byteLength));
+        try {
+          shadowWs.send(JSON.stringify({ audio: sharedB64 }));
+        } catch {
+          // ignore transient close
+        }
+      }
+
       if (ONLINE_CHUNK_ENGINES.has(eng)) {
         const now = Date.now();
         if (rms >= VAD_SPEECH_RMS) {
@@ -2224,9 +2630,8 @@ export function AudioCapturePanel({
           vadLastSpeechAtRef.current = now;
         }
         if (vadSpeakingRef.current) {
-          const pcm = floatToInt16(samples16k);
-          vadChunksRef.current.push(pcm);
-          vadSamplesRef.current += pcm.length;
+          vadChunksRef.current.push(pcmAll);
+          vadSamplesRef.current += pcmAll.length;
           if (
             vadSamplesRef.current >= VAD_MAX_CHUNK_SAMPLES ||
             now - vadLastSpeechAtRef.current >= VAD_SILENCE_MS
@@ -2240,8 +2645,8 @@ export function AudioCapturePanel({
       if (eng === 'local_whisper' || ONLINE_STREAM_ENGINES.has(eng)) {
         const ws = wsRef.current;
         if (ws && ws.readyState === WebSocket.OPEN && ws.bufferedAmount < WS_MAX_BUFFERED_BYTES) {
-          const pcm = floatToInt16(samples16k);
-          const b64 = bytesToBase64(new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength));
+          const b64 =
+            sharedB64 || bytesToBase64(new Uint8Array(pcmAll.buffer, pcmAll.byteOffset, pcmAll.byteLength));
           try {
             ws.send(JSON.stringify({ audio: b64 }));
           } catch {
@@ -2768,6 +3173,7 @@ export function AudioCapturePanel({
     lagWatchdogTimerRef.current = null;
     if (onlineRecoveryTimerRef.current) clearInterval(onlineRecoveryTimerRef.current);
     onlineRecoveryTimerRef.current = null;
+    stopSidecarWarmupProbe();
     stopOfflineShield();
     onlinePrimaryReadyRef.current = false;
     onlineSpeechPendingSinceRef.current = 0;
@@ -2846,11 +3252,50 @@ export function AudioCapturePanel({
     }
   }
 
-  function handleEngineDropdownChange(nextEng: VoiceEngineType) {
-    setVoiceEngine(nextEng);
+  function handleEngineDropdownChange(rawValue: string, opts?: { skipSidecarRestart?: boolean }) {
+    if (rawValue === 'offline:__upload__') {
+      setShowOfflineUploadDrawer(true);
+      setSttUploadErr(null);
+      setSttUploadMsg(null);
+      return;
+    }
+    stopSidecarWarmupProbe();
     setErrorMsg(null);
     setShowOfflineOffer(false);
     setFailoverNote(null);
+
+    let nextEng: VoiceEngineType;
+    if (rawValue.startsWith('offline:')) {
+      const offlineId = rawValue.slice('offline:'.length);
+      setSelectedOfflineModelId(offlineId);
+      selectedOfflineModelIdRef.current = offlineId;
+      try {
+        localStorage.setItem('gloryflow.selectedOfflineSttModelId', offlineId);
+      } catch {
+        // ignore storage errors
+      }
+      if (offlineId === 'windows-os-speech') {
+        nextEng = 'instant_local';
+      } else {
+        nextEng = 'local_whisper';
+        whisperFailoverActiveRef.current = false;
+        // Persist this offline STT model as primary in the registry & restart desktop sidecar with it
+        void fetch(`/api/ai/models/registry/${encodeURIComponent(offlineId)}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ enabled: true, role: 'primary' }),
+        })
+          .then(() => refreshOfflineSttRegistry())
+          .catch(() => {});
+        if (!opts?.skipSidecarRestart) {
+          void window.gloryflowDesktop?.restartWhisperSidecar?.(offlineId).catch(() => {});
+        }
+      }
+    } else {
+      nextEng = rawValue as VoiceEngineType;
+    }
+
+    setVoiceEngine(nextEng);
 
     if (onSelectLiveModel) {
       if (nextEng === 'auto_online') onSelectLiveModel('auto');
@@ -2860,10 +3305,31 @@ export function AudioCapturePanel({
 
     if (isStreamingRef.current) {
       const hadSystem = systemAudioActiveRef.current;
+      const isNextOnline =
+        nextEng === 'auto_online' ||
+        ONLINE_STREAM_ENGINES.has(nextEng) ||
+        ONLINE_CHUNK_ENGINES.has(nextEng);
       const resolved = resolvePcmFriendlyEngine(nextEng, hadSystem);
       if (resolved) {
         closeTransportOnly();
-        attachTransport(resolved, sessionTokenRef.current);
+        if (isNextOnline) {
+          onlinePrimaryReadyRef.current = false;
+          const shieldOk = startOfflineShield(sessionTokenRef.current);
+          setHybridStatus(shieldOk ? 'offline_warmup' : 'online_active');
+          if (!shieldOk) onlinePrimaryReadyRef.current = true;
+        } else {
+          stopOfflineShield();
+          setHybridStatus('offline_only');
+        }
+        // Brief delay when switching local sidecar models so restart finishes cleanly
+        const delay = rawValue.startsWith('offline:') && nextEng === 'local_whisper' && window.gloryflowDesktop?.restartWhisperSidecar ? 450 : 0;
+        if (delay > 0) {
+          setTimeout(() => {
+            if (isStreamingRef.current) attachTransport(resolved, sessionTokenRef.current);
+          }, delay);
+        } else {
+          attachTransport(resolved, sessionTokenRef.current);
+        }
       } else {
         stopCapture();
         setTimeout(() => void startCapture(nextEng), 100);
@@ -2928,6 +3394,206 @@ export function AudioCapturePanel({
     setManualCue('');
   }
 
+  async function uploadOfflineSttFiles(files: File[], inferredLabel?: string) {
+    if (!files.length) return;
+    setSttUploadErr(null);
+    setSttUploadMsg(null);
+    const firstFile = files[0];
+    const relRoot =
+      (firstFile as File & { webkitRelativePath?: string }).webkitRelativePath?.split('/')[0] || '';
+    const autoBase =
+      inferredLabel ||
+      relRoot ||
+      firstFile.name.replace(/\.(zip|tar\.gz|tgz|bin|gguf|ggml|onnx|safetensors|pt|pth|mdl|json)$/i, '');
+    const friendlyName = (customSttName.trim() || autoBase || 'Offline Speech Model').slice(0, 80);
+    const slug = friendlyName
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 28);
+    const slotId = `custom-stt-${slug || 'model'}-${Date.now().toString(36)}`;
+
+    const totalBytes = Math.max(
+      1,
+      files.reduce((sum, f) => sum + (f.size || 0), 0)
+    );
+    let uploadedBytesSoFar = 0;
+    let lastError: string | null = null;
+    let savedCount = 0;
+
+    try {
+      for (let i = 0; i < files.length; i++) {
+        const file = files[i];
+        const relPath = (file as File & { webkitRelativePath?: string }).webkitRelativePath || '';
+        // Skip hidden OS junk files like .DS_Store / Thumbs.db during folder uploads
+        if (file.name.startsWith('.') || /^thumbs\.db$/i.test(file.name)) {
+          uploadedBytesSoFar += file.size || 0;
+          continue;
+        }
+        const params = new URLSearchParams({
+          modelId: slotId,
+          filename: file.name,
+          customName: friendlyName,
+          customType: 'stt',
+        });
+        if (relPath) params.set('relativePath', relPath);
+
+        setUploadingSttProgress({
+          label:
+            files.length > 1
+              ? `Uploading ${friendlyName} (${i + 1}/${files.length}: ${file.name})…`
+              : `Uploading ${file.name}…`,
+          percent: Math.min(99, Math.round((uploadedBytesSoFar / totalBytes) * 100)),
+        });
+
+        await new Promise<void>((resolve, reject) => {
+          const xhr = new XMLHttpRequest();
+          xhr.open('POST', `/api/ai/models/upload?${params.toString()}`);
+          xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+          xhr.upload.onprogress = (ev) => {
+            if (ev.lengthComputable) {
+              const overall = Math.min(99, Math.round(((uploadedBytesSoFar + ev.loaded) / totalBytes) * 100));
+              setUploadingSttProgress({
+                label:
+                  files.length > 1
+                    ? `Uploading ${friendlyName} (${i + 1}/${files.length})…`
+                    : `Uploading ${file.name}…`,
+                percent: overall,
+              });
+            }
+          };
+          xhr.onload = () => {
+            if (xhr.status >= 200 && xhr.status < 300) {
+              savedCount += 1;
+              resolve();
+            } else {
+              let errText = `Upload failed (HTTP ${xhr.status})`;
+              try {
+                const parsed = JSON.parse(xhr.responseText || '{}') as { error?: string };
+                if (parsed.error) errText = parsed.error;
+              } catch {
+                // ignore
+              }
+              reject(new Error(errText));
+            }
+          };
+          xhr.onerror = () => reject(new Error('Network error while uploading model file.'));
+          xhr.send(file);
+        }).catch((err) => {
+          lastError = err instanceof Error ? err.message : 'Upload failed';
+        });
+
+        uploadedBytesSoFar += file.size || 0;
+        if (lastError && files.length === 1) break;
+      }
+
+      setUploadingSttProgress(null);
+      if (savedCount === 0) {
+        setSttUploadErr(lastError || 'No model files were saved.');
+        return;
+      }
+
+      setCustomSttName('');
+      await refreshOfflineSttRegistry();
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('gloryflow:models-updated'));
+      }
+      setSttUploadMsg(
+        `"${friendlyName}" uploaded (${savedCount} file${savedCount === 1 ? '' : 's'}) and added to Built-In / Offline listening models.`
+      );
+      handleEngineDropdownChange(`offline:${slotId}`);
+    } catch (err) {
+      setUploadingSttProgress(null);
+      setSttUploadErr(err instanceof Error ? err.message : 'Failed to upload offline speech model.');
+    }
+  }
+
+  async function handleDesktopOfflineModelImport(mode: 'file' | 'folder') {
+    const bridge = typeof window !== 'undefined' ? window.gloryflowDesktop : undefined;
+    if (!bridge?.selectOfflineModelPath || !bridge?.importOfflineModelPath) {
+      if (mode === 'folder') sttFolderInputRef.current?.click();
+      else sttFilesInputRef.current?.click();
+      return;
+    }
+    setSttUploadErr(null);
+    setSttUploadMsg(null);
+    const picked = await bridge.selectOfflineModelPath(mode);
+    if (!picked.ok || !picked.paths?.length) {
+      if (!picked.canceled && picked.error) setSttUploadErr(picked.error);
+      return;
+    }
+    const firstPath = picked.paths[0];
+    const baseName =
+      firstPath
+        .replace(/[\\/]+$/, '')
+        .split(/[\\/]/)
+        .pop()
+        ?.replace(/\.(zip|bin|gguf|ggml|onnx|safetensors|pt|pth|mdl)$/i, '') || 'Offline Speech Model';
+    const friendlyName = (customSttName.trim() || baseName).slice(0, 80);
+    const slug = friendlyName
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 28);
+    const slotId = `custom-stt-${slug || 'model'}-${Date.now().toString(36)}`;
+
+    setUploadingSttProgress({ label: `Importing "${friendlyName}" into local offline models…`, percent: 45 });
+    try {
+      const regResp = await fetch('/api/ai/models/registry', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: slotId,
+          name: friendlyName,
+          type: 'stt',
+          runtime: 'Uploaded Offline Speech Model (Local)',
+          enabled: true,
+          role: 'primary',
+        }),
+      });
+      if (!regResp.ok) {
+        const j = (await regResp.json().catch(() => ({}))) as { error?: string };
+        throw new Error(j.error || 'Could not register custom speech model slot.');
+      }
+      const imported = await bridge.importOfflineModelPath(slotId, picked.paths);
+      if (!imported.ok) {
+        throw new Error(imported.error || 'Could not import offline model files.');
+      }
+      setUploadingSttProgress(null);
+      setCustomSttName('');
+      await refreshOfflineSttRegistry();
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('gloryflow:models-updated'));
+      }
+      setSttUploadMsg(
+        imported.message || `"${friendlyName}" imported and ready under Built-In / Offline listening models.`
+      );
+      handleEngineDropdownChange(`offline:${slotId}`, { skipSidecarRestart: true });
+    } catch (err) {
+      setUploadingSttProgress(null);
+      setSttUploadErr(err instanceof Error ? err.message : 'Desktop model import failed.');
+    }
+  }
+
+  async function handleRemoveCustomOfflineStt(modelId: string) {
+    setSttUploadErr(null);
+    try {
+      const resp = await fetch(`/api/ai/models/registry/${encodeURIComponent(modelId)}`, {
+        method: 'DELETE',
+      });
+      if (!resp.ok) return;
+      await refreshOfflineSttRegistry();
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('gloryflow:models-updated'));
+      }
+      if (selectedOfflineModelIdRef.current === modelId) {
+        handleEngineDropdownChange('offline:windows-os-speech');
+      }
+    } catch {
+      // ignore
+    }
+  }
+
   const isDesktopApp = typeof window !== 'undefined' && Boolean(window.gloryflowDesktop?.isDesktop);
   const onlineEngineOptions: Array<{ value: VoiceEngineType; label: string; requiresOnline?: boolean }> = [
     { value: 'auto_online', label: 'Auto Online Failover (Recommended)' },
@@ -2939,13 +3605,63 @@ export function AudioCapturePanel({
     { value: 'assemblyai-streaming', label: 'AssemblyAI Universal', requiresOnline: true },
     { value: 'azure-ai-speech', label: 'Azure AI Speech', requiresOnline: true },
   ];
-  const localEngineOptions: Array<{ value: VoiceEngineType; label: string }> = [
-    {
-      value: 'instant_local',
-      label: isDesktopApp ? 'Windows OS Speech (Built-In Fast)' : 'Browser / OS Speech (Fast)',
-    },
-    { value: 'local_whisper', label: 'Offline Dual-Stage Whisper (Local .exe)' },
-  ];
+
+  // Show ONLY installed / uploaded local STT models + Built-In OS Speech (never force specific uninstalled presets!)
+  // plus a direct "+ Upload Any Offline Speech Model..." slot right in the dropdown.
+  const installedOfflineSttModels = useMemo(() => {
+    return offlineSttModels.filter((m) => {
+      if (m.id === 'windows-os-speech') return false;
+      return (
+        (typeof m.installedFilesCount === 'number' && m.installedFilesCount > 0) ||
+        m.isCustom === true ||
+        m.status === 'ready' ||
+        m.status === 'active' ||
+        m.status === 'standby'
+      );
+    });
+  }, [offlineSttModels]);
+
+  const localEngineOptions: Array<{ value: string; label: string }> = useMemo(() => {
+    const opts: Array<{ value: string; label: string }> = [
+      {
+        value: 'offline:windows-os-speech',
+        label: isDesktopApp
+          ? 'Windows OS Speech (Built-In · Ready)'
+          : 'Browser / OS Speech (Built-In · Ready)',
+      },
+    ];
+    for (const m of installedOfflineSttModels) {
+      const runtimeTag = /vosk/i.test(m.runtime || m.id)
+        ? 'Vosk'
+        : /whisper\.cpp|ggml/i.test(m.runtime || m.id)
+        ? 'Whisper.cpp'
+        : /whisper/i.test(m.runtime || m.id)
+        ? 'Whisper'
+        : /onnx/i.test(m.runtime || '')
+        ? 'ONNX'
+        : 'Local';
+      opts.push({
+        value: `offline:${m.id}`,
+        label: `${m.name} (${runtimeTag} · Ready)`,
+      });
+    }
+    opts.push({
+      value: 'offline:__upload__',
+      label: '+ Upload Any Offline Speech Model (Whisper, Vosk, ZIP, Folder)…',
+    });
+    return opts;
+  }, [installedOfflineSttModels, isDesktopApp]);
+
+  const dropdownSelectValue = useMemo(() => {
+    if (voiceEngine === 'instant_local') return 'offline:windows-os-speech';
+    if (voiceEngine === 'local_whisper') {
+      const hasSelected = installedOfflineSttModels.some((m) => m.id === selectedOfflineModelId);
+      if (hasSelected) return `offline:${selectedOfflineModelId}`;
+      if (installedOfflineSttModels.length > 0) return `offline:${installedOfflineSttModels[0].id}`;
+      return 'offline:windows-os-speech';
+    }
+    return voiceEngine;
+  }, [voiceEngine, selectedOfflineModelId, installedOfflineSttModels]);
 
   // Keep Default — System Microphone (Auto) as the primary option; avoid duplicate empty/raw 'default' rows
   const namedDevices = useMemo(() => {
@@ -2979,11 +3695,11 @@ export function AudioCapturePanel({
               }`}
             >
               {hybridStatus === 'offline_warmup'
-                ? `Offline Active (Warming ${activeEngineLabel.replace(/^Offline Warm-Up → /, '')}…)`
+                ? `Offline Active · ${shadowOfflineLabel || 'Offline Speech'} (Warming ${activeEngineLabel.replace(/^Offline Warm-Up → /, '')}…)`
                 : hybridStatus === 'offline_takeover'
-                ? 'Offline Takeover (>3s Lag · Waiting for Online)'
+                ? `Offline Takeover · ${shadowOfflineLabel || 'Offline Speech'} (Online Reconnecting…)`
                 : hybridStatus === 'online_active'
-                ? `Online · ${activeEngineLabel} (3s Offline Shield)`
+                ? `Online · ${activeEngineLabel} + Offline Shadow${shadowOfflineLabel ? ` (${shadowOfflineLabel})` : ''}`
                 : wsConnected
                 ? `Listening${activeEngineLabel ? ` · ${activeEngineLabel}` : ''}`
                 : 'Connecting…'}
@@ -3249,14 +3965,34 @@ export function AudioCapturePanel({
 
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 items-end">
         <div>
-          <label className="block text-[11px] text-neutral-400 mb-1">Listening Model</label>
+          <div className="flex items-center justify-between gap-2 mb-1">
+            <label className="block text-[11px] text-neutral-400">Listening Model</label>
+            <button
+              type="button"
+              onClick={() => {
+                setShowOfflineUploadDrawer((v) => !v);
+                setSttUploadErr(null);
+              }}
+              title="Upload any offline speech-to-text model (Whisper, Vosk, Whisper.cpp, ONNX, ZIP, or folder)"
+              className={`inline-flex items-center gap-1 text-[10px] font-semibold px-1.5 py-0.5 rounded border transition-colors ${
+                showOfflineUploadDrawer
+                  ? 'bg-[#D4A853]/20 text-[#D4A853] border-[#D4A853]/45'
+                  : 'bg-white/5 text-neutral-300 border-white/10 hover:bg-white/10 hover:text-white'
+              }`}
+            >
+              <Plus className="w-2.5 h-2.5" />
+              Upload Offline Model
+              {installedOfflineSttModels.length > 0 ? ` (${installedOfflineSttModels.length})` : ''}
+            </button>
+          </div>
           <select
             aria-label="Listening Model"
-            value={voiceEngine}
-            onChange={(e) => handleEngineDropdownChange(e.target.value as VoiceEngineType)}
+            value={dropdownSelectValue}
+            onFocus={() => void refreshOfflineSttRegistry()}
+            onChange={(e) => handleEngineDropdownChange(e.target.value)}
             className="w-full bg-[#0B0D11] border border-white/10 rounded-md px-2.5 py-1.5 text-xs text-[#D4A853] font-medium"
           >
-            <optgroup label="Online Cloud AI">
+            <optgroup label="Online Cloud AI (+ Parallel Offline Shadow)">
               {onlineEngineOptions.map((opt) => {
                 const missingKey = Boolean(opt.requiresOnline && !configuredMap.get(opt.value));
                 return (
@@ -3353,6 +4089,184 @@ export function AudioCapturePanel({
           </div>
         </div>
       </div>
+
+      {/* Direct Inline Multi-Model Offline Speech-to-Text Upload Slot (Whisper, Vosk, Whisper.cpp, ONNX, ZIP, or Folder) */}
+      {showOfflineUploadDrawer && (
+        <div className="bg-[#0B0D11] border border-[#D4A853]/35 rounded-md p-3 space-y-2.5 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <Upload className="w-3.5 h-3.5 text-[#D4A853] shrink-0" />
+              <span className="font-semibold text-white">
+                Offline Speech-to-Text Model Slot (Upload Any Model)
+              </span>
+              <span className="text-[11px] text-neutral-400">
+                · Whisper, Vosk, Whisper.cpp, ONNX, ZIP, or Folder — no fixed model required
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setShowOfflineUploadDrawer(false)}
+              aria-label="Close Offline Speech Model upload slot"
+              className="p-1 text-neutral-400 hover:text-white"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          <input
+            ref={sttFilesInputRef}
+            type="file"
+            multiple
+            className="hidden"
+            onChange={(e) => {
+              const list = Array.from(e.target.files || []);
+              if (list.length > 0) void uploadOfflineSttFiles(list);
+              e.target.value = '';
+            }}
+          />
+          <input
+            ref={(el) => {
+              sttFolderInputRef.current = el;
+              if (el) {
+                el.setAttribute('webkitdirectory', '');
+                el.setAttribute('directory', '');
+              }
+            }}
+            type="file"
+            multiple
+            className="hidden"
+            onChange={(e) => {
+              const list = Array.from(e.target.files || []);
+              if (list.length > 0) void uploadOfflineSttFiles(list);
+              e.target.value = '';
+            }}
+          />
+
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              type="text"
+              value={customSttName}
+              onChange={(e) => setCustomSttName(e.target.value)}
+              disabled={Boolean(uploadingSttProgress)}
+              placeholder="Optional label (e.g. Vosk English, My Whisper Small) — auto-named if blank"
+              className="flex-1 min-w-[210px] bg-[#12151D] border border-white/10 rounded px-2.5 py-1.5 text-xs text-white placeholder:text-neutral-500 focus:outline-none focus:border-[#D4A853]"
+            />
+            <button
+              type="button"
+              disabled={Boolean(uploadingSttProgress)}
+              onClick={() => void handleDesktopOfflineModelImport('file')}
+              className="px-3 py-1.5 rounded bg-[#D4A853] hover:bg-[#e1b96b] text-[#0B0D11] text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap disabled:opacity-50"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              Upload File(s) / .ZIP
+            </button>
+            <button
+              type="button"
+              disabled={Boolean(uploadingSttProgress)}
+              onClick={() => void handleDesktopOfflineModelImport('folder')}
+              className="px-3 py-1.5 rounded bg-white/10 hover:bg-white/15 border border-white/15 text-neutral-100 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap disabled:opacity-50"
+            >
+              <FolderOpen className="w-3.5 h-3.5 text-[#D4A853]" />
+              Upload Model Folder
+            </button>
+          </div>
+
+          {uploadingSttProgress && (
+            <div className="space-y-1">
+              <div className="flex items-center justify-between text-[11px] text-[#D4A853]">
+                <span className="truncate">{uploadingSttProgress.label}</span>
+                <span className="font-mono-tabular shrink-0">{uploadingSttProgress.percent}%</span>
+              </div>
+              <div className="h-1.5 w-full bg-white/10 rounded overflow-hidden">
+                <div
+                  className="h-full bg-[#D4A853] transition-all duration-150"
+                  style={{ width: `${Math.max(4, uploadingSttProgress.percent)}%` }}
+                />
+              </div>
+            </div>
+          )}
+
+          {sttUploadMsg && (
+            <div className="text-[11px] text-emerald-300 bg-emerald-950/35 border border-emerald-500/30 rounded px-2.5 py-1.5 flex items-center gap-1.5">
+              <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+              <span className="flex-1 min-w-0">{sttUploadMsg}</span>
+            </div>
+          )}
+
+          {sttUploadErr && (
+            <div className="text-[11px] text-red-300 bg-red-950/35 border border-red-500/30 rounded px-2.5 py-1.5 flex items-center gap-1.5">
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+              <span className="flex-1 min-w-0">{sttUploadErr}</span>
+            </div>
+          )}
+
+          {/* Uploaded / Ready Offline Speech Models — click any to activate immediately */}
+          <div className="space-y-1.5 pt-0.5">
+            <div className="text-[10px] uppercase tracking-wider text-neutral-400 font-semibold">
+              Your Ready Offline Speech Models ({installedOfflineSttModels.length + 1})
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              <button
+                type="button"
+                onClick={() => handleEngineDropdownChange('offline:windows-os-speech')}
+                className={`px-2.5 py-1 rounded border text-[11px] inline-flex items-center gap-1.5 transition-colors ${
+                  dropdownSelectValue === 'offline:windows-os-speech'
+                    ? 'bg-[#D4A853]/20 border-[#D4A853]/60 text-[#D4A853] font-semibold'
+                    : 'bg-[#12151D] border-white/10 text-neutral-200 hover:border-white/25'
+                }`}
+              >
+                <CheckCircle2 className="w-3 h-3 text-emerald-400" />
+                {isDesktopApp ? 'Windows OS Speech (Built-In)' : 'Browser / OS Speech (Built-In)'}
+              </button>
+              {installedOfflineSttModels.map((m) => {
+                const isSelected = dropdownSelectValue === `offline:${m.id}`;
+                return (
+                  <div
+                    key={m.id}
+                    className={`inline-flex items-center rounded border text-[11px] overflow-hidden ${
+                      isSelected
+                        ? 'bg-[#D4A853]/20 border-[#D4A853]/60 text-[#D4A853]'
+                        : 'bg-[#12151D] border-white/10 text-neutral-200'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => handleEngineDropdownChange(`offline:${m.id}`)}
+                      title={`Use ${m.name} (${m.runtime}) as your offline listening model`}
+                      className="px-2.5 py-1 inline-flex items-center gap-1.5 hover:bg-white/5"
+                    >
+                      <CheckCircle2 className="w-3 h-3 text-emerald-400 shrink-0" />
+                      <span className={isSelected ? 'font-semibold' : ''}>{m.name}</span>
+                      {typeof m.installedFilesCount === 'number' && m.installedFilesCount > 0 && (
+                        <span className="text-[10px] text-neutral-400">
+                          ({m.installedFilesCount} {m.installedFilesCount === 1 ? 'file' : 'files'})
+                        </span>
+                      )}
+                    </button>
+                    {m.isCustom && (
+                      <button
+                        type="button"
+                        onClick={() => void handleRemoveCustomOfflineStt(m.id)}
+                        title={`Remove ${m.name}`}
+                        aria-label={`Remove ${m.name}`}
+                        className="px-1.5 py-1 border-l border-white/10 text-neutral-400 hover:text-red-300 hover:bg-red-500/10"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+            <p className="text-[10px] text-neutral-400 leading-relaxed">
+              Upload as many speech-to-text models as you want (Faster-Whisper folders, Vosk .zip or
+              extracted folders, Whisper.cpp .bin/.gguf, ONNX, etc.). ZIP archives auto-extract and
+              every uploaded model appears immediately in your Built-In / Offline listening list and
+              is retained when installed on desktop.
+            </p>
+          </div>
+        </div>
+      )}
 
       {(isStreaming || interimText) && (
         <div className="text-xs bg-[#0B0D11] px-3 py-2 rounded border border-[#D4A853]/30 flex items-start gap-2 w-full">

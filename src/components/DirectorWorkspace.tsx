@@ -236,7 +236,6 @@ export function DirectorWorkspace({
   const [commandStatus, setCommandStatus] = useState<string | null>(null);
   const [micToggleSignal, setMicToggleSignal] = useState(0);
   const [isListening, setIsListening] = useState(false);
-  const [steppingVerse, setSteppingVerse] = useState(false);
   const [audioError, setAudioError] = useState<{
     message: string;
     showOfflineOffer: boolean;
@@ -347,19 +346,11 @@ export function DirectorWorkspace({
     }
   }
 
-  async function stepScripture(delta: number) {
-    if (
-      (serviceState.liveSlide.type !== 'scripture' && !serviceState.activeScriptureAnchor) ||
-      steppingVerse
-    ) {
+  function stepScripture(delta: number) {
+    if (serviceState.liveSlide.type !== 'scripture' && !serviceState.activeScriptureAnchor) {
       return;
     }
-    setSteppingVerse(true);
-    try {
-      await onStepScripture(delta > 0 ? 1 : -1);
-    } finally {
-      setSteppingVerse(false);
-    }
+    void onStepScripture(delta > 0 ? 1 : -1);
   }
 
   async function handleUploadBackground(file: File) {
@@ -1164,27 +1155,27 @@ export function DirectorWorkspace({
                 <div className="flex items-center gap-1.5">
                   <button
                     type="button"
-                    disabled={!canStep || steppingVerse}
+                    disabled={!canStep}
                     title={
                       anchorLabel
                         ? `Go to previous verse from ${anchorLabel}`
                         : 'Go to literal previous verse of this Bible passage'
                     }
-                    onClick={() => void stepScripture(-1)}
-                    className="px-2.5 py-1 rounded bg-[#0B0D11] hover:bg-white/10 border border-white/10 text-xs text-neutral-200 inline-flex items-center gap-1 disabled:opacity-40 disabled:cursor-not-allowed"
+                    onClick={() => stepScripture(-1)}
+                    className="px-2.5 py-1 rounded bg-[#0B0D11] hover:bg-white/10 active:scale-[0.98] border border-white/10 text-xs text-neutral-200 inline-flex items-center gap-1 disabled:opacity-40 disabled:cursor-not-allowed transition-transform"
                   >
                     <ChevronLeft className="w-3.5 h-3.5" /> Prev Verse
                   </button>
                   <button
                     type="button"
-                    disabled={!canStep || steppingVerse}
+                    disabled={!canStep}
                     title={
                       anchorLabel
                         ? `Go to next verse from ${anchorLabel}`
                         : 'Go to literal next verse of this Bible passage'
                     }
-                    onClick={() => void stepScripture(1)}
-                    className="px-2.5 py-1 rounded bg-[#0B0D11] hover:bg-white/10 border border-white/10 text-xs text-neutral-200 inline-flex items-center gap-1 disabled:opacity-40 disabled:cursor-not-allowed"
+                    onClick={() => stepScripture(1)}
+                    className="px-2.5 py-1 rounded bg-[#0B0D11] hover:bg-white/10 active:scale-[0.98] border border-white/10 text-xs text-neutral-200 inline-flex items-center gap-1 disabled:opacity-40 disabled:cursor-not-allowed transition-transform"
                   >
                     Next Verse <ChevronRight className="w-3.5 h-3.5" />
                   </button>

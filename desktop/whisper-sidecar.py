@@ -42,8 +42,11 @@ TOTAL_CPUS = os.cpu_count() or 4
 FAST_THREADS = max(1, min(3, TOTAL_CPUS // 2 or 1))
 ACCURATE_THREADS = max(1, min(4, TOTAL_CPUS // 2 or 2))
 
+SELECTED_MODEL_DIR = os.environ.get("GLORYFLOW_SELECTED_MODEL_DIR", "").strip()
 ACCURATE_MODEL_PATH = os.environ.get("GLORYFLOW_WHISPER_MODEL_DIR", "large-v3-turbo")
 FAST_MODEL_PATH = os.environ.get("GLORYFLOW_WHISPER_FAST_MODEL_DIR", "base")
+VOSK_MODEL_PATH = os.environ.get("GLORYFLOW_VOSK_MODEL_DIR", "").strip()
+PREFERRED_STT_ID = os.environ.get("GLORYFLOW_PREFERRED_OFFLINE_STT", "").strip().lower()
 DEFAULT_LANG = os.environ.get("GLORYFLOW_WHISPER_LANG", "en").strip()
 
 BASE_CHURCH_PROMPT = (
@@ -58,50 +61,136 @@ BASE_CHURCH_PROMPT = (
     "BSB, Berean Standard Bible, ASV, NASB, RSV, CSB, NET, The Message, YLT, BBE."
 )
 
+
+def _find_nested_ct2_dir(candidate: str) -> str:
+    """Resolve a CTranslate2 Faster-Whisper folder even if user extracted into a nested subfolder."""
+    if not candidate or not os.path.isdir(candidate):
+        return candidate
+    if os.path.isfile(os.path.join(candidate, "model.bin")):
+        return candidate
+    for root, dirs, files in os.walk(candidate):
+        depth = root[len(candidate):].count(os.sep)
+        if depth > 2:
+            dirs[:] = []
+            continue
+        if "model.bin" in files:
+            return root
+    return candidate
+
+
+def _find_nested_vosk_dir(candidate: str) -> str:
+    """Resolve a Vosk model folder (containing am/final.mdl or conf/model.conf) up to 2 levels deep."""
+    if not candidate or not os.path.isdir(candidate):
+        return ""
+    for root, dirs, files in os.walk(candidate):
+        depth = root[len(candidate):].count(os.sep)
+        if depth > 2:
+            dirs[:] = []
+            continue
+        if (
+            os.path.isfile(os.path.join(root, "am", "final.mdl"))
+            or os.path.isfile(os.path.join(root, "conf", "model.conf"))
+            or "final.mdl" in files
+        ):
+            return root
+    return ""
+
+
+# If the user explicitly selected a custom/uploaded model folder, auto-detect its engine type first!
+PREFER_VOSK_ENGINE = PREFERRED_STT_ID == "vosk-lightweight-stt" or "vosk" in PREFERRED_STT_ID
+selected_model_unsupported = False
+if SELECTED_MODEL_DIR and os.path.isdir(SELECTED_MODEL_DIR):
+    _sel_vosk = _find_nested_vosk_dir(SELECTED_MODEL_DIR)
+    _sel_ct2 = _find_nested_ct2_dir(SELECTED_MODEL_DIR)
+    if _sel_vosk:
+        VOSK_MODEL_PATH = _sel_vosk
+        PREFER_VOSK_ENGINE = True
+    elif os.path.isfile(os.path.join(_sel_ct2, "model.bin")):
+        FAST_MODEL_PATH = _sel_ct2
+        ACCURATE_MODEL_PATH = _sel_ct2
+        PREFER_VOSK_ENGINE = False
+    else:
+        selected_model_unsupported = True
+
+FAST_MODEL_PATH = _find_nested_ct2_dir(FAST_MODEL_PATH)
+ACCURATE_MODEL_PATH = _find_nested_ct2_dir(ACCURATE_MODEL_PATH)
+RESOLVED_VOSK_DIR = _find_nested_vosk_dir(VOSK_MODEL_PATH) if VOSK_MODEL_PATH else ""
+
 # Load fast streaming model synchronously first (~0.5-1s) so WebSocket is instantly responsive
 fast_model: Optional[WhisperModel] = None
 accurate_model: Optional[WhisperModel] = None
+vosk_model = None
+vosk_available = False
+accurate_loading_in_bg = False
 accurate_ready_label = os.path.basename(ACCURATE_MODEL_PATH) or ACCURATE_MODEL_PATH
 same_model = os.path.abspath(FAST_MODEL_PATH) == os.path.abspath(ACCURATE_MODEL_PATH)
 
 print(
     f"[GLORYFLOW Whisper] Starting sidecar on {DEVICE}/{COMPUTE_TYPE} "
-    f"(fast={FAST_MODEL_PATH}, accurate={ACCURATE_MODEL_PATH}, lang={DEFAULT_LANG or 'auto'})"
+    f"(fast={FAST_MODEL_PATH}, accurate={ACCURATE_MODEL_PATH}, vosk={RESOLVED_VOSK_DIR or 'none'}, "
+    f"preferred={PREFERRED_STT_ID or 'auto'}, unsupported_selected={selected_model_unsupported}, lang={DEFAULT_LANG or 'auto'})"
 )
 
-try:
-    fast_model = WhisperModel(
-        FAST_MODEL_PATH,
-        device=DEVICE,
-        compute_type=COMPUTE_TYPE,
-        cpu_threads=FAST_THREADS,
-        num_workers=1,
-    )
-    print(f"[GLORYFLOW Whisper] Fast streaming model ready: {FAST_MODEL_PATH}")
-except Exception as exc:
-    print(f"[GLORYFLOW Whisper] Fast model unavailable ({exc}); will use accurate model directly.")
+if RESOLVED_VOSK_DIR and not selected_model_unsupported:
+    try:
+        import vosk as _vosk_mod  # type: ignore
 
-if same_model and fast_model is not None:
-    accurate_model = fast_model
-else:
-    def _load_accurate_bg():
-        global accurate_model, fast_model
-        try:
-            loaded = WhisperModel(
-                ACCURATE_MODEL_PATH,
-                device=DEVICE,
-                compute_type=COMPUTE_TYPE,
-                cpu_threads=ACCURATE_THREADS,
-                num_workers=1,
-            )
-            accurate_model = loaded
-            if fast_model is None:
-                fast_model = loaded
-            print(f"[GLORYFLOW Whisper] Accent-sensitive model ready: {ACCURATE_MODEL_PATH}")
-        except Exception as exc:
-            print(f"[GLORYFLOW Whisper] Could not load accurate model ({exc}); staying on fast model.")
+        _vosk_mod.SetLogLevel(-1)
+        vosk_model = _vosk_mod.Model(RESOLVED_VOSK_DIR)
+        vosk_available = True
+        print(f"[GLORYFLOW Whisper] Vosk offline speech model ready: {RESOLVED_VOSK_DIR}")
+    except Exception as exc:
+        print(f"[GLORYFLOW Whisper] Vosk model folder found but Vosk runtime unavailable ({exc}).")
 
-    threading.Thread(target=_load_accurate_bg, daemon=True).start()
+# Only load Faster-Whisper when Vosk is not explicitly active and the selected folder is supported
+_should_load_whisper = not (PREFER_VOSK_ENGINE and vosk_available) and not selected_model_unsupported
+_fast_is_local_ct2 = _should_load_whisper and os.path.isdir(FAST_MODEL_PATH) and os.path.isfile(
+    os.path.join(FAST_MODEL_PATH, "model.bin")
+)
+_accurate_is_local_ct2 = _should_load_whisper and os.path.isdir(ACCURATE_MODEL_PATH) and os.path.isfile(
+    os.path.join(ACCURATE_MODEL_PATH, "model.bin")
+)
+
+if _should_load_whisper:
+    try:
+        fast_model = WhisperModel(
+            FAST_MODEL_PATH,
+            device=DEVICE,
+            compute_type=COMPUTE_TYPE,
+            cpu_threads=FAST_THREADS,
+            num_workers=1,
+            local_files_only=not _fast_is_local_ct2 and os.environ.get("GLORYFLOW_ALLOW_HF_DOWNLOAD") != "1",
+        )
+        print(f"[GLORYFLOW Whisper] Fast streaming model ready: {FAST_MODEL_PATH}")
+    except Exception as exc:
+        print(f"[GLORYFLOW Whisper] Fast model unavailable ({exc}); will try accurate/Vosk model if present.")
+
+    if same_model and fast_model is not None:
+        accurate_model = fast_model
+    elif _accurate_is_local_ct2 or os.environ.get("GLORYFLOW_ALLOW_HF_DOWNLOAD") == "1":
+        accurate_loading_in_bg = True
+
+        def _load_accurate_bg():
+            global accurate_model, fast_model, accurate_loading_in_bg
+            try:
+                loaded = WhisperModel(
+                    ACCURATE_MODEL_PATH,
+                    device=DEVICE,
+                    compute_type=COMPUTE_TYPE,
+                    cpu_threads=ACCURATE_THREADS,
+                    num_workers=1,
+                    local_files_only=not _accurate_is_local_ct2 and os.environ.get("GLORYFLOW_ALLOW_HF_DOWNLOAD") != "1",
+                )
+                accurate_model = loaded
+                if fast_model is None:
+                    fast_model = loaded
+                print(f"[GLORYFLOW Whisper] Accent-sensitive model ready: {ACCURATE_MODEL_PATH}")
+            except Exception as exc:
+                print(f"[GLORYFLOW Whisper] Could not load accurate model ({exc}); staying on fast model.")
+            finally:
+                accurate_loading_in_bg = False
+
+        threading.Thread(target=_load_accurate_bg, daemon=True).start()
 
 fast_executor = ThreadPoolExecutor(max_workers=1)
 accurate_executor = ThreadPoolExecutor(max_workers=1)
@@ -165,18 +254,58 @@ def transcribe_sync(
     return text, round(conf, 2)
 
 
+def transcribe_vosk_sync(pcm_bytes: bytes) -> Tuple[str, float]:
+    if vosk_model is None or len(pcm_bytes) < int(BYTES_PER_SEC * 0.24):
+        return "", 0.0
+    try:
+        import vosk as _vosk_mod  # type: ignore
+
+        rec = _vosk_mod.KaldiRecognizer(vosk_model, SAMPLE_RATE)
+        rec.AcceptWaveform(pcm_bytes)
+        final_json = json.loads(rec.FinalResult() or "{}")
+        text = str(final_json.get("text") or "").strip()
+        return text, 0.82 if text else 0.0
+    except Exception:
+        return "", 0.0
+
+
 async def handle_audio_stream(websocket):
+    models_loaded = bool(fast_model is not None or accurate_model is not None or vosk_available)
+    active_model_label = (
+        f"vosk:{os.path.basename(RESOLVED_VOSK_DIR)}"
+        if (PREFER_VOSK_ENGINE or (fast_model is None and accurate_model is None))
+        and vosk_available
+        else f"dual:{os.path.basename(FAST_MODEL_PATH)}+{accurate_ready_label}"
+    )
     await websocket.send(
         json.dumps(
             {
                 "type": "connected",
-                "model": f"dual:{os.path.basename(FAST_MODEL_PATH)}+{accurate_ready_label}",
+                "model": active_model_label,
                 "device": DEVICE,
                 "ringBufferMaxSec": RING_BUFFER_MAX_SEC,
                 "accurateReady": accurate_model is not None,
+                "voskReady": vosk_available,
+                "modelsLoaded": models_loaded,
+                "loadingInBackground": accurate_loading_in_bg,
             }
         )
     )
+    if not models_loaded and not accurate_loading_in_bg:
+        err_msg = (
+            "The uploaded model folder is saved, but the desktop sidecar natively executes Faster-Whisper (CTranslate2 with model.bin) and Vosk folders/ZIPs — listening immediately with built-in OS Speech."
+            if selected_model_unsupported
+            else "No offline Whisper or Vosk model files are installed yet — activating built-in OS Speech."
+        )
+        await websocket.send(
+            json.dumps(
+                {
+                    "type": "error",
+                    "code": "NO_LOCAL_WHISPER_MODEL",
+                    "message": err_msg,
+                }
+            )
+        )
 
     pcm_buffer = bytearray()
     ring_buffer: Deque[Tuple[int, int, bytes]] = deque()
@@ -248,23 +377,36 @@ async def handle_audio_stream(websocket):
                                     if replay_start_ms is None:
                                         replay_start_ms = c_start
                                     replay_bytes.extend(c_data)
-                        if replay_bytes and (accurate_model or fast_model):
-                            target_m = accurate_model or fast_model
-                            replay_np = np.frombuffer(bytes(replay_bytes), dtype=np.int16).astype(np.float32) / 32768.0
+                        if replay_bytes and (
+                            (PREFER_VOSK_ENGINE and vosk_available)
+                            or accurate_model
+                            or fast_model
+                            or vosk_available
+                        ):
                             loop = asyncio.get_running_loop()
                             try:
-                                r_text, r_conf = await asyncio.wait_for(
-                                    loop.run_in_executor(
-                                        accurate_executor if accurate_model else fast_executor,
-                                        transcribe_sync,
-                                        target_m,
-                                        replay_np,
-                                        session_prompt,
-                                        session_lang,
-                                        accurate_model is not None,
-                                    ),
-                                    timeout=ACCURATE_TIMEOUT_SEC,
-                                )
+                                if vosk_available and (PREFER_VOSK_ENGINE or (accurate_model is None and fast_model is None)):
+                                    r_text, r_conf = await asyncio.wait_for(
+                                        loop.run_in_executor(fast_executor, transcribe_vosk_sync, bytes(replay_bytes)),
+                                        timeout=FAST_TIMEOUT_SEC,
+                                    )
+                                    r_engine = f"vosk:{os.path.basename(RESOLVED_VOSK_DIR)}"
+                                else:
+                                    target_m = accurate_model or fast_model
+                                    replay_np = np.frombuffer(bytes(replay_bytes), dtype=np.int16).astype(np.float32) / 32768.0
+                                    r_text, r_conf = await asyncio.wait_for(
+                                        loop.run_in_executor(
+                                            accurate_executor if accurate_model else fast_executor,
+                                            transcribe_sync,
+                                            target_m,
+                                            replay_np,
+                                            session_prompt,
+                                            session_lang,
+                                            accurate_model is not None,
+                                        ),
+                                        timeout=ACCURATE_TIMEOUT_SEC,
+                                    )
+                                    r_engine = accurate_ready_label if accurate_model else os.path.basename(FAST_MODEL_PATH)
                                 if r_text and not closed:
                                     await websocket.send(
                                         json.dumps(
@@ -274,7 +416,7 @@ async def handle_audio_stream(websocket):
                                                 "confidence": r_conf,
                                                 "startMs": replay_start_ms or target_start,
                                                 "endMs": session_audio_ms,
-                                                "engineId": accurate_ready_label if accurate_model else os.path.basename(FAST_MODEL_PATH),
+                                                "engineId": r_engine,
                                                 "replayed": True,
                                                 "refinementId": f"replay-{uuid.uuid4().hex[:8]}",
                                             }
@@ -402,8 +544,12 @@ async def handle_audio_stream(websocket):
 
         while not closed:
             await asyncio.sleep(0.05)
+            use_vosk_primary = (
+                vosk_available
+                and (PREFER_VOSK_ENGINE or (fast_model is None and accurate_model is None))
+            )
             active_fast = fast_model or accurate_model
-            if active_fast is None:
+            if active_fast is None and not use_vosk_primary:
                 continue
 
             now = time.monotonic()
@@ -451,26 +597,33 @@ async def handle_audio_stream(websocket):
 
             t0 = time.monotonic()
             try:
-                # On CUDA GPU, accurate large-v3-turbo finalizes in ~120ms directly;
-                # on CPU, commit immediately via fast model and refine asynchronously with accurate model.
-                use_direct_accurate = (
-                    should_commit and DEVICE == "cuda" and accurate_model is not None
-                )
-                model_for_pass = accurate_model if use_direct_accurate else active_fast
-                exec_for_pass = accurate_executor if use_direct_accurate else fast_executor
-                timeout_s = ACCURATE_TIMEOUT_SEC if use_direct_accurate else FAST_TIMEOUT_SEC
-                text, seg_conf = await asyncio.wait_for(
-                    loop.run_in_executor(
-                        exec_for_pass,
-                        transcribe_sync,
-                        model_for_pass,
-                        audio_np,
-                        prompt_snap,
-                        lang_snap,
-                        use_direct_accurate,
-                    ),
-                    timeout=timeout_s,
-                )
+                if use_vosk_primary:
+                    use_direct_accurate = False
+                    text, seg_conf = await asyncio.wait_for(
+                        loop.run_in_executor(fast_executor, transcribe_vosk_sync, snapshot),
+                        timeout=FAST_TIMEOUT_SEC,
+                    )
+                else:
+                    # On CUDA GPU, accurate large-v3-turbo finalizes in ~120ms directly;
+                    # on CPU, commit immediately via fast model and refine asynchronously with accurate model.
+                    use_direct_accurate = (
+                        should_commit and DEVICE == "cuda" and accurate_model is not None
+                    )
+                    model_for_pass = accurate_model if use_direct_accurate else active_fast
+                    exec_for_pass = accurate_executor if use_direct_accurate else fast_executor
+                    timeout_s = ACCURATE_TIMEOUT_SEC if use_direct_accurate else FAST_TIMEOUT_SEC
+                    text, seg_conf = await asyncio.wait_for(
+                        loop.run_in_executor(
+                            exec_for_pass,
+                            transcribe_sync,
+                            model_for_pass,
+                            audio_np,
+                            prompt_snap,
+                            lang_snap,
+                            use_direct_accurate,
+                        ),
+                        timeout=timeout_s,
+                    )
                 elapsed_ms = (time.monotonic() - t0) * 1000.0
                 if not use_direct_accurate:
                     last_fast_ms = elapsed_ms
@@ -511,6 +664,13 @@ async def handle_audio_stream(websocket):
                     utterance_count += 1
                     last_interim_sent = ""
                     ref_id = f"ref-{uuid.uuid4().hex[:10]}"
+                    final_engine_id = (
+                        f"vosk:{os.path.basename(RESOLVED_VOSK_DIR)}"
+                        if use_vosk_primary
+                        else accurate_ready_label
+                        if use_direct_accurate
+                        else os.path.basename(FAST_MODEL_PATH)
+                    )
                     await websocket.send(
                         json.dumps(
                             {
@@ -521,12 +681,13 @@ async def handle_audio_stream(websocket):
                                 "endMs": snap_end_ms,
                                 "confidence": seg_conf,
                                 "latencyMs": round(elapsed_ms, 1),
-                                "engineId": accurate_ready_label if use_direct_accurate else os.path.basename(FAST_MODEL_PATH),
+                                "engineId": final_engine_id,
                             }
                         )
                     )
                     if (
-                        verification_enabled
+                        not use_vosk_primary
+                        and verification_enabled
                         and not use_direct_accurate
                         and accurate_model is not None
                         and accurate_model is not active_fast

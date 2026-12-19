@@ -41,7 +41,8 @@ contextBridge.exposeInMainWorld('gloryflowDesktop', {
     ipcRenderer.invoke('gloryflow:import-offline-model-path', { modelId, filePaths }),
   openOfflineModelsFolder: (modelId) =>
     ipcRenderer.invoke('gloryflow:open-offline-models-folder', { modelId }),
-  restartWhisperSidecar: () => ipcRenderer.invoke('gloryflow:restart-whisper-sidecar'),
+  restartWhisperSidecar: (preferredModelId) =>
+    ipcRenderer.invoke('gloryflow:restart-whisper-sidecar', preferredModelId || ''),
   startOsSpeech: () => ipcRenderer.invoke('gloryflow:os-speech-start'),
   stopOsSpeech: () => ipcRenderer.invoke('gloryflow:os-speech-stop'),
   onOsSpeechEvent: (callback) => {

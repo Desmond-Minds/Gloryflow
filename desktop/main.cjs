@@ -215,8 +215,48 @@ function scheduleWhisperRestart() {
   }, delayMs);
 }
 
-function startOfflineWhisperSidecar(userEnv) {
+let preferredOfflineSttModelId = '';
+
+function getOfflineSttConfigPath() {
+  return path.join(app.getPath('userData'), 'offline-stt-config.json');
+}
+
+function loadPreferredOfflineSttModelId() {
+  try {
+    const file = getOfflineSttConfigPath();
+    if (fs.existsSync(file)) {
+      const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+      if (typeof parsed.preferredOfflineSttModelId === 'string') {
+        return parsed.preferredOfflineSttModelId.trim();
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return '';
+}
+
+function savePreferredOfflineSttModelId(modelId) {
+  try {
+    fs.mkdirSync(app.getPath('userData'), { recursive: true });
+    fs.writeFileSync(
+      getOfflineSttConfigPath(),
+      JSON.stringify({ preferredOfflineSttModelId: modelId || '' }, null, 2),
+      'utf8'
+    );
+  } catch {
+    // ignore
+  }
+}
+
+function startOfflineWhisperSidecar(userEnv, preferredModelId) {
   cachedUserEnv = userEnv || cachedUserEnv || {};
+  if (typeof preferredModelId === 'string' && preferredModelId.trim()) {
+    preferredOfflineSttModelId = preferredModelId.trim();
+    savePreferredOfflineSttModelId(preferredOfflineSttModelId);
+  } else if (!preferredOfflineSttModelId) {
+    preferredOfflineSttModelId = loadPreferredOfflineSttModelId();
+  }
   if (whisperProcess && !whisperProcess.killed) {
     try {
       whisperProcess.kill();
@@ -235,7 +275,64 @@ function startOfflineWhisperSidecar(userEnv) {
       return false;
     }
   };
+  const modelFolderForId = (id) => {
+    if (!id) return '';
+    if (id === 'vosk-lightweight-stt') return 'vosk';
+    if (id === 'whisper-cpp-standby') return 'whisper-cpp';
+    return id.replace(/[^a-zA-Z0-9._-]/g, '-');
+  };
+
+  const preferredFolder = modelFolderForId(preferredOfflineSttModelId);
+  const preferredDirs = preferredFolder
+    ? [
+        path.join(userModelsDir, preferredFolder),
+        path.join(bundledPreviewModelsDir, preferredFolder),
+        path.join(resBase, 'desktop', 'models', preferredFolder),
+      ]
+    : [];
+  const selectedModelDir = preferredDirs.find(dirHasFiles) || '';
+
+  // Scan ALL custom uploaded model subfolders under userModelsDir & bundledPreviewModelsDir so ANY user-uploaded
+  // Faster-Whisper or Vosk model works regardless of what name/slot the user chose!
+  const listAllModelSubdirs = (rootDir) => {
+    try {
+      if (!fs.existsSync(rootDir)) return [];
+      return fs
+        .readdirSync(rootDir, { withFileTypes: true })
+        .filter((e) => e.isDirectory() && !e.name.startsWith('.'))
+        .map((e) => path.join(rootDir, e.name))
+        .filter(dirHasFiles);
+    } catch {
+      return [];
+    }
+  };
+  const containsMarker = (dir, checkFn, depth = 0) => {
+    if (depth > 2) return false;
+    try {
+      const entries = fs.readdirSync(dir, { withFileTypes: true });
+      for (const e of entries) {
+        if (e.name.startsWith('.')) continue;
+        const full = path.join(dir, e.name);
+        if (e.isFile() && checkFn(e.name.toLowerCase(), full)) return true;
+        if (e.isDirectory() && containsMarker(full, checkFn, depth + 1)) return true;
+      }
+    } catch {
+      return false;
+    }
+    return false;
+  };
+  const isCt2Dir = (dir) => containsMarker(dir, (name) => name === 'model.bin');
+  const isVoskDir = (dir) =>
+    containsMarker(dir, (name) => name === 'final.mdl' || name === 'mfcc.conf' || name === 'model.conf');
+
+  const allUserAndBundled = [
+    ...preferredDirs.filter(dirHasFiles),
+    ...listAllModelSubdirs(userModelsDir),
+    ...listAllModelSubdirs(bundledPreviewModelsDir),
+  ];
+
   const accurateCandidates = [
+    ...preferredDirs,
     path.join(userModelsDir, 'faster-whisper-large-v3-turbo'),
     path.join(bundledPreviewModelsDir, 'faster-whisper-large-v3-turbo'),
     path.join(resBase, 'desktop', 'models', 'faster-whisper-large-v3-turbo'),
@@ -250,25 +347,43 @@ function startOfflineWhisperSidecar(userEnv) {
     path.join(userModelsDir, 'faster-whisper-base'),
     path.join(bundledPreviewModelsDir, 'faster-whisper-base'),
     path.join(resBase, 'desktop', 'models', 'faster-whisper-base'),
+    ...allUserAndBundled.filter(isCt2Dir),
   ];
   const fastCandidates = [
+    ...preferredDirs,
     path.join(userModelsDir, 'faster-whisper-base'),
     path.join(bundledPreviewModelsDir, 'faster-whisper-base'),
     path.join(resBase, 'desktop', 'models', 'faster-whisper-base'),
     path.join(userModelsDir, 'faster-whisper-small'),
     path.join(bundledPreviewModelsDir, 'faster-whisper-small'),
     path.join(resBase, 'desktop', 'models', 'faster-whisper-small'),
+    path.join(userModelsDir, 'faster-whisper-medium'),
+    path.join(userModelsDir, 'faster-whisper-large-v3-turbo'),
+    ...allUserAndBundled.filter(isCt2Dir),
   ];
-  const modelDir = accurateCandidates.find(dirHasFiles);
-  const fastModelDir = fastCandidates.find(dirHasFiles);
+  const voskCandidates = [
+    ...preferredDirs.filter(isVoskDir),
+    ...allUserAndBundled.filter(isVoskDir),
+    path.join(userModelsDir, 'vosk'),
+    path.join(userModelsDir, 'vosk-lightweight-stt'),
+    path.join(bundledPreviewModelsDir, 'vosk'),
+    path.join(bundledPreviewModelsDir, 'vosk-lightweight-stt'),
+    path.join(resBase, 'desktop', 'models', 'vosk'),
+  ];
+  const modelDir = accurateCandidates.find((d) => dirHasFiles(d) && isCt2Dir(d)) || accurateCandidates.find(dirHasFiles);
+  const fastModelDir = fastCandidates.find((d) => dirHasFiles(d) && isCt2Dir(d)) || fastCandidates.find(dirHasFiles);
+  const voskModelDir = voskCandidates.find(dirHasFiles) || '';
   const compiledSidecar = path.join(resBase, 'desktop', 'sidecar-bin', 'whisper-sidecar.exe');
   const sidecarScript = path.join(__dirname, 'whisper-sidecar.py');
 
   const env = {
     ...process.env,
     PYTHONUNBUFFERED: '1',
+    GLORYFLOW_SELECTED_MODEL_DIR: selectedModelDir,
     GLORYFLOW_WHISPER_MODEL_DIR: modelDir || 'large-v3-turbo',
     GLORYFLOW_WHISPER_FAST_MODEL_DIR: fastModelDir || 'base',
+    GLORYFLOW_VOSK_MODEL_DIR: voskModelDir,
+    GLORYFLOW_PREFERRED_OFFLINE_STT: preferredOfflineSttModelId || '',
     GLORYFLOW_WHISPER_LANG:
       cachedUserEnv.GLORYFLOW_WHISPER_LANG || process.env.GLORYFLOW_WHISPER_LANG || 'en',
   };
@@ -1348,7 +1463,13 @@ function setupMenuAndIpc() {
     if (!safeId || filePaths.length === 0) {
       return { ok: false, error: 'Model ID and at least one file or folder are required.' };
     }
-    const targetDir = path.join(app.getPath('userData'), 'models', safeId);
+    const folderName =
+      safeId === 'vosk-lightweight-stt'
+        ? 'vosk'
+        : safeId === 'whisper-cpp-standby'
+        ? 'whisper-cpp'
+        : safeId;
+    const targetDir = path.join(app.getPath('userData'), 'models', folderName);
     fs.mkdirSync(targetDir, { recursive: true });
     let copiedCount = 0;
 
@@ -1370,7 +1491,19 @@ function setupMenuAndIpc() {
             if (entries.length === 1 && entries[0].isDirectory()) {
               const nested = path.join(targetDir, entries[0].name);
               const nestedFiles = fs.readdirSync(nested);
-              if (nestedFiles.some((f) => f === 'model.bin' || f === 'config.json' || f.endsWith('.bin'))) {
+              if (
+                nestedFiles.some(
+                  (f) =>
+                    f === 'model.bin' ||
+                    f === 'config.json' ||
+                    f === 'am' ||
+                    f === 'conf' ||
+                    f === 'graph' ||
+                    f.endsWith('.bin') ||
+                    f.endsWith('.onnx') ||
+                    f.endsWith('.mdl')
+                )
+              ) {
                 fs.cpSync(nested, targetDir, { recursive: true, force: true });
                 fs.rmSync(nested, { recursive: true, force: true });
               }
@@ -1382,16 +1515,35 @@ function setupMenuAndIpc() {
           }
         }
       }
-      if (/whisper/i.test(safeId)) {
+      // Detect if imported folder is a Faster-Whisper or Vosk speech model (even if custom-named!)
+      const hasSpeechMarker = (dir, depth = 0) => {
+        if (depth > 2) return false;
+        try {
+          for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+            if (e.name.startsWith('.')) continue;
+            const full = path.join(dir, e.name);
+            const low = e.name.toLowerCase();
+            if (e.isFile() && (low === 'model.bin' || low === 'final.mdl' || low === 'model.conf' || low === 'mfcc.conf')) {
+              return true;
+            }
+            if (e.isDirectory() && hasSpeechMarker(full, depth + 1)) return true;
+          }
+        } catch {
+          return false;
+        }
+        return false;
+      };
+      const isSpeechModel = /whisper|vosk|stt|custom|speech/i.test(safeId) || hasSpeechMarker(targetDir);
+      if (isSpeechModel) {
         whisperRestartTimestamps = [];
-        startOfflineWhisperSidecar(cachedUserEnv);
+        startOfflineWhisperSidecar(cachedUserEnv, safeId);
       }
       return {
         ok: true,
         targetDir,
         copiedCount,
-        message: /whisper/i.test(safeId)
-          ? `Imported into ${safeId} and restarted Offline Whisper engine.`
+        message: isSpeechModel
+          ? `Imported into ${safeId} and started the Offline Speech engine with it.`
           : `Imported ${copiedCount} item(s) into ${safeId}.`,
       };
     } catch (err) {
@@ -1411,12 +1563,12 @@ function setupMenuAndIpc() {
     return { ok: !errMsg, path: dir, error: errMsg || undefined };
   });
 
-  ipcMain.handle('gloryflow:restart-whisper-sidecar', async (event) => {
+  ipcMain.handle('gloryflow:restart-whisper-sidecar', async (event, preferredModelId) => {
     if (!isFromMainWindow(event)) return { ok: false, error: 'Unauthorized' };
     try {
       whisperRestartTimestamps = [];
-      startOfflineWhisperSidecar(cachedUserEnv);
-      return { ok: true, message: 'Offline Whisper sidecar restarted with active models.' };
+      startOfflineWhisperSidecar(cachedUserEnv, typeof preferredModelId === 'string' ? preferredModelId : undefined);
+      return { ok: true, message: 'Offline Whisper/Vosk sidecar restarted with selected model.' };
     } catch (err) {
       return { ok: false, error: err && err.message ? err.message : 'Could not restart Whisper sidecar.' };
     }

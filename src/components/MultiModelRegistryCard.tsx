@@ -119,6 +119,9 @@ export function MultiModelRegistryCard({
       if (json.modelsRoot) setModelsRoot(json.modelsRoot);
       setSupervisor(json.supervisor || null);
       setResources(json.resources || null);
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent('gloryflow:models-updated'));
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to load model registry');
     } finally {

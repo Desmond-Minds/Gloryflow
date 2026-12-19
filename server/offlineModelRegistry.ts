@@ -492,8 +492,12 @@ export class OfflineModelRegistry {
     const mediumInfo = resolveModelFolderInfo('faster-whisper-medium');
     const smallInfo = resolveModelFolderInfo('faster-whisper-small');
     const baseInfo = resolveModelFolderInfo('faster-whisper-base');
-    const whisperCppInfo = resolveModelFolderInfo('whisper-cpp');
-    const voskInfo = resolveModelFolderInfo('vosk');
+    const whisperCppPrimary = resolveModelFolderInfo('whisper-cpp');
+    const whisperCppInfo = whisperCppPrimary.found
+      ? whisperCppPrimary
+      : resolveModelFolderInfo('whisper-cpp-standby');
+    const voskPrimary = resolveModelFolderInfo('vosk');
+    const voskInfo = voskPrimary.found ? voskPrimary : resolveModelFolderInfo('vosk-lightweight-stt');
 
     const ollamaRunning = Boolean(ctx?.ollamaRunning);
     const ollamaModels = ctx?.ollamaModels || [];

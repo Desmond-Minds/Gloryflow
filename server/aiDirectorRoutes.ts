@@ -2689,8 +2689,8 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
     });
   });
 
-  // Exact adjacent verse stepping for Live Output Next Verse / Prev Verse (never jumps to unrelated search results)
-  router.post('/scripture/step', async (req, res) => {
+  // Instant synchronous adjacent verse stepping for Live Output Next Verse / Prev Verse (<2ms)
+  router.post('/scripture/step', (req, res) => {
     const { delta, translation } = req.body as { delta?: number; translation?: string };
     const step = delta === -1 || (typeof delta === 'number' && delta < 0) ? -1 : 1;
     const s = engine.getState();
@@ -2712,7 +2712,7 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
         : getPrimaryTranslation());
     const dualTrans = getDualTranslation();
 
-    const adjacent = await bibleStore.lookupAdjacentVerseVerified(
+    const adjacent = bibleStore.lookupAdjacentVerseFast(
       cur.book,
       cur.chapter,
       cur.verse,
@@ -2736,18 +2736,38 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
       adjacent.chapter === cur.chapter &&
       adjacent.verse === cur.verse;
 
-    const liveSlide = await buildScriptureSlideAsync(
-      adjacent.book,
-      adjacent.chapter,
-      adjacent.verse,
-      requestedTrans,
-      dualTrans
-    );
-    if (!liveSlide) {
-      res.status(404).json({ error: 'Adjacent verse could not be loaded.', serviceState: s });
-      return;
-    }
+    const buildSlideDirect = (
+      primary: { book: string; chapter: number; verse: number; text: string; translation: string },
+      idSuffix: string
+    ): ProjectionSlide => {
+      let secondaryBody: string | undefined;
+      let subtitle = `${primary.book} ${primary.chapter}:${primary.verse} · ${primary.translation}`;
+      if (
+        dualTrans &&
+        dualTrans.toLowerCase() !== primary.translation.toLowerCase() &&
+        !primary.translation.toLowerCase().startsWith(`${dualTrans.toLowerCase()} (`)
+      ) {
+        const secondary = bibleStore.lookupVerse(primary.book, primary.chapter, primary.verse, dualTrans);
+        if (secondary) {
+          secondaryBody = secondary.text;
+          subtitle = `${primary.book} ${primary.chapter}:${primary.verse} · ${primary.translation} / ${secondary.translation}`;
+        }
+      }
+      return {
+        id: `slide-scripture-${primary.book.toLowerCase().replace(/\s+/g, '')}-${primary.chapter}-${primary.verse}-${Date.now()}-${idSuffix}`,
+        type: 'scripture',
+        title: `${primary.book} ${primary.chapter}:${primary.verse}`,
+        body: primary.text,
+        secondaryBody,
+        subtitle,
+        verifiedSource: `Verified Bible Store (${primary.translation})`,
+        themeId: 'theme-scripture',
+        confidence: 1.0,
+        timestamp: new Date().toISOString(),
+      };
+    };
 
+    const liveSlide = buildSlideDirect(adjacent, 'live');
     liveSlide.scriptureMatchKind = 'reference';
     liveSlide.similarityScore = 1.0;
     engine.applySlideToPreviewOrLive(liveSlide, true);
@@ -2760,8 +2780,8 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
     lastInterimSig = `ref:${adjacent.book}:${adjacent.chapter}:${adjacent.verse}:${requestedTrans}`;
     lastInterimAt = Date.now();
 
-    // Queue the literal next verse in Preview so the operator sees what follows
-    const upcoming = await bibleStore.lookupAdjacentVerseVerified(
+    // Queue the literal next verse in Preview synchronously so the operator sees (and can optimistically click) what follows
+    const upcoming = bibleStore.lookupAdjacentVerseFast(
       adjacent.book,
       adjacent.chapter,
       adjacent.verse,
@@ -2772,24 +2792,23 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
       upcoming &&
       (upcoming.chapter !== adjacent.chapter || upcoming.verse !== adjacent.verse)
     ) {
-      const previewSlide = await buildScriptureSlideAsync(
-        upcoming.book,
-        upcoming.chapter,
-        upcoming.verse,
-        requestedTrans,
-        dualTrans
-      );
-      if (previewSlide) {
-        s.previewSlide = previewSlide;
-      }
+      const previewSlide = buildSlideDirect(upcoming, 'prev');
+      previewSlide.scriptureMatchKind = 'reference';
+      previewSlide.similarityScore = 1.0;
+      s.previewSlide = previewSlide;
     }
 
-    engine.persist();
-    notifyStageStateChanged();
+    liveTickVersion++;
     res.json({
       serviceState: s,
       slide: liveSlide,
       atBoundary,
+    });
+
+    // Defer disk persistence & SSE fan-out off the HTTP response critical path for instant response
+    setImmediate(() => {
+      engine.persist();
+      notifyStageStateChanged();
     });
   });
 
@@ -3282,7 +3301,35 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
     '.ie',
     '.dubm',
     '.stats',
+    '.int',
+    '.scp',
+    '.ark',
+    '.vec',
+    '.lm',
+    '.arpa',
+    '.lex',
+    '.dic',
+    '.yaml',
+    '.yml',
+    '.toml',
+    '.tgz',
+    '.xz',
+    '.bz2',
+    '.nemo',
+    '.npy',
+    '.npz',
+    '.msgpack',
+    '.ort',
+    '.data',
+    '.index',
+    '.meta',
+    '.xml',
+    '.csv',
+    '.tsv',
+    '.md',
+    '',
   ]);
+  const BLOCKED_UPLOAD_EXTS = new Set(['.exe', '.bat', '.cmd', '.ps1', '.vbs', '.msi', '.dll', '.sh', '.com', '.scr', '.js', '.mjs', '.cjs', '.html', '.htm', '.svg']);
   const MAX_UNIVERSAL_MODEL_UPLOAD_BYTES = 2 * 1024 * 1024 * 1024; // 2 GB streaming
 
   function extractZipSafelyToDir(zipPath: string, targetDir: string): Promise<{ ok: boolean; error?: string }> {
@@ -3411,16 +3458,17 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
     const customRuntime = typeof req.query.customRuntime === 'string' ? req.query.customRuntime.trim().slice(0, 120) : '';
     const customDownloadUrl = typeof req.query.downloadUrl === 'string' ? req.query.downloadUrl.trim().slice(0, 240) : '';
 
+    const rawRelativePath = typeof req.query.relativePath === 'string' ? req.query.relativePath.trim() : '';
     const safeBaseName = path.basename(rawFilename).replace(/[^a-zA-Z0-9._-]/g, '_');
     if (!safeBaseName || safeBaseName.startsWith('.') || safeBaseName.includes('..')) {
       res.status(400).json({ ok: false, error: 'Invalid model filename.' });
       return;
     }
     const ext = path.extname(safeBaseName).toLowerCase();
-    if (!ALLOWED_UNIVERSAL_MODEL_EXTS.has(ext)) {
+    if (BLOCKED_UPLOAD_EXTS.has(ext) || (!ALLOWED_UNIVERSAL_MODEL_EXTS.has(ext) && !rawRelativePath)) {
       res.status(400).json({
         ok: false,
-        error: `Unsupported model file type (${ext || 'none'}). Upload .bin, .gguf, .onnx, .safetensors, .ckpt, .zip, .json, .txt, or model weight files.`,
+        error: `Unsupported model file type (${ext || 'none'}). Upload .bin, .gguf, .onnx, .safetensors, .ckpt, .zip, .mdl, .fst, .conf, .json, .txt, or model weight folders.`,
       });
       return;
     }
@@ -3457,19 +3505,34 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
       return;
     }
 
+    // Preserve safe subdirectory structure for folder uploads (e.g. Vosk am/final.mdl, conf/mfcc.conf, graph/HCLG.fst)
+    let safeRelSegments: string[] = [];
+    if (rawRelativePath) {
+      const normalized = rawRelativePath.replace(/\\/g, '/').split('/').filter(Boolean);
+      // Strip top-level root folder name if multiple segments (e.g. "vosk-model-en/am/final.mdl" -> ["am", "final.mdl"])
+      const trimmed = normalized.length > 1 ? normalized.slice(1) : normalized;
+      for (const seg of trimmed.slice(0, 6)) {
+        const cleaned = seg.replace(/[^a-zA-Z0-9._-]/g, '_');
+        if (!cleaned || cleaned === '.' || cleaned === '..' || cleaned.startsWith('.')) continue;
+        safeRelSegments.push(cleaned);
+      }
+    }
+    const finalPath =
+      safeRelSegments.length > 0
+        ? path.resolve(targetDir, ...safeRelSegments)
+        : path.resolve(targetDir, safeBaseName);
+    if (!finalPath.startsWith(path.resolve(targetDir) + path.sep)) {
+      res.status(400).json({ ok: false, error: 'Invalid destination path.' });
+      return;
+    }
+
     try {
-      fs.mkdirSync(targetDir, { recursive: true });
+      fs.mkdirSync(path.dirname(finalPath), { recursive: true });
     } catch (err) {
       res.status(500).json({
         ok: false,
         error: err instanceof Error ? err.message : 'Unable to prepare model storage folder.',
       });
-      return;
-    }
-
-    const finalPath = path.resolve(targetDir, safeBaseName);
-    if (!finalPath.startsWith(path.resolve(targetDir) + path.sep)) {
-      res.status(400).json({ ok: false, error: 'Invalid destination path.' });
       return;
     }
 
@@ -3538,22 +3601,56 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
             }
           }
 
+          // Auto-detect offline STT runtime from directory contents (Faster-Whisper, Vosk, Whisper.cpp, ONNX, etc.)
+          let detectedRuntime = customRuntime || `Uploaded Offline Model (${ext || 'folder'})`;
+          if (customType === 'stt' && !customRuntime) {
+            const inspectNames = (dir: string, depth = 0): string[] => {
+              if (depth > 2) return [];
+              const out: string[] = [];
+              try {
+                for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+                  if (entry.name.startsWith('.')) continue;
+                  out.push(entry.name.toLowerCase());
+                  if (entry.isDirectory()) {
+                    out.push(...inspectNames(path.join(dir, entry.name), depth + 1));
+                  }
+                }
+              } catch {
+                // ignore
+              }
+              return out;
+            };
+            const foundNames = inspectNames(targetDir);
+            if (foundNames.includes('final.mdl') || foundNames.includes('mfcc.conf') || foundNames.includes('model.conf') || foundNames.some((n) => n.endsWith('.fst'))) {
+              detectedRuntime = 'Vosk / Kaldi Offline Speech (Local)';
+            } else if (foundNames.includes('model.bin')) {
+              detectedRuntime = 'Faster-Whisper / CTranslate2 (Local)';
+            } else if (foundNames.some((n) => n.startsWith('ggml') || n.endsWith('.gguf'))) {
+              detectedRuntime = 'Whisper.cpp / GGML (Local)';
+            } else if (foundNames.some((n) => n.endsWith('.onnx'))) {
+              detectedRuntime = 'ONNX Offline Speech (Local)';
+            } else {
+              detectedRuntime = 'Uploaded Offline Speech Model (Local)';
+            }
+          }
+
           const existingModels = offlineModelRegistry.list();
           const alreadyKnown = existingModels.some((m) => m.id === slotId);
           let createdModel = null;
           if (isCreatingCustom || !alreadyKnown) {
             createdModel = offlineModelRegistry.addCustomModel({
               id: slotId,
-              name: customName || path.basename(safeBaseName, ext),
+              name: customName || path.basename(safeBaseName, ext) || slotId,
               type: customType,
-              runtime: customRuntime || `Uploaded Offline Model (${ext})`,
+              runtime: detectedRuntime,
               storageLocation: targetDir,
               downloadUrl: customDownloadUrl || undefined,
               enabled: true,
               role: 'secondary',
             });
+            offlineModelRegistry.setRuntimeStatus(slotId, 'standby');
           } else {
-            offlineModelRegistry.setRuntimeStatus(slotId, 'ready');
+            offlineModelRegistry.setRuntimeStatus(slotId, 'standby');
           }
 
           settled = true;

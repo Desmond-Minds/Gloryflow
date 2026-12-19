@@ -56,7 +56,7 @@ export interface GloryflowDesktopBridge {
   openOfflineModelsFolder?: (
     modelId?: string
   ) => Promise<{ ok: boolean; path?: string; error?: string }>;
-  restartWhisperSidecar?: () => Promise<{ ok: boolean; message?: string; error?: string }>;
+  restartWhisperSidecar?: (preferredModelId?: string) => Promise<{ ok: boolean; message?: string; error?: string }>;
   startOsSpeech?: () => Promise<{ ok: boolean; error?: string }>;
   stopOsSpeech?: () => Promise<{ ok: boolean }>;
   onOsSpeechEvent?: (

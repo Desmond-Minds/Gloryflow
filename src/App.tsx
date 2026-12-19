@@ -62,6 +62,8 @@ export default function App() {
   const dismissedIdsRef = useRef<Map<string, number>>(new Map());
   const manualActionTsRef = useRef<number>(0);
   const manualProjectSeqRef = useRef<number>(0);
+  const stepSeqRef = useRef<number>(0);
+  const stepChainRef = useRef<Promise<void>>(Promise.resolve());
   const pendingActionsRef = useRef<Set<string>>(new Set());
   const captionClearTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingCaptionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -1176,29 +1178,73 @@ export default function App() {
 
   async function handleStepScripture(delta: 1 | -1) {
     setErrorBanner(null);
-    const resp = await fetch('/api/scripture/step', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ delta }),
-    });
-    const json = (await resp.json()) as {
-      serviceState?: ServiceState;
-      atBoundary?: boolean;
-      error?: string;
-    };
-    if (!resp.ok) {
-      if (json.error && !json.atBoundary) setErrorBanner(json.error);
-      else if (json.atBoundary && json.error) setErrorBanner(json.error);
-      return;
-    }
-    if (json.serviceState) {
+    manualActionTsRef.current = Date.now();
+    const mySeq = ++stepSeqRef.current;
+
+    // 0ms optimistic Next Verse promotion: previewSlide already holds the literal next verse!
+    if (delta === 1) {
       setData((prev) => {
         if (!prev) return prev;
-        const next = { ...prev, serviceState: json.serviceState! };
-        broadcastStage({ serviceState: next.serviceState, themes: next.visualThemes });
-        return next;
+        const preview = prev.serviceState.previewSlide;
+        if (
+          preview &&
+          preview.type === 'scripture' &&
+          preview.title &&
+          preview.title !== prev.serviceState.liveSlide.title
+        ) {
+          const optimisticServiceState: ServiceState = {
+            ...prev.serviceState,
+            liveSlide: preview,
+            blackout: false,
+          };
+          const next = { ...prev, serviceState: optimisticServiceState };
+          broadcastStage({ serviceState: next.serviceState, themes: next.visualThemes });
+          return next;
+        }
+        return prev;
       });
     }
+
+    // Serialize rapid consecutive Next/Prev clicks so every click steps cleanly without races or hanging
+    const runStep = async () => {
+      try {
+        const resp = await fetch('/api/scripture/step', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          signal: AbortSignal.timeout(5000),
+          body: JSON.stringify({ delta }),
+        });
+        const json = (await resp.json()) as {
+          serviceState?: ServiceState;
+          atBoundary?: boolean;
+          error?: string;
+        };
+        if (!resp.ok) {
+          if (mySeq === stepSeqRef.current && json.error) {
+            setErrorBanner(json.error);
+          }
+          return;
+        }
+        if (json.serviceState && mySeq === stepSeqRef.current) {
+          manualActionTsRef.current = Date.now();
+          setData((prev) => {
+            if (!prev) return prev;
+            const next = { ...prev, serviceState: json.serviceState! };
+            broadcastStage({ serviceState: next.serviceState, themes: next.visualThemes });
+            return next;
+          });
+        }
+      } catch (err) {
+        if (mySeq === stepSeqRef.current) {
+          setErrorBanner(
+            err instanceof Error ? `Step verse failed: ${err.message}` : 'Could not step to adjacent verse.'
+          );
+        }
+      }
+    };
+
+    stepChainRef.current = stepChainRef.current.then(runStep, runStep);
+    return stepChainRef.current;
   }
 
   function handleMediaUpdated(payload: {
