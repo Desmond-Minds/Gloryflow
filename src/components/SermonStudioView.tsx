@@ -1,12 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
-import { BookOpen, Check, Download, FileText, Quote, Sparkles, X } from 'lucide-react';
+import { AlertTriangle, BookOpen, Check, Download, Edit3, FileText, Quote, Sparkles, Subtitles, X } from 'lucide-react';
 import type {
   AIEngineMode,
   AnnouncementItem,
   ProjectionSlide,
   ProviderModelOption,
   SermonState,
+  ServiceState,
+  VisualTheme,
 } from '../../shared/types.ts';
+import { AiVisualsGeneratorPanel } from './AiVisualsGeneratorPanel.tsx';
 import { SavedTranscriptAnalystPanel } from './SavedTranscriptAnalystPanel.tsx';
 
 interface SermonStudioViewProps {
@@ -16,6 +19,9 @@ interface SermonStudioViewProps {
   engineMode: AIEngineMode;
   providers: ProviderModelOption[];
   selectedModelId?: string;
+  autoGenerateVisualsEnabled?: boolean;
+  onToggleAutoGenerateVisuals?: (enabled: boolean) => void;
+  onVisualApplied?: (payload: { visualThemes?: VisualTheme[]; serviceState?: ServiceState }) => void;
   onSelectModel?: (id: string) => void;
   onSwitchToOffline?: () => void;
   onQuoteStatus: (id: string, status: 'approved' | 'projected' | 'dismissed') => Promise<void>;
@@ -33,6 +39,9 @@ export function SermonStudioView({
   engineMode,
   providers,
   selectedModelId,
+  autoGenerateVisualsEnabled = false,
+  onToggleAutoGenerateVisuals,
+  onVisualApplied,
   onSelectModel,
   onSwitchToOffline,
   onQuoteStatus,
@@ -45,7 +54,7 @@ export function SermonStudioView({
   const [titleInput, setTitleInput] = useState(sermon.title);
   const [speakerInput, setSpeakerInput] = useState(sermon.speaker);
   const [modelChoice, setModelChoice] = useState<string>(() =>
-    engineMode === 'offline' ? 'ollama-local-llm' : selectedModelId || 'auto'
+    engineMode === 'offline' ? 'local-offline-extractive' : selectedModelId || 'auto'
   );
   const [recapDraft, setRecapDraft] = useState<{
     centralMessage: string;
@@ -60,6 +69,16 @@ export function SermonStudioView({
   const [showOfflineOffer, setShowOfflineOffer] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
 
+  // Inline Announcement editing state
+  const [editingAnnId, setEditingAnnId] = useState<string | null>(null);
+  const [editAnnDraft, setEditAnnDraft] = useState<{
+    broadcastTitle: string;
+    dateText: string;
+    timeText: string;
+    venue: string;
+    summary: string;
+  }>({ broadcastTitle: '', dateText: '', timeText: '', venue: '', summary: '' });
+
   useEffect(() => {
     return () => {
       abortRef.current?.abort();
@@ -68,9 +87,7 @@ export function SermonStudioView({
 
   useEffect(() => {
     if (engineMode === 'offline') {
-      setModelChoice((cur) =>
-        cur === 'local-offline-extractive' || cur === 'ollama-local-llm' ? cur : 'ollama-local-llm'
-      );
+      setModelChoice('local-offline-extractive');
       setShowOfflineOffer(false);
     }
   }, [engineMode]);
@@ -81,6 +98,39 @@ export function SermonStudioView({
   const [annTime, setAnnTime] = useState('');
   const [annVenue, setAnnVenue] = useState('');
   const [annSummary, setAnnSummary] = useState('');
+
+  async function handlePunchlineAction(
+    id: string,
+    status: 'approved' | 'projected' | 'dismissed',
+    mode?: 'quote_card' | 'lower_third'
+  ) {
+    const res = await fetch(`/api/sermon/punchlines/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ status, mode }),
+    });
+    if (res.ok) {
+      await onRefreshState();
+    }
+  }
+
+  async function handleSaveAnnouncementEdit(id: string) {
+    const res = await fetch(`/api/announcements/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        broadcastTitle: editAnnDraft.broadcastTitle,
+        dateText: editAnnDraft.dateText,
+        timeText: editAnnDraft.timeText,
+        venue: editAnnDraft.venue,
+        summary: editAnnDraft.summary,
+      }),
+    });
+    if (res.ok) {
+      setEditingAnnId(null);
+      await onRefreshState();
+    }
+  }
 
   function handleCancelRecap() {
     abortRef.current?.abort();
@@ -157,7 +207,15 @@ export function SermonStudioView({
         title: sermon.title,
         body: points.length
           ? points.map((p, i) => `${i + 1}. ${p}`).join('\n')
-          : sermon.liveSummary,
+          : (() => {
+              const c = (sermon.liveSummary || '')
+                .replace(
+                  /^(?:based\s+on|from)\s+(?:the\s+)?(?:\d+\s+)?(?:saved\s+)?(?:service\s+)?transcript(?:\s+lines?|\s+log)?[,:\s-]*/i,
+                  ''
+                )
+                .trim();
+              return c ? c.charAt(0).toUpperCase() + c.slice(1) : '';
+            })(),
         subtitle: `${sermon.speaker} · ${sermon.date}`,
         metadataLine: churchName,
         themeId: 'theme-sermon',
@@ -261,7 +319,17 @@ export function SermonStudioView({
             </div>
             <div className="space-y-1">
               <p className="text-[11px] font-medium text-[#D4A853]">Live Summary So Far</p>
-              <p className="text-xs text-neutral-200 leading-relaxed">{sermon.liveSummary}</p>
+              <p className="text-xs text-neutral-200 leading-relaxed">
+                {(() => {
+                  const c = (sermon.liveSummary || '')
+                    .replace(
+                      /^(?:based\s+on|from)\s+(?:the\s+)?(?:\d+\s+)?(?:saved\s+)?(?:service\s+)?transcript(?:\s+lines?|\s+log)?[,:\s-]*/i,
+                      ''
+                    )
+                    .trim();
+                  return c ? c.charAt(0).toUpperCase() + c.slice(1) : '';
+                })()}
+              </p>
             </div>
           </div>
 
@@ -497,58 +565,243 @@ export function SermonStudioView({
             </div>
           </div>
         </section>
+
+        {/* Agent 3 Pastor's Punchlines & Quotable Declarations */}
+        <section className="bg-[#12151D] border border-white/10 rounded-lg p-5 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-sm font-semibold text-white flex items-center gap-2">
+              <Sparkles className="w-4 h-4 text-[#D4A853]" />
+              Pastor’s Punchlines &amp; Quotable Declarations ({(sermon.punchlines || []).filter((p) => p.status !== 'dismissed').length})
+            </h3>
+            {sermon.lastAgent3RunAt && (
+              <span className="text-[11px] text-neutral-500 font-mono">
+                Updated {sermon.lastAgent3RunAt.slice(11, 19)}
+              </span>
+            )}
+          </div>
+          {!(sermon.punchlines && sermon.punchlines.some((p) => p.status !== 'dismissed')) ? (
+            <p className="text-xs text-neutral-500 py-4 text-center">
+              Agent 3 automatically extracts exact timestamped pastor punchlines during preaching for 1-click Quote Card or Lower-Third projection.
+            </p>
+          ) : (
+            <div className="divide-y divide-white/8">
+              {(sermon.punchlines || [])
+                .filter((p) => p.status !== 'dismissed')
+                .map((pl) => (
+                  <div key={pl.id} className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="space-y-1 max-w-2xl">
+                      <div className="flex flex-wrap items-center gap-2 text-[11px] text-neutral-400">
+                        <span className="font-mono text-[#D4A853]">{pl.elapsedFormatted}</span>
+                        <span>·</span>
+                        <span className="font-mono">{Math.round(pl.confidence * 100)}% faithful</span>
+                        {pl.associatedScripture && (
+                          <>
+                            <span>·</span>
+                            <span className="text-sky-300">{pl.associatedScripture}</span>
+                          </>
+                        )}
+                      </div>
+                      <p className="text-sm font-medium text-white">“{pl.cleanedCaption}”</p>
+                      {pl.exactQuote !== pl.cleanedCaption && (
+                        <p className="text-[11px] text-neutral-500 italic">Exact: {pl.exactQuote}</p>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => void handlePunchlineAction(pl.id, 'projected', 'quote_card')}
+                        className="px-2.5 py-1.5 rounded bg-[#D4A853] hover:bg-[#e1b96b] text-[#0B0D11] text-xs font-semibold inline-flex items-center gap-1"
+                      >
+                        <Quote className="w-3 h-3" /> Quote Card
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handlePunchlineAction(pl.id, 'projected', 'lower_third')}
+                        className="px-2.5 py-1.5 rounded bg-white/10 hover:bg-white/15 text-white text-xs font-medium inline-flex items-center gap-1"
+                      >
+                        <Subtitles className="w-3 h-3" /> Lower Third
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void handlePunchlineAction(pl.id, 'dismissed')}
+                        className="p-1.5 rounded bg-white/5 text-neutral-400 hover:text-white"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+            </div>
+          )}
+        </section>
+
+        {/* Built-in AI Visuals & Background Generator + Persistent Local Gallery */}
+        <AiVisualsGeneratorPanel
+          sermonTheme={sermon.centralTheme || sermon.title}
+          autoGenerateEnabled={autoGenerateVisualsEnabled}
+          onToggleAutoGenerate={onToggleAutoGenerateVisuals}
+          onApplied={onVisualApplied}
+        />
       </div>
 
-      {/* Right: Automatic & Manual Church Announcements Studio */}
+      {/* Right: Dedicated Contextual Church Announcements Slot */}
       <div className="lg:col-span-4 space-y-5">
         <section className="bg-[#12151D] border border-white/10 rounded-lg p-4 space-y-3">
-          <h3 className="text-sm font-semibold text-white">Structured Church Announcements</h3>
-          <div className="divide-y divide-white/8 max-h-[420px] overflow-y-auto pr-1">
-            {announcements.map((ann) => (
-              <div key={ann.id} className="py-3 space-y-1.5">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-semibold text-white">{ann.title}</span>
-                  <div className="flex items-center gap-1.5">
-                    {ann.isImplicit && (
-                      <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30">
-                        Implicit Draft
-                      </span>
-                    )}
-                    <span className="text-[11px] text-[#D4A853]">{ann.status}</span>
-                  </div>
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-sm font-semibold text-white">Announcements Slot ({announcements.filter((a) => a.status !== 'archived').length})</h3>
+            <span className="text-[10px] text-neutral-400">Agent 3 Radar</span>
+          </div>
+          <div className="divide-y divide-white/8 max-h-[480px] overflow-y-auto pr-1">
+            {announcements.map((ann) => {
+              const isEditing = editingAnnId === ann.id;
+              return (
+                <div key={ann.id} className="py-3 space-y-1.5">
+                  {isEditing ? (
+                    <div className="space-y-2 bg-[#0B0D11] p-2.5 rounded border border-white/10">
+                      <input
+                        type="text"
+                        value={editAnnDraft.broadcastTitle}
+                        onChange={(e) =>
+                          setEditAnnDraft((d) => ({ ...d, broadcastTitle: e.target.value }))
+                        }
+                        placeholder="Broadcast Title"
+                        className="w-full bg-[#141821] border border-white/10 rounded px-2 py-1 text-xs text-white"
+                      />
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <input
+                          type="text"
+                          value={editAnnDraft.dateText}
+                          onChange={(e) =>
+                            setEditAnnDraft((d) => ({ ...d, dateText: e.target.value }))
+                          }
+                          placeholder="Date"
+                          className="bg-[#141821] border border-white/10 rounded px-2 py-1 text-xs text-white"
+                        />
+                        <input
+                          type="text"
+                          value={editAnnDraft.timeText}
+                          onChange={(e) =>
+                            setEditAnnDraft((d) => ({ ...d, timeText: e.target.value }))
+                          }
+                          placeholder="Time"
+                          className="bg-[#141821] border border-white/10 rounded px-2 py-1 text-xs text-white"
+                        />
+                      </div>
+                      <input
+                        type="text"
+                        value={editAnnDraft.venue}
+                        onChange={(e) => setEditAnnDraft((d) => ({ ...d, venue: e.target.value }))}
+                        placeholder="Venue"
+                        className="w-full bg-[#141821] border border-white/10 rounded px-2 py-1 text-xs text-white"
+                      />
+                      <textarea
+                        rows={2}
+                        value={editAnnDraft.summary}
+                        onChange={(e) =>
+                          setEditAnnDraft((d) => ({ ...d, summary: e.target.value }))
+                        }
+                        className="w-full bg-[#141821] border border-white/10 rounded px-2 py-1 text-xs text-white"
+                      />
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => void handleSaveAnnouncementEdit(ann.id)}
+                          className="px-2.5 py-1 rounded text-[11px] bg-emerald-500/20 text-emerald-300 border border-emerald-500/35 font-semibold"
+                        >
+                          Save
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditingAnnId(null)}
+                          className="px-2.5 py-1 rounded text-[11px] bg-white/5 text-neutral-300"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <>
+                      <div className="flex items-start justify-between gap-2">
+                        <span className="text-xs font-semibold text-white">
+                          {ann.broadcastTitle || ann.title}
+                        </span>
+                        <div className="flex items-center gap-1 shrink-0">
+                          {ann.isImplicit && (
+                            <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                              Contextual
+                            </span>
+                          )}
+                          <span className="text-[10px] uppercase tracking-wider text-[#D4A853]">
+                            {ann.status}
+                          </span>
+                        </div>
+                      </div>
+                      <p className="text-[11px] text-neutral-400">
+                        {ann.dateText} · {ann.timeText} · {ann.venue}
+                      </p>
+                      {ann.uncertainFields && ann.uncertainFields.length > 0 && (
+                        <div className="inline-flex items-center gap-1 text-[10px] text-amber-300 bg-amber-500/10 border border-amber-500/25 px-1.5 py-0.5 rounded">
+                          <AlertTriangle className="w-3 h-3" />
+                          Verify: {ann.uncertainFields.join(', ')}
+                        </div>
+                      )}
+                      <p className="text-xs text-neutral-200 leading-relaxed">
+                        {ann.draftCopy || ann.summary}
+                      </p>
+                      {ann.sourceExcerpt && (
+                        <p className="text-[11px] text-neutral-500 italic">
+                          Heard: “{ann.sourceExcerpt}”
+                        </p>
+                      )}
+                      <p className="text-[11px] text-neutral-500">
+                        Organizer: {ann.organizer} · Target: {ann.targetGroup}
+                      </p>
+                      <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                        {ann.status === 'detected' && (
+                          <button
+                            type="button"
+                            onClick={() => void onAnnouncementStatus(ann.id, 'approved')}
+                            className="px-2 py-1 rounded text-[11px] bg-emerald-500/20 text-emerald-300 border border-emerald-500/35 font-semibold"
+                          >
+                            Approve
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => void onAnnouncementStatus(ann.id, 'projected')}
+                          className="px-2.5 py-1 rounded text-[11px] bg-[#D4A853] text-[#0B0D11] font-semibold"
+                        >
+                          Project Now
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingAnnId(ann.id);
+                            setEditAnnDraft({
+                              broadcastTitle: ann.broadcastTitle || ann.title,
+                              dateText: ann.dateText || '',
+                              timeText: ann.timeText || '',
+                              venue: ann.venue || '',
+                              summary: ann.draftCopy || ann.summary || '',
+                            });
+                          }}
+                          className="px-2 py-1 rounded text-[11px] bg-white/8 text-neutral-200 hover:bg-white/15 inline-flex items-center gap-1"
+                        >
+                          <Edit3 className="w-3 h-3" /> Edit
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void onAnnouncementStatus(ann.id, 'archived')}
+                          className="px-2 py-1 rounded text-[11px] bg-white/5 text-neutral-400 hover:text-white"
+                        >
+                          Reject
+                        </button>
+                      </div>
+                    </>
+                  )}
                 </div>
-                <p className="text-[11px] text-neutral-400">
-                  {ann.dateText} · {ann.timeText} · {ann.venue}
-                </p>
-                <p className="text-xs text-neutral-200 leading-relaxed">
-                  {ann.draftCopy || ann.summary}
-                </p>
-                {ann.sourceExcerpt && (
-                  <p className="text-[11px] text-neutral-500 italic">
-                    Heard: “{ann.sourceExcerpt}”
-                  </p>
-                )}
-                <p className="text-[11px] text-neutral-500">
-                  Organizer: {ann.organizer} · Target: {ann.targetGroup}
-                </p>
-                <div className="flex items-center gap-2 pt-1">
-                  <button
-                    type="button"
-                    onClick={() => onAnnouncementStatus(ann.id, 'projected')}
-                    className="px-2.5 py-1 rounded text-[11px] bg-[#D4A853] text-[#0B0D11] font-semibold"
-                  >
-                    Project Slide
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onAnnouncementStatus(ann.id, 'archived')}
-                    className="px-2.5 py-1 rounded text-[11px] bg-white/5 text-neutral-300 hover:text-white"
-                  >
-                    Archive
-                  </button>
-                </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </section>
 

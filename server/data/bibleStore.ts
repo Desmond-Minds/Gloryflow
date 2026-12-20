@@ -2,6 +2,11 @@ import fs from 'fs';
 import path from 'path';
 import zlib from 'zlib';
 import type { BibleVerseRecord } from '../../shared/types.ts';
+import {
+  CANONICAL_BIBLE_BOOKS,
+  normalizeBibleBookName,
+  parseFlexibleBibleReference,
+} from '../../shared/bibleReferenceParser.ts';
 import { parseSpokenTranslationInContext } from '../voiceCueEngine.ts';
 import { DATA_DIR } from './persistence.ts';
 
@@ -1534,6 +1539,8 @@ export class VerifiedBibleStore {
     for (const canonical of CANONICAL_BOOKS) {
       if (canonical.toLowerCase() === cleaned) return canonical;
     }
+    const flexible = normalizeBibleBookName(raw, CANONICAL_BOOKS);
+    if (flexible) return flexible;
     for (const [k, v] of Object.entries(BOOK_ALIASES)) {
       if (cleaned.endsWith(' ' + k) || cleaned === k) {
         return v;
@@ -1572,13 +1579,12 @@ export class VerifiedBibleStore {
     return out;
   }
 
-  parseSpokenReference(query: string): { book: string; chapter: number; verse: number; translation?: string } | null {
-    const normalized = this.normalizeSpokenNumbers(query);
+  parseSpokenReference(query: string): { book: string; chapter: number; verse: number; verseEnd?: number; translation?: string } | null {
     const extraCodes = Array.from(this.customPackCodes);
+    const allCodes = this.getTranslations();
     let translation: string | undefined = parseSpokenTranslationInContext(query, extraCodes) || undefined;
     if (!translation) {
       const ambiguous = new Set(['NET', 'WEB', 'MSG', 'AMP']);
-      const allCodes = this.getTranslations();
       for (const code of allCodes) {
         if (ambiguous.has(code.toUpperCase())) continue;
         if (new RegExp(`\\b${code.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(query)) {
@@ -1587,6 +1593,20 @@ export class VerifiedBibleStore {
         }
       }
     }
+
+    // Fast path for direct / natural user-typed references (e.g. "Jon 3:16", "Psal 23 verse 3", "john 3 16")
+    const directFlexible = parseFlexibleBibleReference(query, CANONICAL_BOOKS, allCodes);
+    if (directFlexible && directFlexible.isValidInCanon) {
+      return {
+        book: directFlexible.book,
+        chapter: directFlexible.chapter,
+        verse: directFlexible.verseStart,
+        verseEnd: directFlexible.verseEnd > directFlexible.verseStart ? directFlexible.verseEnd : undefined,
+        translation: translation || directFlexible.translationHint,
+      };
+    }
+
+    const normalized = this.normalizeSpokenNumbers(query);
 
     // Sort aliases longest-first so "1 john" matches before "john"
     const allBookKeys = Object.keys(BOOK_ALIASES).sort((a, b) => b.length - a.length);
@@ -1703,6 +1723,14 @@ export class VerifiedBibleStore {
   }
 
   getLastVerseOfChapter(book: string, chapter: number, translation = 'KJV'): BibleVerseRecord | null {
+    // O(1) direct lookup via cached chapter structure first
+    const structure = this.getBookChapterStructure(book, translation);
+    const knownMax = structure.chapters[chapter - 1];
+    if (knownMax && knownMax >= 1) {
+      const direct = this.lookupVerse(book, chapter, knownMax, translation);
+      if (direct) return direct;
+    }
+
     const first = this.lookupVerse(book, chapter, 1, translation);
     if (!first) return null;
     let lo = 1;
@@ -1719,6 +1747,53 @@ export class VerifiedBibleStore {
       }
     }
     return best;
+  }
+
+  /**
+   * Returns all verses in a chapter for the given translation in ascending order (fast O(1) pack read).
+   * Used by the client to cache the active chapter for zero-latency Prev/Next Verse navigation.
+   */
+  getChapterVerses(book: string, chapter: number, translation = 'KJV'): BibleVerseRecord[] {
+    const canonicalBook = this.normalizeBook(book) || book;
+    const pref = (translation || 'KJV').trim();
+    const ch = Math.max(1, Math.round(chapter));
+    const pack = this.getOfflinePack(pref);
+    if (pack) {
+      const bookBucket =
+        pack[canonicalBook] ||
+        Object.entries(pack).find(([k]) => k.toLowerCase() === canonicalBook.toLowerCase())?.[1];
+      const chapBucket = bookBucket?.[String(ch)];
+      if (chapBucket) {
+        const nums = Object.keys(chapBucket)
+          .map((k) => Number(k))
+          .filter((n) => Number.isFinite(n) && n >= 1)
+          .sort((a, b) => a - b);
+        const out: BibleVerseRecord[] = [];
+        for (const v of nums) {
+          const text = chapBucket[String(v)];
+          if (typeof text === 'string' && text.trim()) {
+            out.push({
+              translation: pref,
+              book: canonicalBook,
+              chapter: ch,
+              verse: v,
+              text: text.trim(),
+            });
+          }
+        }
+        if (out.length > 0) return out;
+      }
+    }
+
+    // Fallback to in-memory verses for this exact translation
+    return this.verses
+      .filter(
+        (v) =>
+          v.book.toLowerCase() === canonicalBook.toLowerCase() &&
+          v.chapter === ch &&
+          v.translation.toLowerCase() === pref.toLowerCase()
+      )
+      .sort((a, b) => a.verse - b.verse);
   }
 
   private chapterStructureCache = new Map<string, number[]>();
@@ -1844,7 +1919,7 @@ export class VerifiedBibleStore {
 
   /**
    * Synchronous O(1) adjacent verse lookup for instant Next/Prev Verse stepping (<1ms).
-   * Rolls cleanly across chapter boundaries without any network or async overhead.
+   * Rolls cleanly across chapter AND book boundaries without any network or async overhead.
    */
   lookupAdjacentVerseFast(
     book: string,
@@ -1853,23 +1928,79 @@ export class VerifiedBibleStore {
     delta: number,
     translation = 'KJV'
   ): BibleVerseRecord | null {
+    return this.lookupAdjacentVerseWithBoundary(book, chapter, verse, delta, translation).verse;
+  }
+
+  lookupAdjacentVerseWithBoundary(
+    book: string,
+    chapter: number,
+    verse: number,
+    delta: number,
+    translation = 'KJV'
+  ): {
+    verse: BibleVerseRecord | null;
+    atBoundary: 'start' | 'end' | null;
+    boundaryMessage?: string;
+  } {
+    const canonicalBook = this.normalizeBook(book) || book;
+    const bookIdx = CANONICAL_BIBLE_BOOKS.findIndex(
+      (b) => b.toLowerCase() === canonicalBook.toLowerCase()
+    );
+
     if (delta > 0) {
-      const sameChapter = this.lookupVerse(book, chapter, verse + delta, translation);
-      if (sameChapter) return sameChapter;
+      const sameChapter = this.lookupVerse(canonicalBook, chapter, verse + delta, translation);
+      if (sameChapter) return { verse: sameChapter, atBoundary: null };
+
       // Roll over cleanly to verse 1 of the next chapter when past the end of a chapter
-      return this.lookupVerse(book, chapter + 1, 1, translation);
+      const nextChapterFirst = this.lookupVerse(canonicalBook, chapter + 1, 1, translation);
+      if (nextChapterFirst) return { verse: nextChapterFirst, atBoundary: null };
+
+      // Roll over cleanly to chapter 1 verse 1 of the next canonical book
+      if (bookIdx >= 0 && bookIdx < CANONICAL_BIBLE_BOOKS.length - 1) {
+        const nextBook = CANONICAL_BIBLE_BOOKS[bookIdx + 1];
+        const nextBookFirst = this.lookupVerse(nextBook, 1, 1, translation);
+        if (nextBookFirst) return { verse: nextBookFirst, atBoundary: null };
+      }
+
+      // Already at the final verse of the book/Bible
+      return {
+        verse: this.lookupVerse(canonicalBook, chapter, verse, translation),
+        atBoundary: 'end',
+        boundaryMessage: `Reached the end of ${canonicalBook} (${canonicalBook} ${chapter}:${verse}).`,
+      };
     }
+
     if (delta < 0) {
       if (verse + delta >= 1) {
-        return this.lookupVerse(book, chapter, verse + delta, translation);
+        const sameChapPrev = this.lookupVerse(canonicalBook, chapter, verse + delta, translation);
+        if (sameChapPrev) return { verse: sameChapPrev, atBoundary: null };
       }
       if (chapter > 1) {
-        const prevLast = this.getLastVerseOfChapter(book, chapter - 1, translation);
-        if (prevLast) return prevLast;
+        const prevLast = this.getLastVerseOfChapter(canonicalBook, chapter - 1, translation);
+        if (prevLast) return { verse: prevLast, atBoundary: null };
       }
-      return this.lookupVerse(book, chapter, 1, translation);
+      // Roll over cleanly to the final verse of the previous canonical book
+      if (bookIdx > 0) {
+        const prevBook = CANONICAL_BIBLE_BOOKS[bookIdx - 1];
+        const prevStructure = this.getBookChapterStructure(prevBook, translation);
+        const lastCh = prevStructure.chapters.length;
+        if (lastCh >= 1) {
+          const prevBookLast = this.getLastVerseOfChapter(prevBook, lastCh, translation);
+          if (prevBookLast) return { verse: prevBookLast, atBoundary: null };
+        }
+      }
+      // Already at the beginning of Genesis / book
+      return {
+        verse: this.lookupVerse(canonicalBook, chapter, 1, translation),
+        atBoundary: 'start',
+        boundaryMessage: `Already at the start of ${canonicalBook} (${canonicalBook} ${chapter}:1).`,
+      };
     }
-    return this.lookupVerse(book, chapter, verse, translation);
+
+    return {
+      verse: this.lookupVerse(canonicalBook, chapter, verse, translation),
+      atBoundary: null,
+    };
   }
 
   async lookupAdjacentVerseVerified(

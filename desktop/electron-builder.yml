@@ -18,7 +18,6 @@ files:
   - data/**/*
   - desktop/main.cjs
   - desktop/preload.cjs
-  - desktop/whisper-sidecar.py
   - desktop/icon.png
   - desktop/icon.ico
   - package.json
@@ -44,11 +43,6 @@ files:
   - "!node_modules/electron-builder/**"
   - "!node_modules/app-builder-bin/**"
   - "!node_modules/7zip-bin/**"
-extraResources:
-  - from: desktop/models
-    to: desktop/models
-  - from: desktop/sidecar-bin
-    to: desktop/sidecar-bin
 win:
   icon: desktop/icon.ico
   target:

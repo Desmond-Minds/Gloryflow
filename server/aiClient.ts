@@ -6,17 +6,23 @@ import type { AIEngineMode, IntelligenceCategory, ProviderModelOption } from '..
 
 const ALLOWED_ENV_KEYS = new Set([
   'GEMINI_API_KEY',
-  'HUGGINGFACE_API_KEY',
-  'OPENAI_API_KEY',
   'DEEPGRAM_API_KEY',
   'ASSEMBLYAI_API_KEY',
+  'GROQ_API_KEY',
+  'CLOUDFLARE_API_TOKEN',
+  'CLOUDFLARE_ACCOUNT_ID',
+  'MISTRAL_API_KEY',
+  'OPENAI_API_KEY',
+  'HUGGINGFACE_API_KEY',
   'AZURE_SPEECH_KEY',
   'AZURE_SPEECH_REGION',
-  'OLLAMA_URL',
-  'OLLAMA_MODEL',
-  'LOCAL_SD_URL',
-  'COMFYUI_URL',
-  'GLORYFLOW_WHISPER_LANG',
+  'ANTHROPIC_API_KEY',
+  'OPENROUTER_API_KEY',
+  'TOGETHER_API_KEY',
+  'FIREWORKS_API_KEY',
+  'DEEPSEEK_API_KEY',
+  'XAI_API_KEY',
+  'PERPLEXITY_API_KEY',
 ]);
 
 function getEnvCandidatePaths(): string[] {
@@ -75,6 +81,24 @@ export let ai = initialClients.ai;
 export let liveAi = initialClients.liveAi;
 export let audioAi = initialClients.audioAi;
 
+export function applyVaultKeysToRuntimeEnv(envMap: Record<string, string>) {
+  let geminiChanged = false;
+  for (const [k, v] of Object.entries(envMap)) {
+    const trimmed = (v || '').trim();
+    if (!trimmed) continue;
+    if (k === 'GEMINI_API_KEY' && process.env.GEMINI_API_KEY !== trimmed) {
+      geminiChanged = true;
+    }
+    process.env[k] = trimmed;
+  }
+  if (geminiChanged) {
+    const next = buildClients(process.env.GEMINI_API_KEY || '');
+    ai = next.ai;
+    liveAi = next.liveAi;
+    audioAi = next.audioAi;
+  }
+}
+
 export function reloadAiEnv(): {
   providers: ProviderModelOption[];
   loadedFrom: string | null;
@@ -108,29 +132,45 @@ export interface EnvVarStatusItem {
 }
 
 const ENV_TEMPLATE_LINES = [
-  '# GLORYFLOW AI - Cloud & Local Open-Source AI Configuration',
-  '# Paste each API key immediately after = (no extra spaces), save, then click Reload Config in Settings.',
+  '# GLORYFLOW AI - Cloud-First Multi-Provider AI & Speech Configuration',
+  '# Paste each API key immediately after = (no extra spaces), save, then click Reload Config.',
   'GEMINI_API_KEY=',
-  'HUGGINGFACE_API_KEY=',
+  'CLOUDFLARE_API_TOKEN=',
+  'CLOUDFLARE_ACCOUNT_ID=',
+  'GROQ_API_KEY=',
+  'MISTRAL_API_KEY=',
   'OPENAI_API_KEY=',
   'DEEPGRAM_API_KEY=',
   'ASSEMBLYAI_API_KEY=',
+  'HUGGINGFACE_API_KEY=',
   'AZURE_SPEECH_KEY=',
   'AZURE_SPEECH_REGION=eastus',
-  'OLLAMA_URL=http://127.0.0.1:11434',
-  'OLLAMA_MODEL=qwen2.5:7b',
-  'LOCAL_SD_URL=http://127.0.0.1:7860',
-  'COMFYUI_URL=http://127.0.0.1:8188',
-  'GLORYFLOW_WHISPER_LANG=en',
+  'ANTHROPIC_API_KEY=',
+  'OPENROUTER_API_KEY=',
+  'TOGETHER_API_KEY=',
+  'FIREWORKS_API_KEY=',
+  'DEEPSEEK_API_KEY=',
+  'XAI_API_KEY=',
+  'PERPLEXITY_API_KEY=',
 ];
 
 const SECRET_ENV_KEYS = new Set([
   'GEMINI_API_KEY',
-  'HUGGINGFACE_API_KEY',
-  'OPENAI_API_KEY',
   'DEEPGRAM_API_KEY',
   'ASSEMBLYAI_API_KEY',
+  'GROQ_API_KEY',
+  'CLOUDFLARE_API_TOKEN',
+  'MISTRAL_API_KEY',
+  'OPENAI_API_KEY',
+  'HUGGINGFACE_API_KEY',
   'AZURE_SPEECH_KEY',
+  'ANTHROPIC_API_KEY',
+  'OPENROUTER_API_KEY',
+  'TOGETHER_API_KEY',
+  'FIREWORKS_API_KEY',
+  'DEEPSEEK_API_KEY',
+  'XAI_API_KEY',
+  'PERPLEXITY_API_KEY',
 ]);
 
 export function getEnvStatusSummary(): {
@@ -181,6 +221,23 @@ export function isAssemblyAIConfigured(): boolean {
   return Boolean(process.env.ASSEMBLYAI_API_KEY && process.env.ASSEMBLYAI_API_KEY.trim().length > 0);
 }
 
+export function isGroqConfigured(): boolean {
+  return Boolean(process.env.GROQ_API_KEY && process.env.GROQ_API_KEY.trim().length > 0);
+}
+
+export function isCloudflareConfigured(): boolean {
+  return Boolean(
+    process.env.CLOUDFLARE_API_TOKEN &&
+      process.env.CLOUDFLARE_API_TOKEN.trim().length > 0 &&
+      process.env.CLOUDFLARE_ACCOUNT_ID &&
+      process.env.CLOUDFLARE_ACCOUNT_ID.trim().length > 0
+  );
+}
+
+export function isMistralConfigured(): boolean {
+  return Boolean(process.env.MISTRAL_API_KEY && process.env.MISTRAL_API_KEY.trim().length > 0);
+}
+
 export function isAzureConfigured(): boolean {
   return Boolean(
     process.env.AZURE_SPEECH_KEY &&
@@ -196,14 +253,117 @@ export function createProviderRegistry(): ProviderModelOption[] {
   const hasOpenAI = isOpenAIConfigured();
   const hasDeepgram = isDeepgramConfigured();
   const hasAssembly = isAssemblyAIConfigured();
+  const hasGroq = isGroqConfigured();
+  const hasCloudflare = isCloudflareConfigured();
+  const hasMistral = isMistralConfigured();
   const hasAzure = isAzureConfigured();
 
   return [
     {
+      id: 'gemini-3.5-transcribe-live',
+      provider: 'Google Gemini Live',
+      modelId: 'gemini-3.5-transcribe-live',
+      label: 'Gemini Live Audio STT (Primary Streaming)',
+      categories: ['live_audio', 'transcription'],
+      requiresOnline: true,
+      configured: hasGemini,
+      latencyClass: 'ultra-low',
+    },
+    {
+      id: 'gemini-4-live',
+      provider: 'Google Gemini Live',
+      modelId: 'gemini-4-live',
+      label: 'Gemini 4 Live (Multimodal Streaming Audio)',
+      categories: ['live_audio', 'worship_alignment'],
+      requiresOnline: true,
+      configured: hasGemini,
+      latencyClass: 'ultra-low',
+    },
+    {
+      id: 'gemini-3.5-transcribe',
+      provider: 'Google Gemini Live',
+      modelId: 'gemini-3.5-transcribe',
+      label: 'Gemini 3.5 Transcribe (Cloud Audio Chunk STT)',
+      categories: ['transcription', 'live_audio'],
+      requiresOnline: true,
+      configured: hasGemini,
+      latencyClass: 'low',
+    },
+    {
+      id: 'deepgram-nova',
+      provider: 'Deepgram',
+      modelId: 'nova-3',
+      label: 'Deepgram Nova-3 Streaming STT',
+      categories: ['live_audio', 'transcription'],
+      requiresOnline: true,
+      configured: hasDeepgram,
+      latencyClass: 'ultra-low',
+    },
+    {
+      id: 'assemblyai-streaming',
+      provider: 'AssemblyAI',
+      modelId: 'universal-2',
+      label: 'AssemblyAI Universal Streaming STT',
+      categories: ['live_audio', 'transcription'],
+      requiresOnline: true,
+      configured: hasAssembly,
+      latencyClass: 'low',
+    },
+    {
+      id: 'groq-whisper',
+      provider: 'Groq Cloud STT',
+      modelId: 'whisper-large-v3-turbo',
+      label: 'Groq Whisper Large V3 Turbo (Ultra-Fast Cloud)',
+      categories: ['live_audio', 'transcription'],
+      requiresOnline: true,
+      configured: hasGroq,
+      latencyClass: 'ultra-low',
+    },
+    {
+      id: 'cloudflare-whisper',
+      provider: 'Cloudflare Workers AI',
+      modelId: '@cf/openai/whisper-large-v3-turbo',
+      label: 'Cloudflare Workers AI Whisper Large V3 Turbo',
+      categories: ['live_audio', 'transcription'],
+      requiresOnline: true,
+      configured: hasCloudflare,
+      latencyClass: 'low',
+    },
+    {
+      id: 'mistral-voxtral',
+      provider: 'Mistral Voxtral',
+      modelId: 'voxtral-mini-latest',
+      label: 'Mistral Voxtral Mini Speech-to-Text',
+      categories: ['live_audio', 'transcription'],
+      requiresOnline: true,
+      configured: hasMistral,
+      latencyClass: 'low',
+    },
+    {
+      id: 'openai-whisper',
+      provider: 'OpenAI',
+      modelId: 'whisper-1',
+      label: 'OpenAI Whisper (Cloud Speech-to-Text)',
+      categories: ['live_audio', 'transcription'],
+      requiresOnline: true,
+      configured: hasOpenAI,
+      latencyClass: 'low',
+    },
+    {
+      id: 'azure-ai-speech',
+      provider: 'Azure AI Speech',
+      modelId: 'azure-speech-v2',
+      label: 'Azure AI Speech (Key + Region)',
+      categories: ['live_audio', 'transcription'],
+      requiresOnline: true,
+      configured: hasAzure,
+      latencyClass: 'low',
+    },
+    {
       id: 'gemini-4-hydrogen',
       provider: 'Google AI',
       modelId: 'gemini-4-hydrogen',
-      label: 'Gemini 4 Hydrogen (Reasoning, Recap & SVG Backdrop)',
+      label: 'Gemini 4 Hydrogen (Sermon Intelligence & Sanctuary Art)',
       categories: ['scripture_reasoning', 'sermon_intelligence', 'worship_alignment', 'visual_composition'],
       requiresOnline: true,
       configured: hasGemini,
@@ -213,38 +373,8 @@ export function createProviderRegistry(): ProviderModelOption[] {
       id: 'gemini-3.5-flash-lite',
       provider: 'Google AI',
       modelId: 'gemini-3.5-flash-lite',
-      label: 'Gemini 3.5 Flash Lite (Fast Economy)',
+      label: 'Gemini 3.5 Flash Lite (Fast Contextual Assistant)',
       categories: ['scripture_reasoning', 'sermon_intelligence', 'worship_alignment'],
-      requiresOnline: true,
-      configured: hasGemini,
-      latencyClass: 'ultra-low',
-    },
-    {
-      id: 'gemini-3.5-transcribe-live',
-      provider: 'Google AI',
-      modelId: 'gemini-3.5-transcribe-live',
-      label: 'Gemini 3.5 Live Transcribe (Streaming Audio STT)',
-      categories: ['live_audio', 'transcription'],
-      requiresOnline: true,
-      configured: hasGemini,
-      latencyClass: 'ultra-low',
-    },
-    {
-      id: 'gemini-3.5-transcribe',
-      provider: 'Google AI',
-      modelId: 'gemini-3.5-transcribe',
-      label: 'Gemini 3.5 Transcribe (Audio Clip STT)',
-      categories: ['transcription', 'live_audio'],
-      requiresOnline: true,
-      configured: hasGemini,
-      latencyClass: 'low',
-    },
-    {
-      id: 'gemini-4-live',
-      provider: 'Google AI',
-      modelId: 'gemini-4-live',
-      label: 'Gemini 4 Live (Multimodal Native Audio)',
-      categories: ['live_audio', 'worship_alignment'],
       requiresOnline: true,
       configured: hasGemini,
       latencyClass: 'ultra-low',
@@ -270,16 +400,6 @@ export function createProviderRegistry(): ProviderModelOption[] {
       latencyClass: 'standard',
     },
     {
-      id: 'openai-whisper',
-      provider: 'OpenAI',
-      modelId: 'whisper-1',
-      label: 'OpenAI Whisper (Speech-to-Text)',
-      categories: ['live_audio', 'transcription'],
-      requiresOnline: true,
-      configured: hasOpenAI,
-      latencyClass: 'low',
-    },
-    {
       id: 'openai-gpt-image',
       provider: 'OpenAI',
       modelId: 'gpt-image-1',
@@ -291,79 +411,29 @@ export function createProviderRegistry(): ProviderModelOption[] {
     },
     {
       id: 'huggingface-open-source',
-      provider: 'Hugging Face (Open Source)',
+      provider: 'Hugging Face',
       modelId: 'FLUX.1-schnell + Qwen2.5',
-      label: 'Hugging Face Open-Source (FLUX.1 & Qwen2.5)',
+      label: 'Hugging Face Cloud (FLUX.1-schnell & Qwen2.5)',
       categories: ['sermon_intelligence', 'visual_composition'],
       requiresOnline: true,
       configured: hasHuggingFace,
       latencyClass: 'low',
     },
     {
-      id: 'deepgram-nova',
-      provider: 'Deepgram',
-      modelId: 'nova-3',
-      label: 'Deepgram Nova-3 Streaming STT',
-      categories: ['live_audio', 'transcription'],
-      requiresOnline: true,
-      configured: hasDeepgram,
-      latencyClass: 'ultra-low',
-    },
-    {
-      id: 'assemblyai-streaming',
-      provider: 'AssemblyAI',
-      modelId: 'universal-2',
-      label: 'AssemblyAI Universal STT',
-      categories: ['live_audio', 'transcription'],
-      requiresOnline: true,
-      configured: hasAssembly,
-      latencyClass: 'low',
-    },
-    {
-      id: 'azure-ai-speech',
-      provider: 'Azure AI Speech',
-      modelId: 'azure-speech-v2',
-      label: 'Azure AI Speech (Key + Region)',
-      categories: ['live_audio', 'transcription'],
-      requiresOnline: true,
-      configured: hasAzure,
-      latencyClass: 'low',
-    },
-    {
-      id: 'ollama-local-llm',
-      provider: 'Open-Source Local (Ollama)',
-      modelId: 'ollama-local',
-      label: 'Local Ollama (Offline LLM)',
-      categories: ['sermon_intelligence', 'scripture_reasoning'],
-      requiresOnline: false,
-      configured: true,
-      latencyClass: 'low',
-    },
-    {
       id: 'local-offline-extractive',
-      provider: 'Local Fallback',
+      provider: 'Lightweight Offline Fallback',
       modelId: 'offline-extractive',
-      label: 'Built-in Offline Extractive Summarizer',
+      label: 'Lightweight Offline Extractive Summarizer (Emergency Fallback)',
       categories: ['sermon_intelligence'],
       requiresOnline: false,
       configured: true,
       latencyClass: 'ultra-low',
     },
     {
-      id: 'local-sd-visual',
-      provider: 'Open-Source Local (SD / SVG)',
-      modelId: 'sd-webui-forge',
-      label: 'Local Stable Diffusion Forge (Offline)',
-      categories: ['visual_composition'],
-      requiresOnline: false,
-      configured: true,
-      latencyClass: 'standard',
-    },
-    {
       id: 'local-offline-svg',
-      provider: 'Open-Source Local (SD / SVG)',
+      provider: 'Lightweight Offline Fallback',
       modelId: 'sanctuary-svg',
-      label: 'Built-in Offline Sanctuary Art (SVG)',
+      label: 'Lightweight Sanctuary Art SVG (Instant Offline Backdrop)',
       categories: ['visual_composition'],
       requiresOnline: false,
       configured: true,
@@ -371,9 +441,9 @@ export function createProviderRegistry(): ProviderModelOption[] {
     },
     {
       id: 'local-phonetic-dtw',
-      provider: 'Local Fallback',
-      modelId: 'gloryflow-phonetic-dtw-v2',
-      label: 'Offline Dual-Stage Whisper & Verified DB Matcher',
+      provider: 'Lightweight Offline Fallback',
+      modelId: 'gloryflow-offline-emergency',
+      label: 'Lightweight Offline Emergency Speech & Local Bible DB',
       categories: ['worship_alignment', 'scripture_reasoning', 'live_audio', 'transcription'],
       requiresOnline: false,
       configured: true,
@@ -388,8 +458,8 @@ export function resolveModelForTask(
   selectedProviders: Record<IntelligenceCategory, string>
 ): string {
   if (mode === 'offline') {
-    if (category === 'sermon_intelligence') return 'ollama-local-llm';
-    if (category === 'visual_composition') return 'local-sd-visual';
+    if (category === 'sermon_intelligence') return 'local-offline-extractive';
+    if (category === 'visual_composition') return 'local-offline-svg';
     return 'local-phonetic-dtw';
   }
   const preferred = selectedProviders[category];
@@ -422,7 +492,7 @@ export function extractGeminiErrorMessage(err: unknown): { status: number; messa
   if (raw.includes('RESOURCE_EXHAUSTED') || raw.includes('429')) {
     return {
       status: 429,
-      message: 'Gemini quota reached (429). Switch engine mode to Balanced/Economy or check billing in Settings > Secrets.',
+      message: 'Gemini quota reached (429). Automatic failover will route to standby cloud providers.',
     };
   }
   return {

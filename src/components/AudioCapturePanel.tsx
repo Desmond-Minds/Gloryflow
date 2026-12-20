@@ -44,9 +44,12 @@ export type VoiceEngineType =
   | 'gemini-3.5-transcribe-live'
   | 'gemini-4-live'
   | 'gemini-3.5-transcribe'
-  | 'openai-whisper'
   | 'deepgram-nova'
   | 'assemblyai-streaming'
+  | 'groq-whisper'
+  | 'cloudflare-whisper'
+  | 'mistral-voxtral'
+  | 'openai-whisper'
   | 'azure-ai-speech'
   | 'instant_local'
   | 'local_whisper';
@@ -58,18 +61,24 @@ const ONLINE_STREAM_ENGINES = new Set<VoiceEngineType>([
 
 const ONLINE_CHUNK_ENGINES = new Set<VoiceEngineType>([
   'gemini-3.5-transcribe',
-  'openai-whisper',
   'deepgram-nova',
   'assemblyai-streaming',
+  'groq-whisper',
+  'cloudflare-whisper',
+  'mistral-voxtral',
+  'openai-whisper',
   'azure-ai-speech',
 ]);
 
 const ONLINE_FAILOVER_ORDER: VoiceEngineType[] = [
   'gemini-3.5-transcribe-live',
   'gemini-4-live',
-  'openai-whisper',
   'deepgram-nova',
   'assemblyai-streaming',
+  'groq-whisper',
+  'cloudflare-whisper',
+  'mistral-voxtral',
+  'openai-whisper',
   'azure-ai-speech',
   'gemini-3.5-transcribe',
 ];
@@ -78,23 +87,29 @@ const ONLINE_MODEL_IDS = new Set<string>([
   'gemini-3.5-transcribe-live',
   'gemini-4-live',
   'gemini-3.5-transcribe',
-  'openai-whisper',
   'deepgram-nova',
   'assemblyai-streaming',
+  'groq-whisper',
+  'cloudflare-whisper',
+  'mistral-voxtral',
+  'openai-whisper',
   'azure-ai-speech',
 ]);
 
 const ENGINE_LABELS: Record<VoiceEngineType, string> = {
-  auto_online: 'Auto Online Failover',
-  'gemini-3.5-transcribe-live': 'Gemini 3.5 Live',
+  auto_online: 'Cloud STT Auto-Failover',
+  'gemini-3.5-transcribe-live': 'Gemini Live STT',
   'gemini-4-live': 'Gemini 4 Live',
   'gemini-3.5-transcribe': 'Gemini 3.5 Transcribe',
-  'openai-whisper': 'OpenAI Whisper',
   'deepgram-nova': 'Deepgram Nova-3',
-  'assemblyai-streaming': 'AssemblyAI',
+  'assemblyai-streaming': 'AssemblyAI Universal',
+  'groq-whisper': 'Groq Whisper V3 Turbo',
+  'cloudflare-whisper': 'Cloudflare Workers AI',
+  'mistral-voxtral': 'Mistral Voxtral',
+  'openai-whisper': 'OpenAI Whisper',
   'azure-ai-speech': 'Azure AI Speech',
-  instant_local: 'Browser / OS Speech',
-  local_whisper: 'Offline Whisper / Vosk',
+  instant_local: 'Lightweight Offline Fallback',
+  local_whisper: 'Lightweight Offline Fallback',
 };
 
 interface BrowserSpeechRecognitionAlternative {
@@ -195,10 +210,11 @@ function mapSelectedModelToEngine(
   engineMode: AIEngineMode,
   selectedLiveModel?: string
 ): VoiceEngineType {
-  if (engineMode === 'offline') return 'local_whisper';
+  // Lightweight offline emergency fallback only (no heavy local Whisper sidecars)
+  if (engineMode === 'offline') return 'instant_local';
   if (!selectedLiveModel || selectedLiveModel === 'auto') return 'auto_online';
   if (selectedLiveModel === 'local-phonetic-dtw' || selectedLiveModel === 'local_whisper') {
-    return 'local_whisper';
+    return 'instant_local';
   }
   if (
     ONLINE_STREAM_ENGINES.has(selectedLiveModel as VoiceEngineType) ||
@@ -349,9 +365,10 @@ export function AudioCapturePanel({
   const [offlineSttModels, setOfflineSttModels] = useState<OfflineModelRegistryEntry[]>([]);
   const [selectedOfflineModelId, setSelectedOfflineModelId] = useState<string>(() => {
     try {
-      return localStorage.getItem('gloryflow.selectedOfflineSttModelId') || 'faster-whisper-base';
+      const saved = localStorage.getItem('gloryflow.selectedOfflineSttModelId') || '';
+      return /^faster-whisper-base$/i.test(saved) ? '' : saved;
     } catch {
-      return 'faster-whisper-base';
+      return '';
     }
   });
   const selectedOfflineModelIdRef = useRef<string>(selectedOfflineModelId);
@@ -694,6 +711,18 @@ export function AudioCapturePanel({
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     }).catch(() => {});
+
+    if (payload.kind === 'heartbeat' || payload.kind === 'buffer') {
+      void fetch('/api/stt/standby/heartbeat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          providerId: payload.activeEngine,
+          bufferDurationSec: payload.bufferDurationSec,
+          receivedTranscript: payload.kind === 'heartbeat',
+        }),
+      }).catch(() => {});
+    }
   }
 
   function flushTranscriptBuffer() {
@@ -838,87 +867,11 @@ export function AudioCapturePanel({
     }
   }
 
-  function startSidecarWarmupProbe(token: number) {
+  function startSidecarWarmupProbe(_token: number) {
+    // Cloud-first architecture: heavy local Whisper sidecars are removed to guarantee zero lag.
     stopSidecarWarmupProbe();
-    const startedAt = Date.now();
-    sidecarWarmupTimerRef.current = setInterval(() => {
-      if (
-        !isStreamingRef.current ||
-        token !== sessionTokenRef.current ||
-        activeEngineRef.current !== 'instant_local' ||
-        voiceEngineRef.current !== 'local_whisper'
-      ) {
-        stopSidecarWarmupProbe();
-        return;
-      }
-      if (Date.now() - startedAt > 42_000) {
-        stopSidecarWarmupProbe();
-        return;
-      }
-      if (sidecarWarmupProbeWsRef.current) return;
-      try {
-        const probe = new WebSocket('ws://127.0.0.1:8765');
-        sidecarWarmupProbeWsRef.current = probe;
-        const probeTimeout = setTimeout(() => {
-          if (sidecarWarmupProbeWsRef.current === probe) {
-            sidecarWarmupProbeWsRef.current = null;
-            try {
-              probe.close();
-            } catch {
-              // ignore
-            }
-          }
-        }, 1800);
-        probe.onmessage = (ev) => {
-          clearTimeout(probeTimeout);
-          try {
-            const msg = JSON.parse(String(ev.data)) as {
-              type?: string;
-              modelsLoaded?: boolean;
-              loadingInBackground?: boolean;
-            };
-            if (msg.type === 'connected') {
-              const readyNow = msg.modelsLoaded !== false || Boolean(msg.loadingInBackground);
-              try {
-                probe.close(1000, 'probe_done');
-              } catch {
-                // ignore
-              }
-              sidecarWarmupProbeWsRef.current = null;
-              if (
-                readyNow &&
-                isStreamingRef.current &&
-                token === sessionTokenRef.current &&
-                activeEngineRef.current === 'instant_local' &&
-                voiceEngineRef.current === 'local_whisper'
-              ) {
-                stopSidecarWarmupProbe();
-                whisperFailoverActiveRef.current = false;
-                setFailoverNote(null);
-                closeTransportOnly();
-                attachTransport('local_whisper', token);
-              } else if (!readyNow) {
-                // Sidecar responded but confirmed no supported model files are installed
-                stopSidecarWarmupProbe();
-              }
-            }
-          } catch {
-            // ignore
-          }
-        };
-        probe.onerror = () => {
-          clearTimeout(probeTimeout);
-          if (sidecarWarmupProbeWsRef.current === probe) sidecarWarmupProbeWsRef.current = null;
-        };
-        probe.onclose = () => {
-          clearTimeout(probeTimeout);
-          if (sidecarWarmupProbeWsRef.current === probe) sidecarWarmupProbeWsRef.current = null;
-        };
-      } catch {
-        sidecarWarmupProbeWsRef.current = null;
-      }
-    }, 2500);
   }
+
 
   function closeTransportOnly() {
     if (wsReconnectTimerRef.current) {
@@ -1091,109 +1044,9 @@ export function AudioCapturePanel({
     }
   }
 
-  function startShadowWhisperConnection(token: number, attempt = 0) {
-    if (!isStreamingRef.current || token !== sessionTokenRef.current) return;
-    if (shadowWhisperWsRef.current) return;
-    if (shadowWhisperRetryTimerRef.current) {
-      clearTimeout(shadowWhisperRetryTimerRef.current);
-      shadowWhisperRetryTimerRef.current = null;
-    }
-    let noLocalModel = false;
-    try {
-      const sws = new WebSocket('ws://127.0.0.1:8765');
-      shadowWhisperWsRef.current = sws;
-      sws.onopen = () => {
-        if (shadowWhisperWsRef.current !== sws || !isStreamingRef.current || token !== sessionTokenRef.current) {
-          sws.close();
-          return;
-        }
-        try {
-          sws.send(
-            JSON.stringify({
-              type: 'config',
-              dictionary: dictionaryTermsRef.current || [],
-              shadowMode: onlinePrimaryReadyRef.current,
-            })
-          );
-        } catch {
-          // ignore
-        }
-      };
-      sws.onmessage = (event) => {
-        if (shadowWhisperWsRef.current !== sws || !isStreamingRef.current || token !== sessionTokenRef.current) {
-          return;
-        }
-        try {
-          const msg = JSON.parse(String(event.data)) as {
-            type?: string;
-            text?: string;
-            model?: string;
-            modelsLoaded?: boolean;
-            code?: string;
-            engineId?: string;
-          };
-          if (msg.type === 'connected') {
-            if (msg.modelsLoaded === false) {
-              noLocalModel = true;
-              shadowWhisperReadyRef.current = false;
-              try {
-                sws.close();
-              } catch {
-                // ignore
-              }
-              return;
-            }
-            shadowWhisperReadyRef.current = true;
-            const chosenEntry = offlineSttModelsRef.current.find(
-              (m) => m.id === selectedOfflineModelIdRef.current && m.id !== 'windows-os-speech'
-            );
-            const label =
-              chosenEntry?.name ||
-              (msg.model?.startsWith('vosk:') ? 'Vosk Offline' : 'Offline Whisper');
-            setShadowOfflineLabel(label);
-          } else if (msg.type === 'error' && msg.code === 'NO_LOCAL_WHISPER_MODEL') {
-            noLocalModel = true;
-            shadowWhisperReadyRef.current = false;
-            try {
-              sws.close();
-            } catch {
-              // ignore
-            }
-          } else if (msg.type === 'interim' && msg.text) {
-            handleShadowOfflineInterim(msg.text);
-          } else if (msg.type === 'final' && msg.text) {
-            handleShadowOfflineFinal(msg.text, msg.engineId || 'offline-whisper-shadow');
-          }
-        } catch {
-          // ignore malformed frames
-        }
-      };
-      sws.onerror = () => {
-        shadowWhisperReadyRef.current = false;
-      };
-      sws.onclose = () => {
-        if (shadowWhisperWsRef.current === sws) {
-          shadowWhisperWsRef.current = null;
-          shadowWhisperReadyRef.current = false;
-          // If the deferred desktop sidecar is still warming up, retry attaching in parallel!
-          if (
-            !noLocalModel &&
-            isStreamingRef.current &&
-            token === sessionTokenRef.current &&
-            attempt < 8 &&
-            (ONLINE_STREAM_ENGINES.has(activeEngineRef.current) ||
-              ONLINE_CHUNK_ENGINES.has(activeEngineRef.current))
-          ) {
-            shadowWhisperRetryTimerRef.current = setTimeout(() => {
-              shadowWhisperRetryTimerRef.current = null;
-              startShadowWhisperConnection(token, attempt + 1);
-            }, 3000);
-          }
-        }
-      };
-    } catch {
-      shadowWhisperReadyRef.current = false;
-    }
+  function startShadowWhisperConnection(_token: number, _attempt = 0) {
+    // Cloud-first architecture: do not run continuous heavy local Whisper shadow sidecars.
+    shadowWhisperReadyRef.current = false;
   }
 
   function startOfflineShield(token: number): boolean {
@@ -1414,9 +1267,33 @@ export function AudioCapturePanel({
     const replayWin = rollingBufferRef.current.getReplayWindow(
       lastConfirmedAudioMsRef.current,
       2000,
-      12_000
+      10_000
     );
     const bufStats = rollingBufferRef.current.getStats();
+    const classifiedReason = reason.toLowerCase().includes('timeout')
+      ? 'timeout'
+      : reason.toLowerCase().includes('no transcript')
+      ? 'no_transcript_progress'
+      : reason.toLowerCase().includes('session')
+      ? 'session_expired'
+      : reason.toLowerCase().includes('401') || reason.toLowerCase().includes('key')
+      ? 'auth_failure'
+      : reason.toLowerCase().includes('429') || reason.toLowerCase().includes('rate')
+      ? 'rate_limited'
+      : 'websocket_disconnect';
+
+    // Notify Hot-Standby Orchestrator to execute 13-step promotion & replenish standby pool
+    void fetch('/api/stt/standby/failover', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        failedProviderId: failedEngine,
+        reason: classifiedReason,
+        detail: reason,
+        bufferedAudioSec: bufStats.durationSec,
+      }),
+    }).catch(() => {});
+
     reportSupervisor({
       kind: 'failover',
       fromEngine: failedEngine,
@@ -1432,8 +1309,8 @@ export function AudioCapturePanel({
     setErrorMsg(null);
     setShowOfflineOffer(false);
     setFailoverNote(
-      `Switched from ${ENGINE_LABELS[failedEngine]} to ${ENGINE_LABELS[next]} (${reason})${
-        replayWin.merged.length >= VAD_MIN_CHUNK_SAMPLES ? ' · replaying buffered audio.' : '.'
+      `Hot-Standby Failover: ${ENGINE_LABELS[failedEngine]} → ${ENGINE_LABELS[next]} (${reason})${
+        replayWin.merged.length >= VAD_MIN_CHUNK_SAMPLES ? ' · replaying rolling audio buffer.' : '.'
       }`
     );
     closeTransportOnly();
@@ -1441,6 +1318,13 @@ export function AudioCapturePanel({
       pendingOnlineReplayRef.current =
         replayWin.merged.length >= VAD_MIN_CHUNK_SAMPLES ? replayWin.merged : null;
       attachTransport(next, sessionTokenRef.current);
+    } else if (next === 'deepgram-nova') {
+      // Claim genuine pre-warmed Deepgram Hot-Standby WebSocket with zero cold-start & replay buffer
+      pendingOnlineReplayRef.current =
+        replayWin.merged.length >= VAD_MIN_CHUNK_SAMPLES ? replayWin.merged : null;
+      activeEngineRef.current = next;
+      setActiveEngineLabel(`${ENGINE_LABELS[next]} (Hot Standby)`);
+      connectWebSocketEngine(next, sessionTokenRef.current, 0);
     } else {
       pendingOnlineReplayRef.current = null;
       attachTransport(next, sessionTokenRef.current);
@@ -1628,6 +1512,8 @@ export function AudioCapturePanel({
     const wsUrl =
       engine === 'local_whisper'
         ? 'ws://127.0.0.1:8765'
+        : engine === 'deepgram-nova'
+        ? `${wsProto}//${window.location.host}/ws/hot-standby?provider=deepgram-nova3`
         : `${wsProto}//${window.location.host}/ws/live-audio?model=${encodeURIComponent(engine)}`;
 
     const ws = new WebSocket(wsUrl);
@@ -2855,8 +2741,28 @@ export function AudioCapturePanel({
         setHybridStatus('offline_only');
       }
 
-      // 2. Connect / warm up primary engine in parallel
+      // 2. Connect / warm up primary engine in parallel + trigger background Hot-Standby pre-warming
       attachTransport(resolved, token);
+      if (isOnlineTarget) {
+        void fetch('/api/stt/standby/prewarm', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            activeProviderId:
+              resolved === 'deepgram-nova'
+                ? 'deepgram-nova3'
+                : resolved === 'assemblyai-streaming'
+                ? 'assemblyai-universal'
+                : resolved === 'groq-whisper'
+                ? 'groq-whisper'
+                : resolved === 'cloudflare-whisper'
+                ? 'cloudflare-whisper'
+                : resolved === 'mistral-voxtral'
+                ? 'mistral-voxtral'
+                : 'gemini-live',
+          }),
+        }).catch(() => {});
+      }
 
       // 3. Fast 400ms Lag Watchdog: if online lags >= 3 seconds, offline takes over automatically!
       if (lagWatchdogTimerRef.current) clearInterval(lagWatchdogTimerRef.current);
@@ -3250,6 +3156,8 @@ export function AudioCapturePanel({
     rafRef.current = null;
 
     closeTransportOnly();
+    // Release any idle pre-warmed standby sockets cleanly when stopping live capture
+    void fetch('/api/stt/standby/stop', { method: 'POST' }).catch(() => {});
 
     if (processorRef.current) {
       try {
@@ -3674,18 +3582,13 @@ export function AudioCapturePanel({
     { value: 'azure-ai-speech', label: 'Azure AI Speech', requiresOnline: true },
   ];
 
-  // Show ONLY installed / uploaded local STT models + Built-In OS Speech (never force specific uninstalled presets!)
-  // plus a direct "+ Upload Any Offline Speech Model..." slot right in the dropdown.
+  // Show ONLY user-uploaded offline STT models that are available and assigned to Speech-to-Text
   const installedOfflineSttModels = useMemo(() => {
     return offlineSttModels.filter((m) => {
       if (m.id === 'windows-os-speech') return false;
-      return (
-        (typeof m.installedFilesCount === 'number' && m.installedFilesCount > 0) ||
-        m.isCustom === true ||
-        m.status === 'ready' ||
-        m.status === 'active' ||
-        m.status === 'standby'
-      );
+      if (m.availability && m.availability !== 'available') return false;
+      if (m.assignedFunction && m.assignedFunction !== 'speech_to_text') return false;
+      return m.enabled !== false && (m.isCustom === true || (typeof m.installedFilesCount === 'number' && m.installedFilesCount > 0));
     });
   }, [offlineSttModels]);
 

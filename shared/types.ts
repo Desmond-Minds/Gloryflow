@@ -50,13 +50,19 @@ export interface ProviderModelOption {
   id: string;
   provider:
     | 'Google AI'
+    | 'Google Gemini Live'
+    | 'Hugging Face'
     | 'Hugging Face (Open Source)'
     | 'OpenAI'
     | 'Deepgram'
     | 'AssemblyAI'
+    | 'Groq Cloud STT'
+    | 'Cloudflare Workers AI'
+    | 'Mistral Voxtral'
     | 'Azure AI Speech'
     | 'Open-Source Local (Ollama)'
     | 'Open-Source Local (SD / SVG)'
+    | 'Lightweight Offline Fallback'
     | 'Local Fallback';
   modelId: string;
   label: string;
@@ -288,6 +294,7 @@ export interface ProjectionSlide {
   inferredTranslation?: string;
   verifiedSource?: string;
   confidence?: number;
+  matchReason?: string;
   timestamp: string;
 }
 
@@ -341,6 +348,8 @@ export interface TranscriptEntry {
   endMs?: number;
   segmentStatus?: 'provisional' | 'confirmed' | 'refined';
   alternatives?: string[];
+  elapsedFormatted?: string;
+  providerId?: string;
 }
 
 export interface SermonQuoteItem {
@@ -379,6 +388,11 @@ export interface SermonState {
   pastorPrayerPoints: string[];
   aiSuggestedPrayers: string[];
   scriptureIndex: Array<{ reference: string; translation: string; context: string; timestamp: string }>;
+  punchlines?: SermonPunchline[];
+  runningSummary?: string;
+  lastAgent3RunAt?: string | null;
+  nextAgent3RunAt?: string | null;
+  lastAnalyzedLineCount?: number;
 }
 
 export interface AnnouncementItem {
@@ -397,6 +411,12 @@ export interface AnnouncementItem {
   isImplicit?: boolean;
   confidence?: number;
   sessionId?: string;
+  broadcastTitle?: string;
+  rawDatePhrase?: string;
+  resolvedDate?: string;
+  uncertainFields?: string[];
+  elapsedFormatted?: string;
+  scheduledFor?: string | null;
   status: 'detected' | 'approved' | 'projected' | 'archived';
   createdAt: string;
 }
@@ -683,11 +703,25 @@ export interface ServiceState {
   contextualCorrectionEnabled?: boolean;
   primaryOfflineSttModelId?: string;
   secondaryOfflineSttModelId?: string;
+  scriptureLocked?: boolean;
+  autoScripturePaused?: boolean;
+  agent3IntervalMin?: 0 | 3 | 5 | 10;
+  announcementPolicy?: AnnouncementAutomationPolicy;
+  autoGenerateVisualsEnabled?: boolean;
+  sttProviderPriority?: SttProviderId[];
+  disabledProviders?: CloudProviderId[];
+  displayFrozen?: boolean;
+  frozenSlide?: ProjectionSlide | null;
+  frozenAt?: string | null;
+  unfreezeBehavior?: UnfreezeBehavior;
+  latestBackgroundSlide?: ProjectionSlide | null;
   lyricSync: LyricSyncState;
   liveSlide: ProjectionSlide;
   previewSlide: ProjectionSlide;
   queuedSuggestions: ProjectionSlide[];
 }
+
+export type UnfreezeBehavior = 'keep_and_resume' | 'push_prepared' | 'restore_latest';
 
 export interface ManualScriptureReference {
   book: string;
@@ -738,9 +772,17 @@ export interface ProviderHealthEntry {
   lastError?: string;
 }
 
+export type OfflineAiFunction =
+  | 'speech_to_text'
+  | 'scripture_matching'
+  | 'contextual_correction'
+  | 'sermon_summary'
+  | 'visual_generation';
+
 export type OfflineModelType = 'stt' | 'contextual_llm' | 'matcher' | 'visual' | 'summary';
 export type OfflineModelRole = 'primary' | 'secondary' | 'background' | 'disabled';
 export type OfflineModelStatus = 'active' | 'standby' | 'ready' | 'loading' | 'degraded' | 'not_installed';
+export type OfflineModelAvailability = 'available' | 'missing_file' | 'incompatible';
 
 export interface OfflineModelRegistryEntry {
   id: string;
@@ -755,15 +797,19 @@ export interface OfflineModelRegistryEntry {
   status: OfflineModelStatus;
   avgLatencyMs?: number;
   notes?: string;
-  downloadCommand?: string;
-  downloadUrl?: string;
-  downloadLabel?: string;
-  supportsDirectDownload?: boolean;
-  supportsUpload?: boolean;
   resolvedPath?: string;
   installedFilesCount?: number;
   installedSizeBytes?: number;
   isCustom?: boolean;
+  // Simplified uploaded offline model fields
+  fileName?: string;
+  fileFormat?: string;
+  sizeBytes?: number;
+  uploadedAt?: string;
+  availability?: OfflineModelAvailability;
+  assignedFunction?: OfflineAiFunction | null;
+  supportedFunctions?: OfflineAiFunction[];
+  compatibilityNote?: string;
 }
 
 export interface FailoverEventEntry {
@@ -824,6 +870,9 @@ export interface SavedTranscriptLine {
   correctedText?: string;
   channel: AudioChannelRole;
   timestamp: string;
+  elapsedFormatted?: string;
+  providerId?: string;
+  confidence?: number;
   detectedIntent?: string;
 }
 
@@ -834,6 +883,7 @@ export interface SavedTranscriptAnalysis {
   summary: string;
   centralTheme: string;
   keyPoints: string[];
+  punchlines?: SermonPunchline[];
   draftedAnnouncements: AnnouncementItem[];
 }
 
@@ -865,4 +915,460 @@ export interface TranscriptArchiveSummaryPayload {
   sessions: SavedTranscriptSessionMeta[];
   activeSession: SavedTranscriptSession | null;
 }
+
+export type SttProviderId =
+  | 'gemini-live'
+  | 'deepgram-nova3'
+  | 'assemblyai-universal'
+  | 'groq-whisper'
+  | 'cloudflare-whisper'
+  | 'mistral-voxtral'
+  | 'offline-fallback';
+
+export type CloudProviderId = SttProviderId | 'gemini-visuals';
+
+export type ProviderConnectionStatus =
+  | 'active'
+  | 'standby'
+  | 'connecting'
+  | 'reconnecting'
+  | 'available'
+  | 'disabled'
+  | 'auth_error'
+  | 'rate_limited'
+  | 'unavailable'
+  | 'offline_fallback'
+  | 'connection_failed';
+
+export interface ManagedProviderInfo {
+  id: CloudProviderId;
+  name: string;
+  role: 'stt' | 'visuals' | 'offline';
+  model: string;
+  availableModels: string[];
+  enabled: boolean;
+  configured: boolean;
+  envVars: string[];
+  priority: number;
+  status: ProviderConnectionStatus;
+  latencyMs: number | null;
+  lastSuccessAt: string | null;
+  lastTestedAt: string | null;
+  lastError: string | null;
+  notes: string;
+}
+
+export interface ProviderFailoverRecord {
+  id: string;
+  timestamp: string;
+  fromProvider: string;
+  toProvider: string;
+  reason: string;
+  latencyMs?: number;
+}
+
+export interface NormalizedTranscriptSegment {
+  sessionId: string;
+  providerId: string;
+  segmentId: string;
+  speakerId: string;
+  text: string;
+  startMs: number;
+  endMs: number;
+  elapsedFormatted: string;
+  isFinal: boolean;
+  confidence: number;
+  language: string;
+}
+
+export type AgentId = 'agent1_transcription' | 'agent2_scripture' | 'agent3_sermon';
+
+export interface AgentRuntimeStatus {
+  id: AgentId;
+  name: string;
+  role: string;
+  status: 'idle' | 'active' | 'processing' | 'standby' | 'error';
+  lastActivityAt: string | null;
+  processedCount: number;
+  activeProvider?: string | null;
+  detail?: string | null;
+  nextRunAt?: string | null;
+}
+
+export interface AgentBusEvent {
+  id: string;
+  type: string;
+  sessionId: string;
+  timestamp: string;
+  payload: Record<string, unknown>;
+}
+
+export type AnnouncementAutomationPolicy =
+  | 'detection_only'
+  | 'approval_required'
+  | 'approved_auto_project'
+  | 'scheduled_auto_display';
+
+export interface SermonPunchline {
+  id: string;
+  exactQuote: string;
+  cleanedCaption: string;
+  timestamp: string;
+  elapsedFormatted: string;
+  confidence: number;
+  associatedScripture?: string;
+  status: 'detected' | 'approved' | 'projected' | 'dismissed';
+}
+
+export type VisualStylePreset =
+  | 'cinematic_worship'
+  | 'minimal_dark'
+  | 'soft_glow'
+  | 'abstract_sacred'
+  | 'stained_glass'
+  | 'sunrise_hope';
+
+export type VisualAspectRatio = '16:9' | '4:3' | '1:1' | '9:16';
+
+export interface GeneratedVisualAsset {
+  id: string;
+  filename: string;
+  title: string;
+  url: string;
+  createdAt: string;
+  prompt: string;
+  sermonTheme?: string;
+  model: string;
+  providerUsed: string;
+  aspectRatio: VisualAspectRatio;
+  style: VisualStylePreset;
+  category: 'scripture' | 'punchline' | 'announcement' | 'general';
+  usageStatus: 'unused' | 'applied_scripture' | 'applied_punchline' | 'applied_announcement';
+  sessionId?: string | null;
+}
+
+// ---------------------------------------------------------------------------
+// Section 4.7: Hot-Standby STT Architecture & Instant Automatic Failover
+// ---------------------------------------------------------------------------
+
+export type StandbyRole =
+  | 'active'
+  | 'hot_standby'
+  | 'warm_standby'
+  | 'cold_backup'
+  | 'emergency_offline'
+  | 'disabled';
+
+export type StandbyConnectionState =
+  | 'connected'
+  | 'prepared'
+  | 'available'
+  | 'degraded'
+  | 'reconnecting'
+  | 'local'
+  | 'unconfigured'
+  | 'disabled';
+
+export type StandbyReadinessState =
+  | 'transcribing'
+  | 'ready'
+  | 'ready_to_activate'
+  | 'not_initialized'
+  | 'warming'
+  | 'recovering'
+  | 'failed'
+  | 'available'
+  | 'disabled';
+
+export type FailbackPolicy =
+  | 'manual'
+  | 'auto_after_stable'
+  | 'keep_until_service_end'
+  | 'safe_transition';
+
+export type FailoverFailureReason =
+  | 'websocket_disconnect'
+  | 'session_expired'
+  | 'auth_failure'
+  | 'audio_stream_failure'
+  | 'timeout'
+  | 'no_transcript_progress'
+  | 'overload'
+  | 'rate_limited'
+  | 'server_error'
+  | 'network_interruption'
+  | 'excessive_latency'
+  | 'heartbeat_failure'
+  | 'manual_switch';
+
+export interface StandbyHealthConfig {
+  heartbeatIntervalMs: number;
+  stallTimeoutMs: number;
+  maxLatencyMs: number;
+  consecutiveFailuresThreshold: number;
+}
+
+export interface HotStandbyConfig {
+  maxStandbyAgents: number; // 1..3 (default 2)
+  rollingBufferSeconds: number; // 5..10 (default 8)
+  failbackPolicy: FailbackPolicy;
+  stableRecoveryMinutes: number; // 2..15 (default 3)
+  standbyDisabled: SttProviderId[];
+  health: StandbyHealthConfig;
+}
+
+export interface StandbyProviderRow {
+  providerId: SttProviderId;
+  name: string;
+  model: string;
+  priority: number;
+  role: StandbyRole;
+  connectionState: StandbyConnectionState;
+  readiness: StandbyReadinessState;
+  supportsPersistentStandby: boolean;
+  liveSocketOpen: boolean;
+  standbyEnabled: boolean;
+  configured: boolean;
+  billingNote: string;
+  lastHeartbeatAt: string | null;
+  lastTranscriptAt: string | null;
+  averageLatencyMs: number | null;
+  consecutiveFailures: number;
+  cooldownUntil: string | null;
+  recoveredSinceAt: string | null;
+  lastError: string | null;
+}
+
+export interface HotStandbyFailoverLog {
+  id: string;
+  timestamp: string;
+  fromProvider: SttProviderId;
+  toProvider: SttProviderId;
+  promotedFromRole: StandbyRole;
+  reason: FailoverFailureReason;
+  detail: string;
+  handoffMs: number;
+  bufferedAudioSecReplayed: number;
+  dedupedSegments: number;
+}
+
+export interface HotStandbyDashboardSnapshot {
+  activeProviderId: SttProviderId;
+  primaryStandbyId: SttProviderId | null;
+  standbyIds: SttProviderId[];
+  sessionId: string;
+  isLiveSession: boolean;
+  failoverCount: number;
+  lastFailoverAt: string | null;
+  recoveryState: 'nominal' | 'failover_active' | 'recovering_primary' | 'ready_for_failback' | 'emergency_offline';
+  pendingFailbackTo: SttProviderId | null;
+  rollingBufferSeconds: number;
+  liveBufferDurationSec: number;
+  dedupedSegmentsTotal: number;
+  config: HotStandbyConfig;
+  rows: StandbyProviderRow[];
+  recentFailovers: HotStandbyFailoverLog[];
+  operatorNotice: string | null;
+}
+
+export interface FailoverScenarioTestResult {
+  scenarioNumber: number;
+  name: string;
+  passed: boolean;
+  handoffMs: number;
+  fromProvider: string;
+  toProvider: string;
+  summary: string;
+}
+
+export interface FailoverTestSuiteReport {
+  ranAt: string;
+  total: number;
+  passed: number;
+  failed: number;
+  results: FailoverScenarioTestResult[];
+}
+
+// ---------------------------------------------------------------------------
+// Universal AI API Key Manager, Auto-Detection & Dynamic Model Registry
+// ---------------------------------------------------------------------------
+
+export type UniversalProviderKind =
+  | 'google_gemini'
+  | 'openai'
+  | 'anthropic'
+  | 'groq'
+  | 'deepgram'
+  | 'assemblyai'
+  | 'cloudflare_ai'
+  | 'mistral'
+  | 'openrouter'
+  | 'together'
+  | 'fireworks'
+  | 'deepseek'
+  | 'xai'
+  | 'perplexity'
+  | 'huggingface'
+  | 'custom_openai_compatible';
+
+export type AiFunctionSlot =
+  | 'transcription'
+  | 'live_audio'
+  | 'bible_matching'
+  | 'sermon_analysis'
+  | 'image_generation'
+  | 'translation'
+  | 'general_ai';
+
+export type ModelCapabilityTag =
+  | 'text_generation'
+  | 'streaming'
+  | 'live_audio_input'
+  | 'speech_to_text'
+  | 'image_generation'
+  | 'multilingual'
+  | 'structured_output'
+  | 'low_latency'
+  | 'custom_endpoint';
+
+export type PricingTierKind =
+  | 'free_tier'
+  | 'free_restricted'
+  | 'pay_as_you_go'
+  | 'credit_based'
+  | 'subscription'
+  | 'mixed_free_paid'
+  | 'unverifiable';
+
+export type ProviderDiagnosticStatus =
+  | 'connected'
+  | 'valid_key'
+  | 'invalid_key'
+  | 'model_available'
+  | 'unsupported_capability'
+  | 'rate_limited'
+  | 'provider_unavailable'
+  | 'configuration_required'
+  | 'disabled';
+
+export interface DiscoveredModelInfo {
+  id: string;
+  displayName: string;
+  capabilities: ModelCapabilityTag[];
+  supportedFunctions: AiFunctionSlot[];
+  verifiedAccountAccess: boolean;
+  pricingTier: PricingTierKind;
+  contextWindow?: number | null;
+  requiresSpecialEndpoint?: string | null;
+  notes?: string;
+}
+
+export interface ProviderRegistryDefinition {
+  id: UniversalProviderKind;
+  name: string;
+  shortBadge: string;
+  accentHex: string;
+  apiStyle: 'openai_compatible' | 'gemini' | 'anthropic' | 'deepgram' | 'assemblyai' | 'cloudflare' | 'huggingface';
+  defaultBaseUrl: string;
+  authHeaderStyle: 'bearer' | 'x-api-key' | 'token' | 'raw-auth' | 'query-key';
+  modelsDiscoveryPath: string | null;
+  envVarName?: string;
+  secondaryEnvVarName?: string;
+  requiresAccountId?: boolean;
+  defaultPricingTier: PricingTierKind;
+  pricingSummary: string;
+  rateLimitNote: string;
+  billingVerifiable: boolean;
+  defaultCapabilities: ModelCapabilityTag[];
+  fallbackModels: DiscoveredModelInfo[];
+}
+
+export interface StoredApiKeyPublicRecord {
+  id: string;
+  label: string;
+  providerId: UniversalProviderKind;
+  providerName: string;
+  maskedKey: string;
+  baseUrl: string;
+  accountId?: string;
+  enabled: boolean;
+  priority: number;
+  assignedFunctions: AiFunctionSlot[];
+  preferredModels: Partial<Record<AiFunctionSlot, string>>;
+  pricingTier: PricingTierKind;
+  pricingNote: string;
+  usageSummary: string | null;
+  quotaVerified: boolean;
+  status: ProviderDiagnosticStatus;
+  lastTestedAt: string | null;
+  lastSuccessAt: string | null;
+  latencyMs: number | null;
+  lastError: string | null;
+  discoveredModels: DiscoveredModelInfo[];
+  supportedCapabilities: ModelCapabilityTag[];
+  storageMechanism: 'dpapi_encrypted' | 'aes256_gcm_vault' | 'server_env';
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ProviderDetectionResult {
+  detected: boolean;
+  confidence: 'high' | 'medium' | 'manual_required';
+  providerId: UniversalProviderKind | null;
+  providerName: string | null;
+  candidateProviders: Array<{ providerId: UniversalProviderKind; name: string; reason: string }>;
+  validated: boolean;
+  status: ProviderDiagnosticStatus;
+  latencyMs: number;
+  discoveredModels: DiscoveredModelInfo[];
+  supportedCapabilities: ModelCapabilityTag[];
+  recommendedFunctions: AiFunctionSlot[];
+  pricingTier: PricingTierKind;
+  pricingNote: string;
+  quotaVerified: boolean;
+  usageSummary: string | null;
+  message: string;
+}
+
+export interface FunctionAssignmentRule {
+  fn: AiFunctionSlot;
+  mode: 'automatic' | 'manual';
+  assignedKeyId?: string | null;
+  assignedProviderId?: UniversalProviderKind | null;
+  assignedModelId?: string | null;
+}
+
+export interface UniversalAiHealthRow {
+  id: string;
+  source: 'vault' | 'env' | 'offline';
+  label: string;
+  providerId: UniversalProviderKind | 'offline_local';
+  providerName: string;
+  state: 'active' | 'standby' | 'failover_ready' | 'disabled' | 'error';
+  status: ProviderDiagnosticStatus;
+  pricingTier: PricingTierKind;
+  quotaVerified: boolean;
+  assignedFunctions: AiFunctionSlot[];
+  modelCount: number;
+  latencyMs: number | null;
+  lastSuccessAt: string | null;
+  lastError: string | null;
+}
+
+export interface UniversalAiStatePayload {
+  registry: ProviderRegistryDefinition[];
+  keys: StoredApiKeyPublicRecord[];
+  assignments: Record<AiFunctionSlot, FunctionAssignmentRule>;
+  autoFallbackEnabled: boolean;
+  storageInfo: {
+    mechanism: 'dpapi_encrypted' | 'aes256_gcm_vault';
+    vaultFileProtected: boolean;
+    excludedFromDiagnosticExports: boolean;
+    securityNote: string;
+  };
+  healthDashboard: UniversalAiHealthRow[];
+}
+
+
+
 

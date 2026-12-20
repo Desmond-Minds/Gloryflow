@@ -6,6 +6,7 @@ import type {
   ServiceState,
   SongRecord,
   SongSection,
+  UnfreezeBehavior,
 } from '../shared/types.ts';
 import { findCatalogThemeById } from '../shared/themeCatalog.ts';
 import { bibleStore } from './data/bibleStore.ts';
@@ -336,7 +337,7 @@ export class ServiceContextEngine {
       if (!themeExists(this.store, themeId)) return;
       s.universalThemeId = themeId;
       s.universalThemeManualOverride = Boolean(manualOverride);
-      if (s.liveSlide.type !== 'prepared') {
+      if (!s.displayFrozen && s.liveSlide.type !== 'prepared') {
         s.liveSlide = { ...s.liveSlide, themeId, customSvgBackdrop: undefined };
       }
       if (s.previewSlide.type !== 'prepared') {
@@ -356,7 +357,7 @@ export class ServiceContextEngine {
         if (sl.type === 'announcement') return 'theme-broadcast-clean';
         return themeIdForStage(s.currentStage);
       };
-      if (s.liveSlide.type !== 'prepared') {
+      if (!s.displayFrozen && s.liveSlide.type !== 'prepared') {
         s.liveSlide = { ...s.liveSlide, themeId: defaultFor(s.liveSlide), customSvgBackdrop: undefined };
       }
       if (s.previewSlide.type !== 'prepared') {
@@ -368,6 +369,55 @@ export class ServiceContextEngine {
       }
     }
     this.persist();
+  }
+
+  freezeDisplay(): ServiceState {
+    const s = this.store.serviceState;
+    if (!s.displayFrozen) {
+      s.displayFrozen = true;
+      s.frozenSlide = { ...s.liveSlide };
+      s.frozenAt = new Date().toISOString();
+      s.latestBackgroundSlide = null;
+      if (!s.unfreezeBehavior) {
+        s.unfreezeBehavior = 'keep_and_resume';
+      }
+      this.persist();
+    }
+    return s;
+  }
+
+  unfreezeDisplay(behavior?: UnfreezeBehavior): ServiceState {
+    const s = this.store.serviceState;
+    const effectiveBehavior: UnfreezeBehavior =
+      behavior === 'push_prepared' || behavior === 'restore_latest' || behavior === 'keep_and_resume'
+        ? behavior
+        : s.unfreezeBehavior || 'keep_and_resume';
+
+    s.unfreezeBehavior = effectiveBehavior;
+
+    if (s.displayFrozen) {
+      const frozenSnapshot = s.frozenSlide ? { ...s.frozenSlide } : { ...s.liveSlide };
+      const latestBg = s.latestBackgroundSlide ? { ...s.latestBackgroundSlide } : null;
+      s.displayFrozen = false;
+      s.frozenSlide = null;
+      s.frozenAt = null;
+      s.latestBackgroundSlide = null;
+
+      if (effectiveBehavior === 'push_prepared' && s.previewSlide) {
+        s.liveSlide = this.withUniversalTheme({ ...s.previewSlide });
+        this.recordLiveScripture(s.liveSlide);
+        this.lastSlideChangeMs = Date.now();
+      } else if (effectiveBehavior === 'restore_latest' && latestBg) {
+        s.liveSlide = this.withUniversalTheme(latestBg);
+        this.recordLiveScripture(s.liveSlide);
+        this.lastSlideChangeMs = Date.now();
+      } else {
+        // Default: keep the currently displayed slide and resume Auto-Live / manual control going forward
+        s.liveSlide = frozenSnapshot;
+      }
+      this.persist();
+    }
+    return s;
   }
 
   recordManualScripture(ref: {
@@ -406,6 +456,26 @@ export class ServiceContextEngine {
     const s = this.store.serviceState;
     const slide = this.withUniversalTheme(rawSlide);
     s.previewSlide = slide;
+
+    // HARD FREEZE GUARD: When Live Display is frozen, neither Auto-Live nor manual live triggers
+    // may overwrite the visible frozen stage output. Incoming content updates Preview/background
+    // and Suggestions smoothly so the operator can prepare upcoming slides without interrupting the congregation.
+    if (s.displayFrozen) {
+      if (!s.frozenSlide) {
+        s.frozenSlide = { ...s.liveSlide };
+      }
+      s.liveSlide = { ...s.frozenSlide };
+      s.latestBackgroundSlide = slide;
+      if (!forceLive) {
+        this.enqueueSuggestion(slide);
+      } else if (slide.id) {
+        s.queuedSuggestions = s.queuedSuggestions.filter(
+          (item) => item.id !== slide.id && !(item.type === slide.type && item.title === slide.title)
+        );
+      }
+      this.persist();
+      return { projectedLive: false };
+    }
 
     const now = Date.now();
     const minDurationMs = s.minimumQuoteDurationSec * 1000;
@@ -515,10 +585,18 @@ export class ServiceContextEngine {
   }
 
   promotePreviewToLive() {
-    this.store.serviceState.liveSlide = this.withUniversalTheme({
-      ...this.store.serviceState.previewSlide,
+    const s = this.store.serviceState;
+    const candidate = this.withUniversalTheme({
+      ...s.previewSlide,
     });
-    this.recordLiveScripture(this.store.serviceState.liveSlide);
+    if (s.displayFrozen) {
+      s.latestBackgroundSlide = candidate;
+      if (s.frozenSlide) s.liveSlide = { ...s.frozenSlide };
+      this.persist();
+      return;
+    }
+    s.liveSlide = candidate;
+    this.recordLiveScripture(s.liveSlide);
     this.lastSlideChangeMs = Date.now();
     this.persist();
   }

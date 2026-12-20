@@ -15,9 +15,12 @@ import {
   audioAi,
   isAssemblyAIConfigured,
   isAzureConfigured,
+  isCloudflareConfigured,
   isDeepgramConfigured,
   isGeminiConfigured,
+  isGroqConfigured,
   isHuggingFaceConfigured,
+  isMistralConfigured,
   isOpenAIConfigured,
 } from './aiClient.ts';
 import { sanitizeGeneratedSvg, saveValidatedImageBuffer } from './mediaStore.ts';
@@ -31,9 +34,13 @@ import {
   polishGrammaticalSentence,
   tryHuggingFaceImage,
   tryHuggingFaceSummary,
-  tryLocalOllamaSummary,
-  tryLocalStableDiffusion,
 } from './openSourceAi.ts';
+import {
+  runCloudflareWhisperStt,
+  runGroqWhisperStt,
+  runMistralVoxtralStt,
+  sttProviderManager,
+} from './sttProviderManager.ts';
 
 export interface SermonRecapResult {
   centralMessage: string;
@@ -52,12 +59,9 @@ interface HealthState {
 const providerHealth = new Map<string, HealthState>();
 
 export const OFFLINE_MODEL_IDS = new Set([
-  'ollama-local-llm',
-  'local-sd-visual',
   'local-offline-svg',
   'local-offline-extractive',
   'local-phonetic-dtw',
-  'local_whisper',
 ]);
 
 export function isOfflineModelId(modelId?: string | null): boolean {
@@ -173,19 +177,23 @@ function providerLabel(id: string): string {
     case 'huggingface-open-source':
       return 'Hugging Face Open Source';
     case 'deepgram-nova':
+    case 'deepgram-nova3':
       return 'Deepgram Nova-3';
     case 'assemblyai-streaming':
-      return 'AssemblyAI';
+    case 'assemblyai-universal':
+      return 'AssemblyAI Universal';
+    case 'groq-whisper':
+      return 'Groq Whisper Large V3 Turbo';
+    case 'cloudflare-whisper':
+      return 'Cloudflare Workers AI Whisper';
+    case 'mistral-voxtral':
+      return 'Mistral Voxtral';
     case 'azure-ai-speech':
       return 'Azure AI Speech';
-    case 'ollama-local-llm':
-      return 'Local Ollama';
     case 'local-offline-extractive':
-      return 'Built-in Offline Extractive Summarizer';
-    case 'local-sd-visual':
-      return 'Local Stable Diffusion Forge';
+      return 'Lightweight Offline Extractive Summarizer';
     case 'local-offline-svg':
-      return 'Built-in Offline Sanctuary Art';
+      return 'Lightweight Sanctuary Art SVG';
     default:
       return id;
   }
@@ -375,37 +383,12 @@ export async function summarizeSermonWithFailover(params: {
   const { sermon, transcripts, engineMode, preferredModelId } = params;
   const allowOffline = isOfflineAllowed(engineMode, preferredModelId);
 
-  if (preferredModelId === 'local-offline-extractive' || (engineMode === 'offline' && preferredModelId === 'local-offline-extractive')) {
-    const recap = buildOfflineExtractiveSummary(sermon, transcripts);
-    return { ok: true, recap, providerId: 'local-offline-extractive' };
-  }
-
   if (allowOffline) {
-    if (preferredModelId !== 'local-offline-extractive') {
-      const ollama = await tryLocalOllamaSummary(sermon, transcripts);
-      if (ollama) {
-        return { ok: true, recap: ollama, providerId: 'ollama-local-llm' };
-      }
-      if (preferredModelId === 'ollama-local-llm' && engineMode !== 'offline') {
-        return {
-          ok: false,
-          status: 503,
-          allOnlineFailed: false,
-          triedProviders: ['Local Ollama'],
-          error:
-            'Local Ollama is not running on this PC. Launch Ollama in Settings or choose the Built-in Offline Extractive Summarizer.',
-        };
-      }
-    }
     const recap = buildOfflineExtractiveSummary(sermon, transcripts);
     return {
       ok: true,
       recap,
       providerId: 'local-offline-extractive',
-      failoverNote:
-        preferredModelId === 'ollama-local-llm'
-          ? 'Ollama was unavailable; used built-in offline extractive summarizer.'
-          : undefined,
     };
   }
 
@@ -548,45 +531,12 @@ export async function generateImageWithFailover(params: {
   const { moodPrompt, stage, engineMode, preferredModelId, tone = 'dark' } = params;
   const allowOffline = isOfflineAllowed(engineMode, preferredModelId);
 
-  if (preferredModelId === 'local-offline-svg') {
+  if (preferredModelId === 'local-offline-svg' || allowOffline) {
     return {
       ok: true,
       backdrop: generateOfflineSanctuarySvg(moodPrompt, stage, tone),
-      providerUsed: 'Built-in Offline Sanctuary Art',
+      providerUsed: 'Lightweight Sanctuary Art SVG',
       providerId: 'local-offline-svg',
-    };
-  }
-
-  if (allowOffline) {
-    const sdImg = await tryLocalStableDiffusion(moodPrompt, stage);
-    if (sdImg) {
-      const persisted = saveDataImageToMedia(sdImg, `sd-${moodPrompt.slice(0, 28)}.png`);
-      return {
-        ok: true,
-        backdrop: persisted ? persisted.url : sdImg,
-        providerUsed: 'Local Stable Diffusion Forge',
-        providerId: 'local-sd-visual',
-      };
-    }
-    if (preferredModelId === 'local-sd-visual' && engineMode !== 'offline') {
-      return {
-        ok: false,
-        status: 503,
-        allOnlineFailed: false,
-        triedProviders: ['Local Stable Diffusion Forge'],
-        error:
-          'Local Stable Diffusion Forge is not running. Launch it in Settings or choose Built-in Offline Sanctuary Art.',
-      };
-    }
-    return {
-      ok: true,
-      backdrop: generateOfflineSanctuarySvg(moodPrompt, stage, tone),
-      providerUsed: 'Built-in Offline Sanctuary Art',
-      providerId: 'local-offline-svg',
-      failoverNote:
-        preferredModelId === 'local-sd-visual'
-          ? 'Local Stable Diffusion was unavailable; generated built-in offline sanctuary art.'
-          : undefined,
     };
   }
 
@@ -1436,16 +1386,25 @@ export async function transcribeAudioWithFailover(params: {
       allOnlineFailed: false,
       triedProviders: [],
       error:
-        'Cloud audio transcription is disabled while Offline mode is selected. Use the Offline Whisper sidecar for live listening, or switch to an online mode.',
+        'Cloud audio transcription is paused while Offline Emergency Mode is selected. Switch back to Cloud mode to resume multi-provider STT.',
     };
   }
 
-  const configured: string[] = [];
-  if (isGeminiConfigured()) configured.push('gemini-3.5-transcribe');
-  if (isOpenAIConfigured()) configured.push('openai-whisper');
-  if (isDeepgramConfigured()) configured.push('deepgram-nova');
-  if (isAssemblyAIConfigured()) configured.push('assemblyai-streaming');
-  if (isAzureConfigured()) configured.push('azure-ai-speech');
+  // Respect user's prioritized cloud STT order from sttProviderManager
+  const sttPriority = sttProviderManager.getOrderedEnabledSttProviders();
+  const mappedPriority: string[] = [];
+  for (const pid of sttPriority) {
+    if (pid === 'gemini-live' && isGeminiConfigured()) mappedPriority.push('gemini-3.5-transcribe');
+    else if (pid === 'deepgram-nova3' && isDeepgramConfigured()) mappedPriority.push('deepgram-nova');
+    else if (pid === 'assemblyai-universal' && isAssemblyAIConfigured()) mappedPriority.push('assemblyai-streaming');
+    else if (pid === 'groq-whisper' && isGroqConfigured()) mappedPriority.push('groq-whisper');
+    else if (pid === 'cloudflare-whisper' && isCloudflareConfigured()) mappedPriority.push('cloudflare-whisper');
+    else if (pid === 'mistral-voxtral' && isMistralConfigured()) mappedPriority.push('mistral-voxtral');
+  }
+  if (isOpenAIConfigured() && !mappedPriority.includes('openai-whisper')) mappedPriority.push('openai-whisper');
+  if (isAzureConfigured() && !mappedPriority.includes('azure-ai-speech')) mappedPriority.push('azure-ai-speech');
+
+  const configured = Array.from(new Set(mappedPriority));
 
   if (configured.length === 0) {
     return {
@@ -1455,13 +1414,19 @@ export async function transcribeAudioWithFailover(params: {
       noOnlineConfigured: true,
       triedProviders: [],
       error:
-        'No online transcription API key is configured. Add a Gemini, OpenAI, Deepgram, AssemblyAI, or Azure Speech key in your .env file (Settings), or switch to Offline Mode.',
+        'No cloud speech provider API key is configured. Add Gemini, Deepgram, AssemblyAI, Groq, Cloudflare, or Mistral keys in Settings > Secrets (or .env), or activate Lightweight Offline Fallback.',
     };
   }
 
   const normalizedPref =
-    preferredModelId === 'gemini-3.5-transcribe-live' || preferredModelId === 'gemini-4-live'
+    preferredModelId === 'gemini-3.5-transcribe-live' ||
+    preferredModelId === 'gemini-4-live' ||
+    preferredModelId === 'gemini-live'
       ? 'gemini-3.5-transcribe'
+      : preferredModelId === 'deepgram-nova3'
+      ? 'deepgram-nova'
+      : preferredModelId === 'assemblyai-universal'
+      ? 'assemblyai-streaming'
       : preferredModelId === 'openai-realtime'
       ? 'openai-whisper'
       : preferredModelId;
@@ -1476,6 +1441,7 @@ export async function transcribeAudioWithFailover(params: {
   for (const id of order) {
     triedProviders.push(providerLabel(id));
     triedProviderIds.push(id);
+    const attemptStart = Date.now();
     try {
       let transcript = '';
       if (id === 'gemini-3.5-transcribe') {
@@ -1486,28 +1452,57 @@ export async function transcribeAudioWithFailover(params: {
               { type: 'audio', data: audioBase64, mime_type: mimeType || 'audio/wav' },
               {
                 type: 'text',
-                text: `Transcribe this live church audio accurately. Active audio channel: ${channel || 'Master sound mixer'}. Language context: ${languageHint || 'English / Nigerian English / Pidgin / Yoruba / Igbo / Hausa code-switching'}. Vocabulary hints: ${dictionaryHints || ''}. Output only the accurate spoken or sung transcript.`,
+                text: `Transcribe this live church audio accurately. Active audio channel: ${channel || 'Master sound mixer'}. Language context: ${languageHint || 'English / Nigerian English / Pidgin / Yoruba / Igbo / Hausa code-switching'}. Vocabulary hints: ${dictionaryHints || ''}. Ignore background clapping/chatter and prioritize the lead speaker. Output only the spoken transcript.`,
               },
             ],
             store: false,
           }),
-          18_000,
+          16_000,
           'Gemini 3.5 Transcribe'
         );
         transcript = (interaction.output_text || '').trim();
-      } else if (id === 'openai-whisper') {
-        transcript = await runOpenAiWhisper(audioBuf, mimeType, dictionaryHints || '');
       } else if (id === 'deepgram-nova') {
         transcript = await runDeepgramStt(audioBuf, mimeType);
       } else if (id === 'assemblyai-streaming') {
         transcript = await runAssemblyAiStt(audioBuf);
+      } else if (id === 'groq-whisper') {
+        transcript = await runGroqWhisperStt(
+          audioBuf,
+          mimeType,
+          dictionaryHints || '',
+          sttProviderManager.getModelForProvider('groq-whisper')
+        );
+      } else if (id === 'cloudflare-whisper') {
+        transcript = await runCloudflareWhisperStt(
+          audioBuf,
+          sttProviderManager.getModelForProvider('cloudflare-whisper')
+        );
+      } else if (id === 'mistral-voxtral') {
+        transcript = await runMistralVoxtralStt(
+          audioBuf,
+          mimeType,
+          sttProviderManager.getModelForProvider('mistral-voxtral')
+        );
+      } else if (id === 'openai-whisper') {
+        transcript = await runOpenAiWhisper(audioBuf, mimeType, dictionaryHints || '');
       } else if (id === 'azure-ai-speech') {
         transcript = await runAzureStt(audioBuf, mimeType);
       }
+      const latencyMs = Date.now() - attemptStart;
       markProviderSuccess(id);
+      const unifiedId = sttProviderManager.normalizeProviderId(id);
+      if (unifiedId) {
+        sttProviderManager.recordSuccess(unifiedId, latencyMs);
+        if (unifiedId !== 'gemini-visuals') {
+          sttProviderManager.setActiveSttProvider(
+            unifiedId,
+            id !== firstCandidate ? `Automatic failover from ${providerLabel(firstCandidate)}` : undefined
+          );
+        }
+      }
       const didFailover = id !== firstCandidate && configured.includes(firstCandidate);
       const failoverNote = didFailover
-        ? `Switched from ${providerLabel(firstCandidate)} to ${providerLabel(id)}.`
+        ? `Switched from ${providerLabel(firstCandidate)} to ${providerLabel(id)} (${latencyMs} ms).`
         : undefined;
       return {
         ok: true,
@@ -1520,6 +1515,8 @@ export async function transcribeAudioWithFailover(params: {
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       markProviderFailure(id, msg);
+      const unifiedId = sttProviderManager.normalizeProviderId(id);
+      if (unifiedId) sttProviderManager.recordFailure(unifiedId, msg);
       errors.push(`${providerLabel(id)}: ${msg}`);
     }
   }
@@ -1530,7 +1527,7 @@ export async function transcribeAudioWithFailover(params: {
     allOnlineFailed: true,
     triedProviders,
     triedProviderIds,
-    error: `All configured online speech models failed (${triedProviders.join(', ')}). Staying in online mode — switch to Offline Mode manually if needed. (${errors[0] || 'Upstream error'})`,
+    error: `All configured cloud speech providers failed (${triedProviders.join(', ')}). Activate Lightweight Offline Fallback if internet is down. (${errors[0] || 'Upstream error'})`,
   };
 }
 

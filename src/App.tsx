@@ -1,9 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Monitor, AlertCircle, Mic } from 'lucide-react';
 import { resolveSlideTheme } from '../shared/slideUtils.ts';
+import {
+  CANONICAL_BIBLE_BOOKS,
+  CANONICAL_BOOK_CHAPTER_VERSES,
+  extractLiveScriptureRef,
+} from '../shared/bibleReferenceParser.ts';
 import type {
   AnnouncementItem,
   AudioChannelRole,
+  BibleVerseRecord,
   CustomCueLibraryState,
   DesktopDisplaySnapshot,
   DictionaryEntry,
@@ -14,11 +20,14 @@ import type {
   ServiceState,
   SongRecord,
   StageTypographySettings,
+  UnfreezeBehavior,
   UploadedMediaItem,
   VisualTheme,
   VoiceCueRule,
 } from '../shared/types.ts';
 import './desktopBridge.ts';
+import { AgentPipelineBar } from './components/AgentPipelineBar.tsx';
+import { ApiProviderSettingsDrawer } from './components/ApiProviderSettingsDrawer.tsx';
 import { type TranscriptSegmentMeta } from './components/AudioCapturePanel.tsx';
 import { CueManagerView } from './components/CueManagerView.tsx';
 import { DirectorWorkspace } from './components/DirectorWorkspace.tsx';
@@ -55,6 +64,7 @@ export default function App() {
   const [isListening, setIsListening] = useState(false);
   const [externalMicToggleSignal, setExternalMicToggleSignal] = useState(0);
   const [pendingActions, setPendingActions] = useState<Set<string>>(() => new Set());
+  const [providerDrawerOpen, setProviderDrawerOpen] = useState(false);
 
   const channelRef = useRef<BroadcastChannel | null>(null);
   const interimInFlightRef = useRef<boolean>(false);
@@ -65,7 +75,17 @@ export default function App() {
   const lastAutoSlideTsRef = useRef<number>(0);
   const manualProjectSeqRef = useRef<number>(0);
   const stepSeqRef = useRef<number>(0);
-  const stepChainRef = useRef<Promise<void>>(Promise.resolve());
+  const stepSyncInFlightRef = useRef<boolean>(false);
+  const pendingStepPayloadRef = useRef<{
+    delta: 1 | -1;
+    book?: string;
+    chapter?: number;
+    verse?: number;
+    translation?: string;
+    seq: number;
+  } | null>(null);
+  const chapterVersesCacheRef = useRef<Map<string, BibleVerseRecord[]>>(new Map());
+  const chapterFetchInFlightRef = useRef<Set<string>>(new Set());
   const pendingActionsRef = useRef<Set<string>>(new Set());
   const captionClearTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingCaptionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -77,6 +97,76 @@ export default function App() {
   showCaptionRef.current = Boolean(data?.serviceState.showLiveTranscriptionOnStage);
   latestDataRef.current = data;
   latestCaptionRef.current = stageCaption;
+
+  const prefetchChapterVerses = useCallback((book: string, chapter: number, translation: string) => {
+    if (!book || !Number.isFinite(chapter) || chapter < 1 || !translation) return;
+    const key = `${translation.toUpperCase()}|${book.toLowerCase()}|${chapter}`;
+    if (chapterVersesCacheRef.current.has(key) || chapterFetchInFlightRef.current.has(key)) return;
+    chapterFetchInFlightRef.current.add(key);
+    void fetch(
+      `/api/bible/chapter-verses?book=${encodeURIComponent(book)}&chapter=${chapter}&translation=${encodeURIComponent(translation)}`
+    )
+      .then(async (resp) => {
+        if (!resp.ok) return;
+        const json = (await resp.json()) as { verses?: BibleVerseRecord[] };
+        if (Array.isArray(json.verses) && json.verses.length > 0) {
+          if (chapterVersesCacheRef.current.size > 40) {
+            const oldestKey = chapterVersesCacheRef.current.keys().next().value;
+            if (oldestKey) chapterVersesCacheRef.current.delete(oldestKey);
+          }
+          chapterVersesCacheRef.current.set(key, json.verses);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        chapterFetchInFlightRef.current.delete(key);
+      });
+  }, []);
+
+  // Warm the local chapter verse cache whenever Live Output or the scripture anchor changes
+  useEffect(() => {
+    if (isStageOutputWindow || !data) return;
+    const activeSlide =
+      data.serviceState.displayFrozen && data.serviceState.previewSlide.type === 'scripture'
+        ? data.serviceState.previewSlide
+        : data.serviceState.liveSlide;
+    const extracted = extractLiveScriptureRef(
+      activeSlide,
+      data.serviceState.primaryTranslation || 'KJV',
+      data.bibleBooks,
+      data.bibleTranslations
+    );
+    const anchor = extracted
+      ? { book: extracted.book, chapter: extracted.chapter, translation: extracted.translation }
+      : data.serviceState.activeScriptureAnchor
+      ? {
+          book: data.serviceState.activeScriptureAnchor.book,
+          chapter: data.serviceState.activeScriptureAnchor.chapter,
+          translation:
+            data.serviceState.activeScriptureAnchor.translation ||
+            data.serviceState.primaryTranslation ||
+            'KJV',
+        }
+      : null;
+    if (!anchor) return;
+    prefetchChapterVerses(anchor.book, anchor.chapter, anchor.translation);
+    const chCounts = CANONICAL_BOOK_CHAPTER_VERSES[anchor.book];
+    if (chCounts && anchor.chapter < chCounts.length) {
+      prefetchChapterVerses(anchor.book, anchor.chapter + 1, anchor.translation);
+    }
+    if (anchor.chapter > 1) {
+      prefetchChapterVerses(anchor.book, anchor.chapter - 1, anchor.translation);
+    }
+  }, [
+    isStageOutputWindow,
+    data?.serviceState.liveSlide?.id,
+    data?.serviceState.liveSlide?.title,
+    data?.serviceState.previewSlide?.id,
+    data?.serviceState.activeScriptureAnchor?.book,
+    data?.serviceState.activeScriptureAnchor?.chapter,
+    data?.serviceState.primaryTranslation,
+    prefetchChapterVerses,
+  ]);
 
   const setActionPending = useCallback((key: string, active: boolean) => {
     if (active) {
@@ -524,8 +614,12 @@ export default function App() {
     if (!data) {
       return <div className="w-screen h-screen bg-black" />;
     }
+    const stageSlide =
+      data.serviceState.displayFrozen && data.serviceState.frozenSlide
+        ? data.serviceState.frozenSlide
+        : data.serviceState.liveSlide;
     const liveTheme = resolveSlideTheme(
-      data.serviceState.liveSlide,
+      stageSlide,
       data.visualThemes,
       data.serviceState.universalThemeId
     );
@@ -544,7 +638,7 @@ export default function App() {
         }}
       >
         <StageCanvas
-          slide={data.serviceState.liveSlide}
+          slide={stageSlide}
           theme={liveTheme}
           typography={data.serviceState.stageTypography}
           blackout={data.serviceState.blackout}
@@ -989,14 +1083,22 @@ export default function App() {
               (item) => item.id !== slide.id && !(item.type === slide.type && item.title === slide.title)
             )
           : prev.serviceState.queuedSuggestions;
+        const isFrozen = Boolean(prev.serviceState.displayFrozen);
         const next = {
           ...prev,
-          serviceState: {
-            ...prev.serviceState,
-            liveSlide: promoted,
-            previewSlide: slide || prev.serviceState.previewSlide,
-            queuedSuggestions: nextSuggestions,
-          },
+          serviceState: isFrozen
+            ? {
+                ...prev.serviceState,
+                previewSlide: promoted,
+                latestBackgroundSlide: promoted,
+                queuedSuggestions: nextSuggestions,
+              }
+            : {
+                ...prev.serviceState,
+                liveSlide: promoted,
+                previewSlide: slide || prev.serviceState.previewSlide,
+                queuedSuggestions: nextSuggestions,
+              },
         };
         broadcastStage({ serviceState: next.serviceState, themes: next.visualThemes });
         return next;
@@ -1072,8 +1174,9 @@ export default function App() {
     if (optimisticSlide) {
       setData((prev) => {
         if (!prev) return prev;
+        const isFrozen = Boolean(prev.serviceState.displayFrozen);
         const nextState: ServiceState =
-          params.target === 'live'
+          params.target === 'live' && !isFrozen
             ? {
                 ...prev.serviceState,
                 liveSlide: optimisticSlide,
@@ -1082,9 +1185,10 @@ export default function App() {
             : {
                 ...prev.serviceState,
                 previewSlide: optimisticSlide,
+                latestBackgroundSlide: params.target === 'live' ? optimisticSlide : prev.serviceState.latestBackgroundSlide,
               };
         const next = { ...prev, serviceState: nextState };
-        if (params.target === 'live') {
+        if (params.target === 'live' && !isFrozen) {
           broadcastStage({ serviceState: next.serviceState, themes: next.visualThemes });
         }
         return next;
@@ -1213,56 +1317,99 @@ export default function App() {
     });
   }
 
-  async function handleStepScripture(delta: 1 | -1) {
+  async function handleFreezeDisplay() {
     setErrorBanner(null);
     manualActionTsRef.current = Date.now();
-    const mySeq = ++stepSeqRef.current;
+    // Instant optimistic freeze so the live stage locks on the exact current frame in <10ms
+    setData((prev) => {
+      if (!prev || prev.serviceState.displayFrozen) return prev;
+      const next: DirectorBootstrapPayload = {
+        ...prev,
+        serviceState: {
+          ...prev.serviceState,
+          displayFrozen: true,
+          frozenSlide: { ...prev.serviceState.liveSlide },
+          frozenAt: new Date().toISOString(),
+          latestBackgroundSlide: null,
+        },
+      };
+      broadcastStage({ serviceState: next.serviceState, themes: next.visualThemes });
+      return next;
+    });
 
-    // 0ms optimistic Next Verse promotion: previewSlide already holds the literal next verse!
-    if (delta === 1) {
+    const res = await fetchJsonWithTimeout<{ ok: boolean; serviceState?: ServiceState }>(
+      '/api/display/freeze',
+      { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' },
+      5000
+    );
+    if (res.ok && res.data?.serviceState) {
       setData((prev) => {
         if (!prev) return prev;
-        const preview = prev.serviceState.previewSlide;
-        if (
-          preview &&
-          preview.type === 'scripture' &&
-          preview.title &&
-          preview.title !== prev.serviceState.liveSlide.title
-        ) {
-          const optimisticServiceState: ServiceState = {
-            ...prev.serviceState,
-            liveSlide: preview,
-            blackout: false,
-          };
-          const next = { ...prev, serviceState: optimisticServiceState };
-          broadcastStage({ serviceState: next.serviceState, themes: next.visualThemes });
-          return next;
-        }
-        return prev;
+        const next = { ...prev, serviceState: res.data!.serviceState! };
+        broadcastStage({ serviceState: next.serviceState, themes: next.visualThemes });
+        return next;
       });
     }
+  }
 
-    // Serialize rapid consecutive Next/Prev clicks so every click steps cleanly without races or hanging
-    const runStep = async () => {
+  async function handleUnfreezeDisplay(behavior?: UnfreezeBehavior) {
+    setErrorBanner(null);
+    manualActionTsRef.current = Date.now();
+    const res = await fetchJsonWithTimeout<{ ok: boolean; serviceState?: ServiceState }>(
+      '/api/display/unfreeze',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ behavior }),
+      },
+      5000
+    );
+    if (!res.ok || !res.data?.serviceState) {
+      setErrorBanner(res.error || 'Could not unfreeze display.');
+      return;
+    }
+    setData((prev) => {
+      if (!prev) return prev;
+      const next = { ...prev, serviceState: res.data!.serviceState! };
+      broadcastStage({ serviceState: next.serviceState, themes: next.visualThemes });
+      return next;
+    });
+  }
+
+  function flushStepSyncQueue() {
+    if (stepSyncInFlightRef.current) return;
+    const job = pendingStepPayloadRef.current;
+    if (!job) return;
+    pendingStepPayloadRef.current = null;
+    stepSyncInFlightRef.current = true;
+
+    void (async () => {
       try {
         const resp = await fetch('/api/scripture/step', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           signal: AbortSignal.timeout(5000),
-          body: JSON.stringify({ delta }),
+          body: JSON.stringify({
+            delta: job.delta,
+            book: job.book,
+            chapter: job.chapter,
+            verse: job.verse,
+            translation: job.translation,
+          }),
         });
         const json = (await resp.json()) as {
+          ok?: boolean;
           serviceState?: ServiceState;
           atBoundary?: boolean;
+          boundaryMessage?: string;
           error?: string;
         };
         if (!resp.ok) {
-          if (mySeq === stepSeqRef.current && json.error) {
+          if (job.seq === stepSeqRef.current && json.error) {
             setErrorBanner(json.error);
           }
-          return;
-        }
-        if (json.serviceState && mySeq === stepSeqRef.current) {
+        } else if (json.serviceState && job.seq === stepSeqRef.current && !pendingStepPayloadRef.current) {
+          // Only overwrite optimistic state when this response corresponds to the very latest click
           manualActionTsRef.current = Date.now();
           setData((prev) => {
             if (!prev) return prev;
@@ -1272,16 +1419,222 @@ export default function App() {
           });
         }
       } catch (err) {
-        if (mySeq === stepSeqRef.current) {
+        if (job.seq === stepSeqRef.current) {
           setErrorBanner(
             err instanceof Error ? `Step verse failed: ${err.message}` : 'Could not step to adjacent verse.'
           );
         }
+      } finally {
+        stepSyncInFlightRef.current = false;
+        if (pendingStepPayloadRef.current) {
+          flushStepSyncQueue();
+        }
       }
-    };
+    })();
+  }
 
-    stepChainRef.current = stepChainRef.current.then(runStep, runStep);
-    return stepChainRef.current;
+  async function handleStepScripture(delta: 1 | -1) {
+    setErrorBanner(null);
+    manualActionTsRef.current = Date.now();
+    const mySeq = ++stepSeqRef.current;
+    const currentData = latestDataRef.current;
+
+    let resolvedTarget: { book: string; chapter: number; verse: number; translation: string } | null = null;
+
+    if (currentData) {
+      const s = currentData.serviceState;
+      const isFrozen = Boolean(s.displayFrozen);
+      const sourceSlide = isFrozen && s.previewSlide.type === 'scripture' ? s.previewSlide : s.liveSlide;
+      const extracted = extractLiveScriptureRef(
+        sourceSlide,
+        s.primaryTranslation || 'KJV',
+        currentData.bibleBooks,
+        currentData.bibleTranslations
+      );
+      const cur = extracted
+        ? {
+            book: extracted.book,
+            chapter: extracted.chapter,
+            verse: extracted.verseStart,
+            translation: extracted.translation,
+          }
+        : s.activeScriptureAnchor
+        ? {
+            book: s.activeScriptureAnchor.book,
+            chapter: s.activeScriptureAnchor.chapter,
+            verse: s.activeScriptureAnchor.verse,
+            translation: s.activeScriptureAnchor.translation || s.primaryTranslation || 'KJV',
+          }
+        : null;
+
+      if (cur) {
+        const canonicalBook =
+          CANONICAL_BIBLE_BOOKS.find((b) => b.toLowerCase() === cur.book.toLowerCase()) || cur.book;
+        const bookIdx = CANONICAL_BIBLE_BOOKS.indexOf(canonicalBook);
+        const chapCounts = CANONICAL_BOOK_CHAPTER_VERSES[canonicalBook] || [];
+        let targetBook = canonicalBook;
+        let targetChapter = cur.chapter;
+        let targetVerse = cur.verse + delta;
+        let atHardBoundary = false;
+
+        if (delta > 0) {
+          const curChapMax = chapCounts[cur.chapter - 1] || 176;
+          if (targetVerse > curChapMax) {
+            if (cur.chapter < chapCounts.length) {
+              targetChapter = cur.chapter + 1;
+              targetVerse = 1;
+            } else if (bookIdx >= 0 && bookIdx < CANONICAL_BIBLE_BOOKS.length - 1) {
+              targetBook = CANONICAL_BIBLE_BOOKS[bookIdx + 1];
+              targetChapter = 1;
+              targetVerse = 1;
+            } else {
+              targetVerse = cur.verse;
+              atHardBoundary = true;
+            }
+          }
+        } else if (targetVerse < 1) {
+          if (cur.chapter > 1) {
+            targetChapter = cur.chapter - 1;
+            targetVerse = chapCounts[targetChapter - 1] || 1;
+          } else if (bookIdx > 0) {
+            targetBook = CANONICAL_BIBLE_BOOKS[bookIdx - 1];
+            const prevCounts = CANONICAL_BOOK_CHAPTER_VERSES[targetBook] || [1];
+            targetChapter = prevCounts.length;
+            targetVerse = prevCounts[targetChapter - 1] || 1;
+          } else {
+            targetVerse = 1;
+            atHardBoundary = true;
+          }
+        }
+
+        if (atHardBoundary) {
+          return;
+        }
+
+        resolvedTarget = {
+          book: targetBook,
+          chapter: targetChapter,
+          verse: targetVerse,
+          translation: cur.translation,
+        };
+
+        // 0ms instant lookup from local chapter verse cache (works for BOTH Next Verse and Prev Verse!)
+        const cacheKey = `${cur.translation.toUpperCase()}|${targetBook.toLowerCase()}|${targetChapter}`;
+        const cachedChapter = chapterVersesCacheRef.current.get(cacheKey);
+        const cachedRec = cachedChapter?.find((v) => v.verse === targetVerse);
+
+        // Prefetch target + adjacent chapters silently for uninterrupted rapid stepping
+        prefetchChapterVerses(targetBook, targetChapter, cur.translation);
+        const targetChapCounts = CANONICAL_BOOK_CHAPTER_VERSES[targetBook] || [];
+        if (targetChapter < targetChapCounts.length) {
+          prefetchChapterVerses(targetBook, targetChapter + 1, cur.translation);
+        }
+        if (targetChapter > 1) {
+          prefetchChapterVerses(targetBook, targetChapter - 1, cur.translation);
+        }
+
+        if (cachedRec) {
+          const refTitle = `${cachedRec.book} ${cachedRec.chapter}:${cachedRec.verse}`;
+          const nextOptimisticSlide: ProjectionSlide = {
+            id: `slide-scripture-${cachedRec.book.toLowerCase().replace(/\s+/g, '')}-${cachedRec.chapter}-${cachedRec.verse}-${Date.now()}-fast`,
+            type: 'scripture',
+            title: refTitle,
+            body: cachedRec.text,
+            subtitle: `${refTitle} · ${cur.translation}`,
+            verifiedSource: `Verified Bible Store (${cur.translation})`,
+            themeId: 'theme-scripture',
+            confidence: 1.0,
+            similarityScore: 1.0,
+            scriptureMatchKind: 'reference',
+            timestamp: new Date().toISOString(),
+          };
+
+          const upcomingRec = cachedChapter?.find((v) => v.verse === targetVerse + 1);
+          const upcomingPreview: ProjectionSlide | null = upcomingRec
+            ? {
+                id: `slide-scripture-${upcomingRec.book.toLowerCase().replace(/\s+/g, '')}-${upcomingRec.chapter}-${upcomingRec.verse}-${Date.now()}-prev`,
+                type: 'scripture',
+                title: `${upcomingRec.book} ${upcomingRec.chapter}:${upcomingRec.verse}`,
+                body: upcomingRec.text,
+                subtitle: `${upcomingRec.book} ${upcomingRec.chapter}:${upcomingRec.verse} · ${cur.translation}`,
+                verifiedSource: `Verified Bible Store (${cur.translation})`,
+                themeId: 'theme-scripture',
+                confidence: 1.0,
+                similarityScore: 1.0,
+                scriptureMatchKind: 'reference',
+                timestamp: new Date().toISOString(),
+              }
+            : null;
+
+          setData((prev) => {
+            if (!prev) return prev;
+            const frozenNow = Boolean(prev.serviceState.displayFrozen);
+            const anchorSnap = {
+              book: cachedRec.book,
+              chapter: cachedRec.chapter,
+              verse: cachedRec.verse,
+              translation: cur.translation,
+              timestamp: new Date().toISOString(),
+            };
+            const nextState: ServiceState = frozenNow
+              ? {
+                  ...prev.serviceState,
+                  previewSlide: nextOptimisticSlide,
+                  latestBackgroundSlide: nextOptimisticSlide,
+                  activeScriptureAnchor: anchorSnap,
+                }
+              : {
+                  ...prev.serviceState,
+                  liveSlide: nextOptimisticSlide,
+                  previewSlide: upcomingPreview || prev.serviceState.previewSlide,
+                  lastDisplayedScripture: anchorSnap,
+                  activeScriptureAnchor: anchorSnap,
+                  blackout: false,
+                };
+            const next = { ...prev, serviceState: nextState };
+            if (!frozenNow) {
+              broadcastStage({ serviceState: next.serviceState, themes: next.visualThemes });
+            }
+            return next;
+          });
+        } else if (delta === 1 && !isFrozen) {
+          // Fallback 0ms optimistic promotion if chapter cache hasn't finished warming yet
+          setData((prev) => {
+            if (!prev || prev.serviceState.displayFrozen) return prev;
+            const preview = prev.serviceState.previewSlide;
+            if (
+              preview &&
+              preview.type === 'scripture' &&
+              preview.title &&
+              preview.title !== prev.serviceState.liveSlide.title
+            ) {
+              const next = {
+                ...prev,
+                serviceState: {
+                  ...prev.serviceState,
+                  liveSlide: preview,
+                  blackout: false,
+                },
+              };
+              broadcastStage({ serviceState: next.serviceState, themes: next.visualThemes });
+              return next;
+            }
+            return prev;
+          });
+        }
+      }
+    }
+
+    // Coalesce rapid clicks so backend sync always lands on the exact latest target without lagging or out-of-order flashes
+    pendingStepPayloadRef.current = {
+      delta,
+      book: resolvedTarget?.book,
+      chapter: resolvedTarget?.chapter,
+      verse: resolvedTarget?.verse,
+      translation: resolvedTarget?.translation,
+      seq: mySeq,
+    };
+    flushStepSyncQueue();
   }
 
   function handleMediaUpdated(payload: {
@@ -1844,6 +2197,13 @@ export default function App() {
 
       {/* Main Content Container */}
       <main className="flex-1 w-full max-w-[1600px] mx-auto px-6 py-5">
+        <AgentPipelineBar
+          serviceState={serviceState}
+          onUpdateSettings={updateSettings}
+          onOpenProviderDrawer={() => setProviderDrawerOpen(true)}
+          onAgent3Completed={fetchBootstrap}
+        />
+
         {/* Keep DirectorWorkspace mounted across tab switches so Auto-Listen, note-taking & live broadcast never drop */}
         <div className={activeTab === 'director' ? 'block' : 'hidden'}>
           <DirectorWorkspace
@@ -1878,6 +2238,8 @@ export default function App() {
             onReturnManualRef={handleReturnManualRef}
             pendingActions={pendingActions}
             onStepScripture={handleStepScripture}
+            onFreezeDisplay={handleFreezeDisplay}
+            onUnfreezeDisplay={handleUnfreezeDisplay}
             onMediaUpdated={handleMediaUpdated}
             onSetUniversalTheme={handleSetUniversalTheme}
             onSwitchToOffline={handleSwitchToOffline}
@@ -1990,6 +2352,11 @@ export default function App() {
               updateSettings({ sermonTitle, sermonSpeaker })
             }
             onRefreshState={fetchBootstrap}
+            autoGenerateVisualsEnabled={Boolean(serviceState.autoGenerateVisualsEnabled)}
+            onToggleAutoGenerateVisuals={(enabled) =>
+              void updateSettings({ autoGenerateVisualsEnabled: enabled })
+            }
+            onVisualApplied={handleMediaUpdated}
           />
         )}
 
@@ -2016,6 +2383,14 @@ export default function App() {
           />
         )}
       </main>
+
+      <ApiProviderSettingsDrawer
+        open={providerDrawerOpen}
+        onClose={() => setProviderDrawerOpen(false)}
+        serviceState={serviceState}
+        onUpdateSettings={updateSettings}
+        onProvidersChanged={() => void fetchBootstrap()}
+      />
     </div>
   );
 }

@@ -1957,16 +1957,9 @@ function createWindows(userEnv) {
       openOrMoveStageWindow(null, false);
     }
 
-    // Defer offline Whisper/Vosk sidecar until AFTER the UI is painted & responsive so startup stays fast and light!
-    if (!sidecarScheduled) {
-      sidecarScheduled = true;
-      whisperDeferredTimer = setTimeout(() => {
-        whisperDeferredTimer = null;
-        if (!isQuitting && !whisperProcess) {
-          startOfflineWhisperSidecar(userEnv);
-        }
-      }, 3000);
-    }
+    // Lightweight cloud-first mode: do NOT auto-spawn heavy local Whisper sidecars.
+    // Built-in Windows OS Speech & browser speech remain dormant until offline emergency mode is activated.
+    sidecarScheduled = true;
   });
 
   attachDisplayWatchers();

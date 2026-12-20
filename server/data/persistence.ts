@@ -233,8 +233,13 @@ export function createInitialStoreData(): PersistedStoreData {
       paraphraseAutoThreshold: 0.8,
       backgroundVerificationEnabled: true,
       contextualCorrectionEnabled: true,
-      primaryOfflineSttModelId: 'faster-whisper-base',
-      secondaryOfflineSttModelId: 'windows-os-speech',
+      primaryOfflineSttModelId: '',
+      secondaryOfflineSttModelId: '',
+      displayFrozen: false,
+      frozenSlide: null,
+      frozenAt: null,
+      unfreezeBehavior: 'keep_and_resume',
+      latestBackgroundSlide: null,
       autoBroadcastAnnouncements: true,
       announcementBroadcastIntervalMin: 12,
       lastAnnouncementBroadcastAt: null,
@@ -512,14 +517,29 @@ export function loadPersistedStore(): PersistedStoreData {
         parsed.serviceState?.contextualCorrectionEnabled !== false;
       merged.serviceState.primaryOfflineSttModelId =
         typeof parsed.serviceState?.primaryOfflineSttModelId === 'string' &&
-        parsed.serviceState.primaryOfflineSttModelId.trim()
+        parsed.serviceState.primaryOfflineSttModelId.trim() &&
+        !/^(?:faster-whisper-|whisper-cpp-|vosk-lightweight|windows-os-speech)/i.test(
+          parsed.serviceState.primaryOfflineSttModelId.trim()
+        )
           ? parsed.serviceState.primaryOfflineSttModelId.trim()
-          : 'faster-whisper-base';
+          : '';
       merged.serviceState.secondaryOfflineSttModelId =
         typeof parsed.serviceState?.secondaryOfflineSttModelId === 'string' &&
-        parsed.serviceState.secondaryOfflineSttModelId.trim()
+        parsed.serviceState.secondaryOfflineSttModelId.trim() &&
+        !/^(?:faster-whisper-|whisper-cpp-|vosk-lightweight|windows-os-speech)/i.test(
+          parsed.serviceState.secondaryOfflineSttModelId.trim()
+        )
           ? parsed.serviceState.secondaryOfflineSttModelId.trim()
-          : 'windows-os-speech';
+          : '';
+      merged.serviceState.displayFrozen = Boolean(parsed.serviceState?.displayFrozen);
+      merged.serviceState.frozenSlide = parsed.serviceState?.frozenSlide ?? null;
+      merged.serviceState.frozenAt = parsed.serviceState?.frozenAt ?? null;
+      merged.serviceState.unfreezeBehavior =
+        parsed.serviceState?.unfreezeBehavior === 'push_prepared' ||
+        parsed.serviceState?.unfreezeBehavior === 'restore_latest'
+          ? parsed.serviceState.unfreezeBehavior
+          : 'keep_and_resume';
+      merged.serviceState.latestBackgroundSlide = parsed.serviceState?.latestBackgroundSlide ?? null;
       merged.serviceState.autoBroadcastAnnouncements =
         typeof parsed.serviceState?.autoBroadcastAnnouncements === 'boolean'
           ? parsed.serviceState.autoBroadcastAnnouncements

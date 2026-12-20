@@ -367,7 +367,14 @@ export function SavedTranscriptAnalystPanel({
             {analysis.centralTheme && (
               <p className="text-xs font-semibold text-white">{analysis.centralTheme}</p>
             )}
-            <p className="text-xs text-neutral-300 leading-relaxed">{analysis.summary}</p>
+            <p className="text-xs text-neutral-300 leading-relaxed">
+              {(() => {
+                const cleaned = (analysis.summary || '')
+                  .replace(/^based\s+on\s+(?:\d+\s+)?(?:saved\s+)?transcript(?:\s+lines?)?[,:\s-]*/i, '')
+                  .trim();
+                return cleaned ? cleaned.charAt(0).toUpperCase() + cleaned.slice(1) : '';
+              })()}
+            </p>
             {analysis.keyPoints.length > 0 && (
               <div className="space-y-1.5 pt-1 border-t border-white/8">
                 <p className="text-[11px] font-medium text-neutral-400">

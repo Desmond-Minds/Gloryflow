@@ -11,9 +11,11 @@ import {
 } from '../shared/slideUtils.ts';
 import type {
   AIEngineMode,
+  AnnouncementAutomationPolicy,
   AnnouncementItem,
   AudioChannelRole,
   AutonomyMode,
+  CloudProviderId,
   CustomCueNativeActionType,
   IntelligenceCategory,
   ListeningMode,
@@ -27,15 +29,36 @@ import type {
   SlideTemplateType,
   SongRecord,
   StageTypographySettings,
+  SttProviderId,
   TranscriptAnalystMode,
   TranscriptEntry,
+  UnfreezeBehavior,
+  VisualAspectRatio,
+  VisualStylePreset,
   VisualTheme,
   VoiceCueAction,
   VoiceCueCategory,
   VoiceCueRule,
 } from '../shared/types.ts';
+import { parseFlexibleBibleReference } from '../shared/bibleReferenceParser.ts';
+import { agentEventBus } from './agentEventBus.ts';
+import { hotStandbyOrchestrator, runFailoverTestSuite } from './hotStandbyOrchestrator.ts';
+import {
+  autoDetectAndValidateKey,
+  universalAiVault,
+} from './universalAiRegistry.ts';
+import { invokeUniversalText } from './universalAiAdapters.ts';
+import type {
+  AiFunctionSlot,
+  FailoverFailureReason,
+  FunctionAssignmentRule,
+  HotStandbyConfig,
+  PricingTierKind,
+  UniversalProviderKind,
+} from '../shared/types.ts';
 import {
   ai,
+  applyVaultKeysToRuntimeEnv,
   createProviderRegistry,
   extractGeminiErrorMessage,
   getEnvStatusSummary,
@@ -60,6 +83,18 @@ import {
   transcribeAudioWithFailover,
   withTimeout,
 } from './aiProviders.ts';
+import { matchBiblicalStoryCue } from './biblicalStoryMatcher.ts';
+import {
+  buildVisualPromptForStyle,
+  deleteGeneratedVisual,
+  getGeneratedVisualById,
+  listGeneratedVisuals,
+  markGeneratedVisualUsage,
+  renameGeneratedVisual,
+  resolveGeneratedVisualFile,
+  saveGeneratedVisualAsset,
+} from './generatedVisualsStore.ts';
+import { sttProviderManager } from './sttProviderManager.ts';
 import {
   deleteMediaFile,
   isValidMediaCategory,
@@ -69,25 +104,16 @@ import {
   saveValidatedMediaBuffer,
 } from './mediaStore.ts';
 import {
-  ALLOWED_LOCAL_AI_EXTENSIONS,
   buildOfflineExtractiveSummary,
   detectListeningModeFromText,
   detectLiveSermonKeyPoint,
   extractAnnouncementFromText,
   extractChurchNameFromTranscript,
   extractSpeakerNameFromTranscript,
-  getLocalOpenSourceStatus,
   isGrammaticallyCompleteSentence,
   isNearDuplicateText,
-  isValidLocalAiTool,
-  isValidOllamaModelName,
-  LOCAL_AI_MAX_UPLOAD_BYTES,
   polishGrammaticalSentence,
-  resolveLocalAiFilePath,
-  saveLocalAiUrlConfig,
   tryHuggingFaceSummary,
-  tryLocalOllamaSummary,
-  validateLocalLoopbackUrl,
 } from './openSourceAi.ts';
 import {
   buildScriptureSlide,
@@ -116,10 +142,11 @@ import {
   runDeterministicContextualCorrection,
 } from './contextualCorrector.ts';
 import {
-  getModelFolderNameForId,
+  ALL_OFFLINE_AI_FUNCTIONS,
+  ALLOWED_OFFLINE_MODEL_EXTS,
+  BLOCKED_OFFLINE_MODEL_EXTS,
   getResourceHealthSnapshot,
   getWritableModelDir,
-  isOnlineApiModelId,
   offlineModelRegistry,
   sanitizeModelSlotId,
   USER_MODELS_ROOT,
@@ -220,7 +247,7 @@ function hasExplicitHymnalKeyword(text: string): boolean {
   );
 }
 
-const PARAPHRASE_AUTO_THRESHOLD = 0.7;
+const PARAPHRASE_AUTO_THRESHOLD = 0.8;
 
 function shouldAutoProjectBibleQuote(
   matches: Array<{ score: number; matchedKeywords: number; matchType: string; textualSimilarity?: number }>,
@@ -229,20 +256,19 @@ function shouldAutoProjectBibleQuote(
   const top = matches[0];
   if (!top) return false;
   const sim = typeof top.textualSimilarity === 'number' ? top.textualSimilarity : top.score;
-  // Verbatim Bible readings auto-display immediately whenever score >= 70% (not gated by paraphrase slider)
+  // Section 5.2 — 80% Automatic Broadcast Routing Rule:
+  // Any verified match >= 80% (or operator threshold >= 80%) qualifies for auto-broadcast;
+  // anything < 80% stays strictly in the Suggestions Panel sorted by score!
+  const threshold = Math.max(0.8, opts.threshold ?? PARAPHRASE_AUTO_THRESHOLD);
   if (top.matchType === 'verbatim_quote') {
-    if (top.score >= 0.7 && top.matchedKeywords >= 3) return true;
+    if (sim >= threshold && top.matchedKeywords >= 3) return true;
     if (top.score >= 0.85 && top.matchedKeywords >= 2) return true;
     return false;
   }
-  // Strictly enforce 70%–100% auto-staging gate for paraphrases: anything below 70% remains a suggestion only
-  const threshold = Math.max(0.7, opts.threshold ?? PARAPHRASE_AUTO_THRESHOLD);
-  if (sim < threshold || top.score < 0.7) return false;
-  // Paraphrases >= 70% auto-project in Sermon Mode (or >= 82% anytime)
-  if (!opts.sermonModeActive && sim < 0.82) return false;
+  if (sim < threshold || top.score < threshold) return false;
   if (top.matchedKeywords >= 3) {
     const second = matches[1];
-    if (!second || top.score - second.score >= 0.04 || sim >= 0.8) return true;
+    if (!second || top.score - second.score >= 0.03 || sim >= 0.84) return true;
   }
   return false;
 }
@@ -287,7 +313,16 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
 
     if (analysis.summary && analysis.lineCountAnalyzed > 0) {
       const prevSummary = (store.sermon.liveSummary || '').trim();
-      const nextSummary = analysis.summary.trim();
+      const rawNextSummary = analysis.summary
+        .trim()
+        .replace(
+          /^(?:based\s+on|from)\s+(?:the\s+)?(?:\d+\s+)?(?:saved\s+)?(?:service\s+)?transcript(?:\s+lines?|\s+log)?[,:\s-]*/i,
+          ''
+        )
+        .trim();
+      const nextSummary = rawNextSummary
+        ? rawNextSummary.charAt(0).toUpperCase() + rawNextSummary.slice(1)
+        : '';
       if (nextSummary && nextSummary !== prevSummary) {
         store.sermon.liveSummary = nextSummary;
         changedAnything = true;
@@ -299,7 +334,7 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
           title: analysis.centralTheme || store.sermon.title || 'Live Sermon Summary',
           body: nextSummary,
           subtitle: `${speakerAttr} · AI Summary`,
-          metadataLine: `${metaAttr} · ${analysis.lineCountAnalyzed} transcript lines`,
+          metadataLine: metaAttr,
           themeId: 'theme-broadcast-clean',
           verifiedSource: `Auto Summary AI (${analysis.engineUsed})`,
           confidence: 0.92,
@@ -366,6 +401,43 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
       }
     }
 
+    // Store Agent 3's Running Summary & Pastor's Punchlines (exact quote + [HH:MM:SS] + caption)
+    if (analysis.summary && analysis.lineCountAnalyzed > 0) {
+      const cleanedRunning = analysis.summary
+        .trim()
+        .replace(
+          /^(?:based\s+on|from)\s+(?:the\s+)?(?:\d+\s+)?(?:saved\s+)?(?:service\s+)?transcript(?:\s+lines?|\s+log)?[,:\s-]*/i,
+          ''
+        )
+        .trim();
+      store.sermon.runningSummary = cleanedRunning
+        ? cleanedRunning.charAt(0).toUpperCase() + cleanedRunning.slice(1)
+        : '';
+    }
+    store.sermon.lastAgent3RunAt = analysis.analyzedAt || nowIso;
+    store.sermon.lastAnalyzedLineCount = analysis.lineCountAnalyzed;
+    const intervalMin =
+      typeof store.serviceState.agent3IntervalMin === 'number'
+        ? store.serviceState.agent3IntervalMin
+        : 5;
+    store.sermon.nextAgent3RunAt =
+      intervalMin > 0 ? new Date(Date.now() + intervalMin * 60_000).toISOString() : null;
+    agentEventBus.updateAgent('agent3_sermon', { nextRunAt: store.sermon.nextAgent3RunAt });
+
+    if (analysis.punchlines && analysis.punchlines.length > 0) {
+      if (!Array.isArray(store.sermon.punchlines)) store.sermon.punchlines = [];
+      const existingPunchTexts = store.sermon.punchlines.map((p) => p.exactQuote);
+      for (const pl of analysis.punchlines) {
+        if (!pl.exactQuote || isNearDuplicateText(pl.exactQuote, existingPunchTexts)) continue;
+        existingPunchTexts.unshift(pl.exactQuote);
+        store.sermon.punchlines.unshift(pl);
+        changedAnything = true;
+      }
+      if (store.sermon.punchlines.length > 30) {
+        store.sermon.punchlines = store.sermon.punchlines.slice(0, 30);
+      }
+    }
+
     if (analysis.draftedAnnouncements.length > 0) {
       const existingCheck = store.announcements.flatMap((a) => [
         a.title,
@@ -380,20 +452,23 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
         const annSlide: ProjectionSlide = {
           id: `slide-ann-${ann.id}`,
           type: 'announcement',
-          title: ann.title,
+          title: ann.broadcastTitle || ann.title,
           body: ann.draftCopy || ann.summary,
           subtitle: `${ann.dateText} · ${ann.timeText} · ${ann.venue}`,
-          metadataLine: `${store.serviceState.churchName} · ${ann.targetGroup}${ann.isImplicit ? ' · Implicit Draft' : ''}`,
+          metadataLine: `${store.serviceState.churchName} · ${ann.targetGroup}${ann.isImplicit ? ' · Contextual Draft' : ''}`,
           themeId: 'theme-broadcast-clean',
           verifiedSource: ann.isImplicit
-            ? 'Implicit Church Announcement AI'
+            ? 'Agent 3 Contextual Announcement'
             : 'Church Announcement AI',
           confidence: ann.confidence ?? 0.88,
           timestamp: ann.createdAt,
         };
         engine.enqueueSuggestion(annSlide);
-        // Prioritize newly detected church announcements for auto-stage if allowed
-        newestAutoStageCandidate = annSlide;
+        // Only auto-stage announcements if announcementPolicy allows approved auto-projection
+        const annPolicy = store.serviceState.announcementPolicy || 'approval_required';
+        if (annPolicy === 'approved_auto_project' && ann.status === 'approved') {
+          newestAutoStageCandidate = annSlide;
+        }
         changedAnything = true;
       }
       if (store.announcements.length > 40) {
@@ -401,11 +476,13 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
       }
     }
 
-    // Automatically load freshly generated Summary / Key Point / Announcement to Live Stage in Autonomous mode
-    // when Auto-Stage is enabled and no active Bible reading is in progress
+    // Automatically load freshly generated Summary / Key Point to Live Stage in Autonomous mode
+    // ONLY when scripture isn't locked/paused and no active Bible reading is in progress
     const allowAutoStage =
       opts.allowAutoStage !== false &&
       store.serviceState.autonomyMode === 'autonomous' &&
+      !store.serviceState.scriptureLocked &&
+      !store.serviceState.autoScripturePaused &&
       store.serviceState.autoKeyPointBroadcastEnabled !== false &&
       !NON_KEYPOINT_STAGES.has(store.serviceState.currentStage) &&
       !store.serviceState.singingDetected;
@@ -438,12 +515,21 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
 
   function maybeTriggerDedicatedTranscriptAnalyst(sessionId: string, latestText: string) {
     const settings = transcriptArchiveStore.getSettings();
+    const store = engine.getStore();
+    const intervalMin =
+      typeof store.serviceState.agent3IntervalMin === 'number'
+        ? store.serviceState.agent3IntervalMin
+        : 5;
+    // intervalMin === 0 means Manual Only for periodic runs (still detects urgent implicit announcements if autoAnalyzeEnabled)
     if (!settings.autoAnalyzeEnabled || transcriptAnalystInFlight) return;
 
     const nowMs = Date.now();
     const newLines = transcriptArchiveStore.getNewLinesSinceAnalysis(sessionId);
     const hasImplicitSignal = hasPotentialChurchAnnouncementSignal(latestText);
-    const minIntervalMs = hasImplicitSignal ? 5_000 : 10_000;
+    if (intervalMin === 0 && !hasImplicitSignal) return;
+
+    const configuredIntervalMs = Math.max(1, intervalMin) * 60_000;
+    const minIntervalMs = hasImplicitSignal ? 12_000 : configuredIntervalMs;
     if (nowMs - lastTranscriptAnalystAtMs < minIntervalMs) return;
     if (!hasImplicitSignal && newLines < 2) return;
 
@@ -454,7 +540,7 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
     lastTranscriptAnalystAtMs = nowMs;
 
     const effectiveMode: TranscriptAnalystMode =
-      settings.preferredAiMode === 'auto' && engine.getStore().serviceState.engineMode === 'offline'
+      settings.preferredAiMode === 'auto' && store.serviceState.engineMode === 'offline'
         ? 'offline'
         : settings.preferredAiMode;
 
@@ -471,6 +557,28 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
       .finally(() => {
         transcriptAnalystInFlight = false;
       });
+  }
+
+  // Lightweight background timer for Agent 3 periodic schedule (3 / 5 / 10 min)
+  const agent3SchedulerTimer = setInterval(() => {
+    const store = engine.getStore();
+    const intervalMin =
+      typeof store.serviceState.agent3IntervalMin === 'number'
+        ? store.serviceState.agent3IntervalMin
+        : 5;
+    if (intervalMin <= 0 || transcriptAnalystInFlight) return;
+    const settings = transcriptArchiveStore.getSettings();
+    if (!settings.autoAnalyzeEnabled) return;
+    if (Date.now() - lastTranscriptAnalystAtMs < intervalMin * 60_000) return;
+    const active = transcriptArchiveStore.ensureActiveSession({
+      title: store.sermon.title,
+      speaker: store.sermon.speaker,
+    });
+    if (!active || transcriptArchiveStore.getNewLinesSinceAnalysis(active.id) < 1) return;
+    maybeTriggerDedicatedTranscriptAnalyst(active.id, '');
+  }, 30_000);
+  if (typeof agent3SchedulerTimer.unref === 'function') {
+    agent3SchedulerTimer.unref();
   }
 
   // In-memory real-time Stage Output relay (SSE + live caption cache, zero disk writes)
@@ -2347,7 +2455,7 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
       selectedProviders,
       sermonTitle,
       sermonSpeaker,
-      ollamaModel,
+      unfreezeBehavior,
       autoStepNavInAssisted,
       stageTypography,
       autoThemeEnabled,
@@ -2374,6 +2482,11 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
       contextualCorrectionEnabled,
       primaryOfflineSttModelId,
       secondaryOfflineSttModelId,
+      scriptureLocked,
+      autoScripturePaused,
+      agent3IntervalMin,
+      announcementPolicy,
+      autoGenerateVisualsEnabled,
     } = req.body as {
       autonomyMode?: AutonomyMode;
       engineMode?: AIEngineMode;
@@ -2416,12 +2529,17 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
       selectedProviders?: Partial<Record<IntelligenceCategory, string>>;
       sermonTitle?: string;
       sermonSpeaker?: string;
-      ollamaModel?: string;
+      unfreezeBehavior?: 'keep_and_resume' | 'push_prepared' | 'restore_latest';
       paraphraseAutoThreshold?: number;
       backgroundVerificationEnabled?: boolean;
       contextualCorrectionEnabled?: boolean;
       primaryOfflineSttModelId?: string;
       secondaryOfflineSttModelId?: string;
+      scriptureLocked?: boolean;
+      autoScripturePaused?: boolean;
+      agent3IntervalMin?: 0 | 3 | 5 | 10;
+      announcementPolicy?: AnnouncementAutomationPolicy;
+      autoGenerateVisualsEnabled?: boolean;
     };
 
     const s = store.serviceState;
@@ -2470,6 +2588,34 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
     if (typeof secondaryOfflineSttModelId === 'string' && secondaryOfflineSttModelId.trim()) {
       s.secondaryOfflineSttModelId = secondaryOfflineSttModelId.trim().slice(0, 80);
       transcriptManager.setConfig({ standbyEngine: s.secondaryOfflineSttModelId });
+    }
+    if (typeof scriptureLocked === 'boolean') {
+      s.scriptureLocked = scriptureLocked;
+      liveTickVersion++;
+    }
+    if (typeof autoScripturePaused === 'boolean') {
+      s.autoScripturePaused = autoScripturePaused;
+      liveTickVersion++;
+    }
+    if (agent3IntervalMin === 0 || agent3IntervalMin === 3 || agent3IntervalMin === 5 || agent3IntervalMin === 10) {
+      s.agent3IntervalMin = agent3IntervalMin;
+      agentEventBus.updateAgent('agent3_sermon', {
+        detail: agent3IntervalMin === 0 ? 'Manual only' : `Scheduled every ${agent3IntervalMin} min`,
+        nextRunAt: agent3IntervalMin > 0 ? new Date(Date.now() + agent3IntervalMin * 60_000).toISOString() : null,
+      });
+      liveTickVersion++;
+    }
+    if (
+      announcementPolicy === 'detection_only' ||
+      announcementPolicy === 'approval_required' ||
+      announcementPolicy === 'approved_auto_project' ||
+      announcementPolicy === 'scheduled_auto_display'
+    ) {
+      s.announcementPolicy = announcementPolicy;
+      liveTickVersion++;
+    }
+    if (typeof autoGenerateVisualsEnabled === 'boolean') {
+      s.autoGenerateVisualsEnabled = autoGenerateVisualsEnabled;
     }
     if (typeof blackout === 'boolean') s.blackout = blackout;
     if (typeof clearTextOnly === 'boolean') s.clearTextOnly = clearTextOnly;
@@ -2622,8 +2768,12 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
     }
     if (sermonTitle) store.sermon.title = sermonTitle;
     if (sermonSpeaker) store.sermon.speaker = sermonSpeaker;
-    if (typeof ollamaModel === 'string' && ollamaModel.trim()) {
-      process.env.OLLAMA_MODEL = ollamaModel.trim();
+    if (
+      unfreezeBehavior === 'keep_and_resume' ||
+      unfreezeBehavior === 'push_prepared' ||
+      unfreezeBehavior === 'restore_latest'
+    ) {
+      s.unfreezeBehavior = unfreezeBehavior;
     }
 
     s.sermonModeActive = computeSermonModeActive(s);
@@ -2646,18 +2796,6 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
   router.post('/settings/reload-env', (_req, res) => {
     const result = reloadAiEnv();
     res.json({ ...result, envStatus: getEnvStatusSummary() });
-  });
-
-  // Live probe of local offline open-source AI runtimes (Ollama, SD Forge, ComfyUI, Whisper)
-  router.get('/ai/local-status', async (_req, res) => {
-    try {
-      const status = await getLocalOpenSourceStatus();
-      res.json(status);
-    } catch (err) {
-      res.status(500).json({
-        error: err instanceof Error ? err.message : 'Failed to inspect local open-source AI status',
-      });
-    }
   });
 
   // Switch active Bible translation (updates primaryTranslation and refreshes live/preview scripture)
@@ -2690,52 +2828,120 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
     });
   });
 
-  // Instant synchronous adjacent verse stepping for Live Output Next Verse / Prev Verse (<2ms)
+  // Freeze & Unfreeze Live Sanctuary Display (locks visible stage output while AI/transcription/prep continue uninterrupted)
+  router.post('/display/freeze', (_req, res) => {
+    const state = engine.freezeDisplay();
+    liveTickVersion++;
+    notifyStageStateChanged();
+    res.json({ ok: true, serviceState: state });
+  });
+
+  router.post('/display/unfreeze', (req, res) => {
+    const rawBehavior = (req.body as { behavior?: unknown } | undefined)?.behavior;
+    const behavior: UnfreezeBehavior | undefined =
+      rawBehavior === 'keep_and_resume' ||
+      rawBehavior === 'push_prepared' ||
+      rawBehavior === 'restore_latest'
+        ? rawBehavior
+        : undefined;
+    const state = engine.unfreezeDisplay(behavior);
+    liveTickVersion++;
+    notifyStageStateChanged();
+    res.json({ ok: true, serviceState: state });
+  });
+
+  // Instant synchronous adjacent verse stepping for Live Output Next Verse / Prev Verse (<1ms)
+  // Supports both plain { delta: 1 | -1 } and coalesced direct target { book, chapter, verse, translation }
   router.post('/scripture/step', (req, res) => {
-    const { delta, translation } = req.body as { delta?: number; translation?: string };
+    const {
+      delta,
+      translation,
+      book: directBook,
+      chapter: directChapter,
+      verse: directVerse,
+    } = (req.body || {}) as {
+      delta?: number;
+      translation?: string;
+      book?: string;
+      chapter?: number;
+      verse?: number;
+    };
     const step = delta === -1 || (typeof delta === 'number' && delta < 0) ? -1 : 1;
     const s = engine.getState();
 
+    const activeSlideForRef = s.displayFrozen
+      ? s.previewSlide.type === 'scripture'
+        ? s.previewSlide
+        : s.liveSlide
+      : s.liveSlide;
+
     const cur =
-      resolveScriptureAnchor(s) ||
-      (s.liveSlide.type === 'scripture' ? bibleStore.parseSpokenReference(s.liveSlide.title) : null);
-    if (!cur) {
-      res.status(400).json({
-        error: 'No active Bible passage anchor is available to step from.',
-      });
-      return;
-    }
+      (activeSlideForRef.type === 'scripture'
+        ? bibleStore.parseSpokenReference(activeSlideForRef.title)
+        : null) || resolveScriptureAnchor(s);
 
     const requestedTrans =
       canonicalizeTranslation(translation) ||
-      (s.liveSlide.type === 'scripture' && s.liveSlide.scriptureMatchKind !== 'paraphrase'
+      (activeSlideForRef.type === 'scripture'
         ? getActiveScriptureTranslation()
-        : getPrimaryTranslation());
+        : s.activeScriptureAnchor?.translation || getPrimaryTranslation());
     const dualTrans = getDualTranslation();
 
-    const adjacent = bibleStore.lookupAdjacentVerseFast(
-      cur.book,
-      cur.chapter,
-      cur.verse,
-      step,
-      requestedTrans
-    );
-    if (!adjacent) {
-      res.status(404).json({
-        error:
-          step > 0
-            ? `Reached the end of ${cur.book} (${cur.chapter}:${cur.verse}).`
-            : `Already at the start of ${cur.book} (${cur.chapter}:${cur.verse}).`,
+    let targetVerse: { book: string; chapter: number; verse: number; text: string; translation: string } | null = null;
+    let atBoundary = false;
+    let boundaryMessage: string | undefined;
+
+    // Fast path: client already coalesced rapid clicks to an exact book/chapter/verse
+    if (
+      typeof directBook === 'string' &&
+      directBook.trim() &&
+      typeof directChapter === 'number' &&
+      Number.isFinite(directChapter) &&
+      directChapter >= 1 &&
+      typeof directVerse === 'number' &&
+      Number.isFinite(directVerse) &&
+      directVerse >= 1
+    ) {
+      targetVerse = bibleStore.lookupVerse(
+        directBook.trim(),
+        Math.round(directChapter),
+        Math.round(directVerse),
+        requestedTrans
+      );
+    }
+
+    if (!targetVerse) {
+      if (!cur) {
+        res.status(400).json({
+          error: 'No active Bible passage anchor is available to step from.',
+        });
+        return;
+      }
+      const stepRes = bibleStore.lookupAdjacentVerseWithBoundary(
+        cur.book,
+        cur.chapter,
+        cur.verse,
+        step,
+        requestedTrans
+      );
+      targetVerse = stepRes.verse;
+      atBoundary = Boolean(stepRes.atBoundary);
+      boundaryMessage = stepRes.boundaryMessage;
+    }
+
+    if (!targetVerse) {
+      res.json({
+        ok: true,
         atBoundary: true,
+        boundaryMessage: cur
+          ? step > 0
+            ? `Reached the end of ${cur.book} (${cur.chapter}:${cur.verse}).`
+            : `Already at the start of ${cur.book} (${cur.chapter}:${cur.verse}).`
+          : 'Reached scripture boundary.',
         serviceState: s,
       });
       return;
     }
-
-    const atBoundary =
-      adjacent.book.toLowerCase() === cur.book.toLowerCase() &&
-      adjacent.chapter === cur.chapter &&
-      adjacent.verse === cur.verse;
 
     const buildSlideDirect = (
       primary: { book: string; chapter: number; verse: number; text: string; translation: string },
@@ -2768,42 +2974,51 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
       };
     };
 
-    const liveSlide = buildSlideDirect(adjacent, 'live');
-    liveSlide.scriptureMatchKind = 'reference';
-    liveSlide.similarityScore = 1.0;
-    engine.applySlideToPreviewOrLive(liveSlide, true);
+    const nextSlide = buildSlideDirect(targetVerse, 'live');
+    nextSlide.scriptureMatchKind = 'reference';
+    nextSlide.similarityScore = 1.0;
+
+    // Respect Freeze Display: if frozen, only update Preview & latestBackgroundSlide without replacing frozen Live Output
+    engine.applySlideToPreviewOrLive(nextSlide, true);
     engine.markManualScriptureStep();
+
     // Prevent a delayed spoken "next/previous verse" cue right after a manual click from double-stepping
     lastVoiceNav = {
       key: step > 0 ? 'sc:scripture_next_verse' : 'sc:scripture_prev_verse',
       atMs: Date.now(),
     };
-    lastInterimSig = `ref:${adjacent.book}:${adjacent.chapter}:${adjacent.verse}:${requestedTrans}`;
+    lastInterimSig = `ref:${targetVerse.book}:${targetVerse.chapter}:${targetVerse.verse}:${requestedTrans}`;
     lastInterimAt = Date.now();
 
-    // Queue the literal next verse in Preview synchronously so the operator sees (and can optimistically click) what follows
-    const upcoming = bibleStore.lookupAdjacentVerseFast(
-      adjacent.book,
-      adjacent.chapter,
-      adjacent.verse,
-      1,
-      requestedTrans
-    );
-    if (
-      upcoming &&
-      (upcoming.chapter !== adjacent.chapter || upcoming.verse !== adjacent.verse)
-    ) {
-      const previewSlide = buildSlideDirect(upcoming, 'prev');
-      previewSlide.scriptureMatchKind = 'reference';
-      previewSlide.similarityScore = 1.0;
-      s.previewSlide = previewSlide;
+    // Queue the literal next verse in Preview synchronously (only when not frozen so Preview stays on the stepped verse when frozen)
+    if (!s.displayFrozen) {
+      const upcoming = bibleStore.lookupAdjacentVerseFast(
+        targetVerse.book,
+        targetVerse.chapter,
+        targetVerse.verse,
+        1,
+        requestedTrans
+      );
+      if (
+        upcoming &&
+        (upcoming.book !== targetVerse.book ||
+          upcoming.chapter !== targetVerse.chapter ||
+          upcoming.verse !== targetVerse.verse)
+      ) {
+        const previewSlide = buildSlideDirect(upcoming, 'prev');
+        previewSlide.scriptureMatchKind = 'reference';
+        previewSlide.similarityScore = 1.0;
+        s.previewSlide = previewSlide;
+      }
     }
 
     liveTickVersion++;
     res.json({
+      ok: true,
       serviceState: s,
-      slide: liveSlide,
+      slide: nextSlide,
       atBoundary,
+      boundaryMessage,
     });
 
     // Defer disk persistence & SSE fan-out off the HTTP response critical path for instant response
@@ -3256,283 +3471,104 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
     res.json({ preparedSlides: store.preparedSlides });
   });
 
-  // Save validated loopback URLs & preferred Ollama model for local open-source AI
-  router.post('/ai/local-config', async (req, res) => {
-    const { ollamaUrl, ollamaModel, sdUrl, comfyUiUrl } = req.body as {
-      ollamaUrl?: string;
-      ollamaModel?: string;
-      sdUrl?: string;
-      comfyUiUrl?: string;
-    };
-    const saved = saveLocalAiUrlConfig({ ollamaUrl, ollamaModel, sdUrl, comfyUiUrl });
-    if (!saved.ok) {
-      res.status(400).json({ error: saved.error || 'Invalid local AI configuration.' });
-      return;
-    }
-    const status = await getLocalOpenSourceStatus();
-    res.json({ ok: true, config: saved.config, status });
+  const MAX_OFFLINE_MODEL_UPLOAD_BYTES = 2 * 1024 * 1024 * 1024; // 2 GB streaming limit
+  const VALID_OFFLINE_AI_FUNCTIONS = new Set(ALL_OFFLINE_AI_FUNCTIONS.map((f) => f.id));
+
+  // Simplified Offline Model Upload & Assignment Library (no built-in downloads or bundled engines)
+  router.get('/offline-models', (_req, res) => {
+    res.json({
+      models: offlineModelRegistry.list(),
+      supportedFunctions: ALL_OFFLINE_AI_FUNCTIONS,
+      modelsRoot: USER_MODELS_ROOT,
+      resources: getResourceHealthSnapshot(),
+    });
   });
 
-  const ALLOWED_UNIVERSAL_MODEL_EXTS = new Set([
-    '.bin',
-    '.gguf',
-    '.ggml',
-    '.onnx',
-    '.safetensors',
-    '.ckpt',
-    '.pt',
-    '.pth',
-    '.tflite',
-    '.pb',
-    '.zip',
-    '.tar',
-    '.gz',
-    '.7z',
-    '.json',
-    '.txt',
-    '.vocab',
-    '.tiktoken',
-    '.model',
-    '.modelfile',
-    '.cfg',
-    '.conf',
-    '.fst',
-    '.mdl',
-    '.mat',
-    '.ie',
-    '.dubm',
-    '.stats',
-    '.int',
-    '.scp',
-    '.ark',
-    '.vec',
-    '.lm',
-    '.arpa',
-    '.lex',
-    '.dic',
-    '.yaml',
-    '.yml',
-    '.toml',
-    '.tgz',
-    '.xz',
-    '.bz2',
-    '.nemo',
-    '.npy',
-    '.npz',
-    '.msgpack',
-    '.ort',
-    '.data',
-    '.index',
-    '.meta',
-    '.xml',
-    '.csv',
-    '.tsv',
-    '.md',
-    '',
-  ]);
-  const BLOCKED_UPLOAD_EXTS = new Set(['.exe', '.bat', '.cmd', '.ps1', '.vbs', '.msi', '.dll', '.sh', '.com', '.scr', '.js', '.mjs', '.cjs', '.html', '.htm', '.svg']);
-  const MAX_UNIVERSAL_MODEL_UPLOAD_BYTES = 2 * 1024 * 1024 * 1024; // 2 GB streaming
-
-  function extractZipSafelyToDir(zipPath: string, targetDir: string): Promise<{ ok: boolean; error?: string }> {
-    return new Promise((resolve) => {
-      const pyScript = [
-        'import os, shutil, sys, zipfile',
-        'zip_path, dest_dir = sys.argv[1], os.path.realpath(sys.argv[2])',
-        'os.makedirs(dest_dir, exist_ok=True)',
-        'with zipfile.ZipFile(zip_path, "r") as zf:',
-        '    for info in zf.infolist():',
-        '        if info.filename.startswith("__MACOSX/") or info.filename.endswith("/"):',
-        '            continue',
-        '        out_path = os.path.realpath(os.path.join(dest_dir, info.filename))',
-        '        if not (out_path == dest_dir or out_path.startswith(dest_dir + os.sep)):',
-        '            raise RuntimeError("Blocked unsafe zip path: " + info.filename)',
-        '        os.makedirs(os.path.dirname(out_path), exist_ok=True)',
-        '        with zf.open(info, "r") as src, open(out_path, "wb") as dst:',
-        '            shutil.copyfileobj(src, dst)',
-        'entries = [e for e in os.listdir(dest_dir) if not e.startswith(".")]',
-        'if len(entries) == 1:',
-        '    only = os.path.join(dest_dir, entries[0])',
-        '    if os.path.isdir(only):',
-        '        sub = os.listdir(only)',
-        '        if any(f in sub for f in ("model.bin", "config.json", "tokenizer.json", "am", "conf")):',
-        '            for f in sub:',
-        '                src = os.path.join(only, f)',
-        '                dst = os.path.join(dest_dir, f)',
-        '                if os.path.exists(dst):',
-        '                    if os.path.isdir(dst): shutil.rmtree(dst)',
-        '                    else: os.remove(dst)',
-        '                shutil.move(src, dst)',
-        '            shutil.rmtree(only, ignore_errors=True)',
-      ].join('\n');
-
-      const pyCmd = process.platform === 'win32' ? 'python' : 'python3';
-      execFile(pyCmd, ['-c', pyScript, zipPath, targetDir], { timeout: 120_000 }, (err) => {
-        if (!err) {
-          resolve({ ok: true });
-          return;
-        }
-        if (process.platform === 'win32') {
-          execFile(
-            'powershell.exe',
-            [
-              '-NoProfile',
-              '-Command',
-              'Expand-Archive -LiteralPath $args[0] -DestinationPath $args[1] -Force',
-              zipPath,
-              targetDir,
-            ],
-            { timeout: 120_000 },
-            (psErr) => {
-              if (psErr) {
-                resolve({ ok: false, error: psErr.message || 'Could not extract zip archive.' });
-              } else {
-                resolve({ ok: true });
-              }
-            }
-          );
-          return;
-        }
-        resolve({ ok: false, error: err.message || 'Could not extract zip archive.' });
-      });
-    });
-  }
-
-  async function buildRegistryList() {
-    const local = await getLocalOpenSourceStatus().catch(() => null);
-    const hasGemini = isGeminiConfigured();
-    return offlineModelRegistry.list({
-      ollamaRunning: local?.ollama.running,
-      ollamaModels: local?.ollama.models,
-      sdRunning: local?.stableDiffusion.running,
-      onlineConfigured: {
-        'gemini-3.5-transcribe-live': hasGemini,
-        'gemini-4-live': hasGemini,
-        'gemini-3.5-transcribe': hasGemini,
-        'openai-whisper': isOpenAIConfigured(),
-        'deepgram-nova': isDeepgramConfigured(),
-        'assemblyai-streaming': isAssemblyAIConfigured(),
-        'azure-ai-speech': isAzureConfigured(),
-      },
-    });
-  }
-
-  // Multi-model Registry (Online API + Offline), Supervisor Telemetry & Resource Health
-  router.get('/ai/models/registry', async (_req, res) => {
-    const models = await buildRegistryList();
+  // Compatibility alias for AudioCapturePanel — returns ONLY user-uploaded offline models
+  router.get('/ai/models/registry', (_req, res) => {
     res.json({
-      models,
-      downloads: offlineModelRegistry.getDownloadProgressMap(),
+      models: offlineModelRegistry.list(),
+      supportedFunctions: ALL_OFFLINE_AI_FUNCTIONS,
       modelsRoot: USER_MODELS_ROOT,
       supervisor: transcriptManager.getStatus(),
       resources: getResourceHealthSnapshot(),
     });
   });
 
-  router.get('/ai/models/download-status', async (_req, res) => {
-    const models = await buildRegistryList();
-    res.json({
-      downloads: offlineModelRegistry.getDownloadProgressMap(),
-      models,
-    });
-  });
-
-  router.post('/ai/models/:id/download', async (req, res) => {
-    const { id } = req.params;
-    const result = offlineModelRegistry.startDirectModelDownload(id);
-    if (!result.started) {
-      res.status(400).json({ ok: false, error: result.error || 'Direct download not supported for this model.' });
-      return;
-    }
-    res.status(202).json({
-      ok: true,
-      progress: result.progress,
-      downloads: offlineModelRegistry.getDownloadProgressMap(),
-      models: await buildRegistryList(),
-    });
-  });
-
-  router.post('/ai/models/upload', (req, res) => {
-    const rawModelId = typeof req.query.modelId === 'string' ? req.query.modelId.trim() : 'custom';
+  const handleOfflineModelUpload: express.RequestHandler = (req, res) => {
     const rawFilename = typeof req.query.filename === 'string' ? req.query.filename.trim() : '';
-    const customName = typeof req.query.customName === 'string' ? req.query.customName.trim().slice(0, 100) : '';
-    const customTypeRaw = typeof req.query.customType === 'string' ? req.query.customType.trim() : 'stt';
-    const customRuntime = typeof req.query.customRuntime === 'string' ? req.query.customRuntime.trim().slice(0, 120) : '';
-    const customDownloadUrl = typeof req.query.downloadUrl === 'string' ? req.query.downloadUrl.trim().slice(0, 240) : '';
+    const customName =
+      typeof req.query.name === 'string'
+        ? req.query.name.trim().slice(0, 80)
+        : typeof req.query.customName === 'string'
+          ? req.query.customName.trim().slice(0, 80)
+          : '';
+    const replaceIdRaw =
+      typeof req.query.replaceId === 'string' ? req.query.replaceId.trim() : '';
+    const assignedFnRaw =
+      typeof req.query.assignedFunction === 'string'
+        ? req.query.assignedFunction.trim()
+        : req.query.customType === 'stt'
+          ? 'speech_to_text'
+          : '';
 
-    const rawRelativePath = typeof req.query.relativePath === 'string' ? req.query.relativePath.trim() : '';
     const safeBaseName = path.basename(rawFilename).replace(/[^a-zA-Z0-9._-]/g, '_');
     if (!safeBaseName || safeBaseName.startsWith('.') || safeBaseName.includes('..')) {
       res.status(400).json({ ok: false, error: 'Invalid model filename.' });
       return;
     }
     const ext = path.extname(safeBaseName).toLowerCase();
-    if (BLOCKED_UPLOAD_EXTS.has(ext) || (!ALLOWED_UNIVERSAL_MODEL_EXTS.has(ext) && !rawRelativePath)) {
+    if (BLOCKED_OFFLINE_MODEL_EXTS.has(ext) || !ALLOWED_OFFLINE_MODEL_EXTS.has(ext)) {
       res.status(400).json({
         ok: false,
-        error: `Unsupported model file type (${ext || 'none'}). Upload .bin, .gguf, .onnx, .safetensors, .ckpt, .zip, .mdl, .fst, .conf, .json, .txt, or model weight folders.`,
+        error: `Unsupported model file format (${ext || 'none'}). Upload .onnx, .gguf, .ggml, .bin, .tflite, .safetensors, .ckpt, .pt, .pth, .model, or .zip.`,
       });
       return;
     }
 
-    const validTypes = new Set(['stt', 'contextual_llm', 'matcher', 'visual', 'summary']);
-    const customType = (validTypes.has(customTypeRaw) ? customTypeRaw : 'stt') as
-      | 'stt'
-      | 'contextual_llm'
-      | 'matcher'
-      | 'visual'
-      | 'summary';
+    const existingToReplace = replaceIdRaw ? offlineModelRegistry.getById(replaceIdRaw) : null;
+    if (replaceIdRaw && !existingToReplace) {
+      res.status(404).json({ ok: false, error: 'Model to replace was not found.' });
+      return;
+    }
 
-    const isCreatingCustom = !rawModelId || rawModelId === 'custom';
-    const slotId = isCreatingCustom
-      ? sanitizeModelSlotId(
-          `custom-${(customName || path.basename(safeBaseName, ext)).toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 32)}-${Date.now().toString(36)}`
-        )
-      : sanitizeModelSlotId(rawModelId);
+    const slotId = existingToReplace
+      ? existingToReplace.id
+      : sanitizeModelSlotId(
+          `offline-${(customName || path.basename(safeBaseName, ext))
+            .toLowerCase()
+            .replace(/[^a-z0-9]+/g, '-')
+            .slice(0, 32)}-${Date.now().toString(36)}`
+        );
 
-    const folderName = isCreatingCustom ? slotId : getModelFolderNameForId(slotId);
-    const targetDir = getWritableModelDir(folderName);
+    const targetDir = getWritableModelDir(slotId);
     if (!slotId || !targetDir) {
-      res.status(400).json({ ok: false, error: 'Invalid model target slot.' });
+      res.status(400).json({ ok: false, error: 'Invalid model target identifier.' });
       return;
     }
 
-    const contentLengthHeader = req.headers['content-length'];
-    const declaredLength = contentLengthHeader ? Number(contentLengthHeader) : NaN;
-    if (Number.isFinite(declaredLength) && declaredLength > MAX_UNIVERSAL_MODEL_UPLOAD_BYTES) {
-      res.status(413).json({
-        ok: false,
-        error: 'File exceeds the 2 GB browser upload limit. In the installed desktop app, use the native folder/file picker for unlimited multi-GB models.',
-      });
-      return;
-    }
-
-    // Preserve safe subdirectory structure for folder uploads (e.g. Vosk am/final.mdl, conf/mfcc.conf, graph/HCLG.fst)
-    let safeRelSegments: string[] = [];
-    if (rawRelativePath) {
-      const normalized = rawRelativePath.replace(/\\/g, '/').split('/').filter(Boolean);
-      // Strip top-level root folder name if multiple segments (e.g. "vosk-model-en/am/final.mdl" -> ["am", "final.mdl"])
-      const trimmed = normalized.length > 1 ? normalized.slice(1) : normalized;
-      for (const seg of trimmed.slice(0, 6)) {
-        const cleaned = seg.replace(/[^a-zA-Z0-9._-]/g, '_');
-        if (!cleaned || cleaned === '.' || cleaned === '..' || cleaned.startsWith('.')) continue;
-        safeRelSegments.push(cleaned);
-      }
-    }
-    const finalPath =
-      safeRelSegments.length > 0
-        ? path.resolve(targetDir, ...safeRelSegments)
-        : path.resolve(targetDir, safeBaseName);
+    const finalPath = path.resolve(targetDir, safeBaseName);
     if (!finalPath.startsWith(path.resolve(targetDir) + path.sep)) {
       res.status(400).json({ ok: false, error: 'Invalid destination path.' });
       return;
     }
 
+    const contentLengthHeader = req.headers['content-length'];
+    const declaredLength = contentLengthHeader ? Number(contentLengthHeader) : NaN;
+    if (Number.isFinite(declaredLength) && declaredLength > MAX_OFFLINE_MODEL_UPLOAD_BYTES) {
+      res.status(413).json({
+        ok: false,
+        error: 'Uploaded model exceeds the 2 GB size limit.',
+      });
+      return;
+    }
+
     try {
-      fs.mkdirSync(path.dirname(finalPath), { recursive: true });
+      fs.mkdirSync(targetDir, { recursive: true });
     } catch (err) {
       res.status(500).json({
         ok: false,
-        error: err instanceof Error ? err.message : 'Unable to prepare model storage folder.',
+        error: err instanceof Error ? err.message : 'Unable to prepare model storage directory.',
       });
       return;
     }
@@ -3563,8 +3599,8 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
     req.on('data', (chunk: Buffer) => {
       if (settled) return;
       received += chunk.length;
-      if (received > MAX_UNIVERSAL_MODEL_UPLOAD_BYTES) {
-        fail(413, 'Upload exceeded 2 GB browser limit.');
+      if (received > MAX_OFFLINE_MODEL_UPLOAD_BYTES) {
+        fail(413, 'Upload exceeded 2 GB limit.');
         req.destroy();
         return;
       }
@@ -3583,134 +3619,139 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
         fail(400, 'Uploaded file is empty.');
         return;
       }
-      ws.end(async () => {
+      ws.end(() => {
         if (settled) return;
         try {
           fs.renameSync(partPath, finalPath);
-          let note = `Saved ${safeBaseName} into ${folderName}.`;
-          if (ext === '.zip') {
-            const extracted = await extractZipSafelyToDir(finalPath, targetDir);
-            if (extracted.ok) {
-              try {
-                fs.unlinkSync(finalPath);
-              } catch {
-                // keep archive if unlink fails
-              }
-              note = `Extracted ${safeBaseName} into ${folderName}.`;
-            } else {
-              note = `Saved ${safeBaseName} (auto-extract skipped: ${extracted.error || 'unknown error'}).`;
-            }
-          }
+          const requestedFn =
+            assignedFnRaw && VALID_OFFLINE_AI_FUNCTIONS.has(assignedFnRaw as never)
+              ? (assignedFnRaw as
+                  | 'speech_to_text'
+                  | 'scripture_matching'
+                  | 'contextual_correction'
+                  | 'sermon_summary'
+                  | 'visual_generation')
+              : existingToReplace
+                ? undefined
+                : null;
 
-          // Auto-detect offline STT runtime from directory contents (Faster-Whisper, Vosk, Whisper.cpp, ONNX, etc.)
-          let detectedRuntime = customRuntime || `Uploaded Offline Model (${ext || 'folder'})`;
-          if (customType === 'stt' && !customRuntime) {
-            const inspectNames = (dir: string, depth = 0): string[] => {
-              if (depth > 2) return [];
-              const out: string[] = [];
-              try {
-                for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-                  if (entry.name.startsWith('.')) continue;
-                  out.push(entry.name.toLowerCase());
-                  if (entry.isDirectory()) {
-                    out.push(...inspectNames(path.join(dir, entry.name), depth + 1));
-                  }
-                }
-              } catch {
-                // ignore
-              }
-              return out;
-            };
-            const foundNames = inspectNames(targetDir);
-            if (foundNames.includes('final.mdl') || foundNames.includes('mfcc.conf') || foundNames.includes('model.conf') || foundNames.some((n) => n.endsWith('.fst'))) {
-              detectedRuntime = 'Vosk / Kaldi Offline Speech (Local)';
-            } else if (foundNames.includes('model.bin')) {
-              detectedRuntime = 'Faster-Whisper / CTranslate2 (Local)';
-            } else if (foundNames.some((n) => n.startsWith('ggml') || n.endsWith('.gguf'))) {
-              detectedRuntime = 'Whisper.cpp / GGML (Local)';
-            } else if (foundNames.some((n) => n.endsWith('.onnx'))) {
-              detectedRuntime = 'ONNX Offline Speech (Local)';
-            } else {
-              detectedRuntime = 'Uploaded Offline Speech Model (Local)';
-            }
-          }
-
-          const existingModels = offlineModelRegistry.list();
-          const alreadyKnown = existingModels.some((m) => m.id === slotId);
-          let createdModel = null;
-          if (isCreatingCustom || !alreadyKnown) {
-            createdModel = offlineModelRegistry.addCustomModel({
-              id: slotId,
-              name: customName || path.basename(safeBaseName, ext) || slotId,
-              type: customType,
-              runtime: detectedRuntime,
-              storageLocation: targetDir,
-              downloadUrl: customDownloadUrl || undefined,
-              enabled: true,
-              role: 'secondary',
-            });
-            offlineModelRegistry.setRuntimeStatus(slotId, 'standby');
-          } else {
-            offlineModelRegistry.setRuntimeStatus(slotId, 'standby');
-          }
+          const registered = offlineModelRegistry.registerUploadedModel({
+            id: slotId,
+            replaceId: existingToReplace ? existingToReplace.id : undefined,
+            name: customName || existingToReplace?.name || path.basename(safeBaseName, ext),
+            fileName: safeBaseName,
+            filePath: finalPath,
+            storageDir: targetDir,
+            sizeBytes: received,
+            requestedFunction: requestedFn,
+            autoEnable: false,
+          });
 
           settled = true;
-          const models = await buildRegistryList();
           res.status(201).json({
             ok: true,
-            modelId: slotId,
-            model: createdModel || models.find((m) => m.id === slotId) || null,
-            message: note,
+            modelId: registered.model.id,
+            model: registered.model,
+            compatibilityWarning: registered.compatibilityWarning,
+            message: existingToReplace
+              ? `Replaced model file for "${registered.model.name}" with ${safeBaseName}.`
+              : `Uploaded "${registered.model.name}" (${safeBaseName}) to the offline model library.`,
             bytes: received,
-            models,
-            downloads: offlineModelRegistry.getDownloadProgressMap(),
+            models: offlineModelRegistry.list(),
           });
         } catch (err) {
           fail(500, err instanceof Error ? err.message : 'Failed finalizing uploaded model.');
         }
       });
     });
-  });
+  };
 
-  router.patch('/ai/models/registry/:id', async (req, res) => {
+  router.post('/offline-models/upload', handleOfflineModelUpload);
+  router.post('/ai/models/upload', handleOfflineModelUpload);
+
+  const handlePatchOfflineModel: express.RequestHandler = (req, res) => {
     const { id } = req.params;
-    const { enabled, role } = req.body as { enabled?: boolean; role?: 'primary' | 'secondary' | 'background' | 'disabled' };
-    const updated = offlineModelRegistry.updateModel(id, { enabled, role });
-    if (!updated) {
-      res.status(404).json({ error: 'Model entry not found in registry' });
+    const body = (req.body || {}) as {
+      name?: string;
+      assignedFunction?: string | null;
+      enabled?: boolean;
+      role?: 'primary' | 'secondary' | 'background' | 'disabled';
+    };
+
+    let assignedFunction:
+      | 'speech_to_text'
+      | 'scripture_matching'
+      | 'contextual_correction'
+      | 'sermon_summary'
+      | 'visual_generation'
+      | null
+      | undefined = undefined;
+
+    if (body.assignedFunction !== undefined) {
+      if (body.assignedFunction === null || body.assignedFunction === '') {
+        assignedFunction = null;
+      } else if (VALID_OFFLINE_AI_FUNCTIONS.has(body.assignedFunction as never)) {
+        assignedFunction = body.assignedFunction as
+          | 'speech_to_text'
+          | 'scripture_matching'
+          | 'contextual_correction'
+          | 'sermon_summary'
+          | 'visual_generation';
+      } else {
+        res.status(400).json({ ok: false, error: 'Unsupported AI function selected.' });
+        return;
+      }
+    }
+
+    const result = offlineModelRegistry.updateModel(id, {
+      name: body.name,
+      assignedFunction,
+      enabled: body.enabled,
+      role: body.role,
+    });
+    if (!result.ok) {
+      res.status(400).json({ ok: false, error: result.error });
       return;
     }
-    if (updated.type === 'stt' && !isOnlineApiModelId(updated.id)) {
+
+    if (result.model.assignedFunction === 'speech_to_text') {
       const s = engine.getState();
-      if (updated.role === 'primary') {
-        s.primaryOfflineSttModelId = updated.id;
-        transcriptManager.setConfig({ primaryEngine: updated.id });
-      } else if (updated.role === 'secondary') {
-        s.secondaryOfflineSttModelId = updated.id;
-        transcriptManager.setConfig({ standbyEngine: updated.id });
+      if (result.model.enabled) {
+        s.primaryOfflineSttModelId = result.model.id;
+      } else if (s.primaryOfflineSttModelId === result.model.id) {
+        s.primaryOfflineSttModelId = undefined;
       }
       engine.persist();
     }
-    res.json({ model: updated, models: await buildRegistryList(), supervisor: transcriptManager.getStatus() });
-  });
 
-  router.post('/ai/models/registry', async (req, res) => {
-    const created = offlineModelRegistry.addCustomModel(req.body || {});
-    if (!created) {
-      res.status(400).json({ error: 'Valid name and type are required to register a model.' });
-      return;
-    }
-    res.status(201).json({ model: created, models: await buildRegistryList() });
-  });
+    res.json({
+      ok: true,
+      model: result.model,
+      models: offlineModelRegistry.list(),
+      supervisor: transcriptManager.getStatus(),
+    });
+  };
 
-  router.delete('/ai/models/registry/:id', async (req, res) => {
-    const removed = offlineModelRegistry.deleteCustomModel(req.params.id);
+  router.patch('/offline-models/:id', handlePatchOfflineModel);
+  router.patch('/ai/models/registry/:id', handlePatchOfflineModel);
+
+  const handleDeleteOfflineModel: express.RequestHandler = (req, res) => {
+    const { id } = req.params;
+    const removed = offlineModelRegistry.deleteModel(id);
     if (!removed) {
-      res.status(404).json({ ok: false, error: 'Custom model not found (built-in entries cannot be deleted).' });
+      res.status(404).json({ ok: false, error: 'Uploaded offline model not found.' });
       return;
     }
-    res.json({ ok: true, models: await buildRegistryList() });
-  });
+    const s = engine.getState();
+    if (s.primaryOfflineSttModelId === id) {
+      s.primaryOfflineSttModelId = undefined;
+      engine.persist();
+    }
+    res.json({ ok: true, models: offlineModelRegistry.list() });
+  };
+
+  router.delete('/offline-models/:id', handleDeleteOfflineModel);
+  router.delete('/ai/models/registry/:id', handleDeleteOfflineModel);
 
   router.get('/supervisor/status', (_req, res) => {
     res.json({
@@ -3772,10 +3813,9 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
   });
 
   router.post('/ai/contextual-check', async (req, res) => {
-    const { text, contextTail, allowOllama } = req.body as {
+    const { text, contextTail } = req.body as {
       text?: string;
       contextTail?: string;
-      allowOllama?: boolean;
     };
     if (!text || !text.trim()) {
       res.status(400).json({ error: 'text is required' });
@@ -3784,206 +3824,8 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
     const result = await runAsyncContextualCorrection({
       text: text.trim(),
       contextTail,
-      allowOllama: allowOllama !== false,
     });
     res.json({ result });
-  });
-
-  // Stream-upload downloaded Ollama or Stable Diffusion installer/model file (browser/web fallback up to 512 MB)
-  router.post('/ai/local-upload', (req, res) => {
-    const rawTool = typeof req.query.tool === 'string' ? req.query.tool : '';
-    const rawFilename = typeof req.query.filename === 'string' ? req.query.filename : '';
-    if (!isValidLocalAiTool(rawTool)) {
-      res.status(400).json({ error: 'Invalid tool. Expected ollama or stableDiffusion.' });
-      return;
-    }
-    const target = resolveLocalAiFilePath(rawTool, rawFilename);
-    if (!target) {
-      const allowed = ALLOWED_LOCAL_AI_EXTENSIONS[rawTool].join(', ');
-      res.status(400).json({
-        error: `Invalid filename or unsupported file type. Allowed extensions: ${allowed}`,
-      });
-      return;
-    }
-
-    const contentLengthHeader = req.headers['content-length'];
-    const declaredLength = contentLengthHeader ? Number(contentLengthHeader) : NaN;
-    if (Number.isFinite(declaredLength) && declaredLength > LOCAL_AI_MAX_UPLOAD_BYTES) {
-      res.status(413).json({
-        error:
-          'File exceeds the 512 MB browser upload limit. In the installed Windows desktop app, browse directly to link or copy multi-GB files with no upload limit.',
-      });
-      return;
-    }
-
-    try {
-      fs.mkdirSync(target.toolDir, { recursive: true });
-      if (typeof fs.statfsSync === 'function' && Number.isFinite(declaredLength) && declaredLength > 0) {
-        const stats = fs.statfsSync(target.toolDir);
-        const freeBytes = Number(stats.bavail) * Number(stats.bsize);
-        if (freeBytes < declaredLength + 32 * 1024 * 1024) {
-          res.status(507).json({ error: 'Not enough free disk space to save this file.' });
-          return;
-        }
-      }
-    } catch (err) {
-      res.status(500).json({
-        error: err instanceof Error ? err.message : 'Unable to prepare local storage folder.',
-      });
-      return;
-    }
-
-    const partPath = `${target.resolved}.${Date.now()}.part`;
-    const ws = fs.createWriteStream(partPath);
-    let received = 0;
-    let settled = false;
-
-    const cleanupPart = () => {
-      try {
-        if (fs.existsSync(partPath)) fs.unlinkSync(partPath);
-      } catch {
-        // Ignore cleanup failure
-      }
-    };
-
-    const fail = (statusCode: number, message: string) => {
-      if (settled) return;
-      settled = true;
-      ws.destroy();
-      cleanupPart();
-      if (!res.headersSent) {
-        res.status(statusCode).json({ error: message });
-      }
-    };
-
-    req.on('data', (chunk: Buffer) => {
-      if (settled) return;
-      received += chunk.length;
-      if (received > LOCAL_AI_MAX_UPLOAD_BYTES) {
-        req.pause();
-        fail(
-          413,
-          'File exceeds the 512 MB browser upload limit. In the installed Windows desktop app, browse directly to link or copy multi-GB files.'
-        );
-        return;
-      }
-      if (!ws.write(chunk)) {
-        req.pause();
-      }
-    });
-
-    ws.on('drain', () => {
-      if (!settled) req.resume();
-    });
-
-    req.on('aborted', () => fail(499, 'Upload was cancelled.'));
-    req.on('error', () => fail(400, 'Upload stream failed.'));
-    ws.on('error', () => fail(500, 'Failed to write uploaded file to disk.'));
-
-    req.on('end', () => {
-      if (settled) return;
-      if (received === 0) {
-        fail(400, 'Uploaded file was empty.');
-        return;
-      }
-      ws.end();
-    });
-
-    ws.on('finish', async () => {
-      if (settled) return;
-      settled = true;
-      try {
-        fs.renameSync(partPath, target.resolved);
-        const st = fs.statSync(target.resolved);
-        const status = await getLocalOpenSourceStatus();
-        res.json({
-          ok: true,
-          file: {
-            name: target.filename,
-            sizeBytes: st.size,
-            updatedAt: st.mtime.toISOString(),
-            ext: path.extname(target.filename).toLowerCase(),
-          },
-          status,
-        });
-      } catch (err) {
-        cleanupPart();
-        res.status(500).json({
-          error: err instanceof Error ? err.message : 'Failed to finalize uploaded file.',
-        });
-      }
-    });
-  });
-
-  // Delete an uploaded local AI file inside its confined tool folder
-  router.delete('/ai/local-models/:tool/:filename', async (req, res) => {
-    const { tool, filename } = req.params;
-    if (!isValidLocalAiTool(tool)) {
-      res.status(400).json({ error: 'Invalid tool.' });
-      return;
-    }
-    const target = resolveLocalAiFilePath(tool, filename);
-    if (!target) {
-      res.status(400).json({ error: 'Invalid filename.' });
-      return;
-    }
-    if (!fs.existsSync(target.resolved)) {
-      res.status(404).json({ error: 'File not found.' });
-      return;
-    }
-    try {
-      fs.unlinkSync(target.resolved);
-      const status = await getLocalOpenSourceStatus();
-      res.json({ ok: true, status });
-    } catch (err) {
-      res.status(500).json({
-        error: err instanceof Error ? err.message : 'Failed to remove file.',
-      });
-    }
-  });
-
-  // Pull a model directly through the running local Ollama daemon
-  router.post('/ai/ollama/pull', async (req, res) => {
-    const { model } = req.body as { model?: string };
-    if (!isValidOllamaModelName(model)) {
-      res.status(400).json({ error: 'Invalid Ollama model name (example: qwen2.5:7b).' });
-      return;
-    }
-    const cleanModel = model.trim();
-    const ollamaUrl = validateLocalLoopbackUrl(process.env.OLLAMA_URL || 'http://127.0.0.1:11434');
-    if (!ollamaUrl) {
-      res.status(400).json({ error: 'Ollama URL must be a valid local address.' });
-      return;
-    }
-    try {
-      const resp = await fetch(`${ollamaUrl}/api/pull`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        signal: AbortSignal.timeout(60000),
-        body: JSON.stringify({ name: cleanModel, stream: false }),
-      });
-      if (!resp.ok) {
-        const text = await resp.text().catch(() => '');
-        res.status(502).json({
-          error: text ? `Ollama returned an error: ${text.slice(0, 180)}` : 'Ollama could not pull that model.',
-        });
-        return;
-      }
-      saveLocalAiUrlConfig({ ollamaModel: cleanModel });
-      const status = await getLocalOpenSourceStatus();
-      res.json({ ok: true, model: cleanModel, status });
-    } catch (err) {
-      const isTimeout = err instanceof Error && err.name === 'TimeoutError';
-      res.status(isTimeout ? 202 : 503).json({
-        ok: isTimeout,
-        message: isTimeout
-          ? `Ollama is still downloading ${cleanModel} in the background. Click Refresh in a minute to see it listed.`
-          : undefined,
-        error: isTimeout
-          ? undefined
-          : 'Could not reach local Ollama. Start Ollama first, then try pulling again.',
-      });
-    }
   });
 
   // Non-destructive transcript refinement from background accent-sensitive Whisper or secondary pass
@@ -4106,8 +3948,24 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
           durationMs: latencyMs,
         });
       }
+      const normalizedProv = sttProviderManager.normalizeProviderId(result.providerId);
+      if (normalizedProv && normalizedProv !== 'gemini-visuals') {
+        hotStandbyOrchestrator.recordActiveHeartbeat(normalizedProv as SttProviderId, {
+          latencyMs,
+          receivedTranscript: Boolean(result.transcript),
+        });
+      }
+      const reconciled = result.transcript
+        ? hotStandbyOrchestrator.reconcileTranscriptSegment({
+            providerId: result.providerId,
+            text: result.transcript,
+          })
+        : { accepted: true, deduped: false, trimmedText: '', overlapWordsRemoved: 0 };
+
       res.json({
-        transcript: result.transcript,
+        transcript: reconciled.accepted ? reconciled.trimmedText : '',
+        deduped: reconciled.deduped,
+        overlapWordsRemoved: reconciled.overlapWordsRemoved,
         providerUsed: result.providerUsed,
         providerId: result.providerId,
         failoverNote: result.failoverNote,
@@ -4146,16 +4004,20 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
       text = dedup.text;
     }
 
+    const elapsedFormatted = agentEventBus.getElapsedFormatted();
+    const resolvedProviderId = meta?.engineId || sttProviderManager.getActiveSttProviderId();
     const entry: TranscriptEntry = {
       id: `tr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       timestamp,
+      elapsedFormatted,
+      providerId: resolvedProviderId,
       channel: activeChannel,
       language: language || 'English',
       text: effectiveRaw,
       rawText: rawTrimmed,
       contextualCorrection: ctxResult?.changed ? ctxResult.correctedText : undefined,
       correctionReason: ctxResult?.changed ? ctxResult.reason : undefined,
-      engineId: meta?.engineId,
+      engineId: resolvedProviderId,
       confidence: typeof meta?.confidence === 'number' ? meta.confidence : undefined,
       startMs: typeof meta?.startMs === 'number' ? Math.round(meta.startMs) : undefined,
       endMs: typeof meta?.endMs === 'number' ? Math.round(meta.endMs) : undefined,
@@ -4164,7 +4026,7 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
     };
 
     if (typeof meta?.endMs === 'number') {
-      transcriptManager.recordConfirmedAudio(meta.endMs, meta.latencyMs, meta.engineId);
+      transcriptManager.recordConfirmedAudio(meta.endMs, meta.latencyMs, resolvedProviderId);
     }
 
     if (dedup.text) {
@@ -4172,7 +4034,7 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
       if (store.transcripts.length > 250) {
         store.transcripts = store.transcripts.slice(-250);
       }
-      // Persistently archive EVERY finalized transcript line (uncapped) to disk and notify dedicated Summary/Announcement AI
+      // Agent 1: Immediately log [HH:MM:SS] timestamped line to persistent transcript archive & emit non-blocking event
       const archived = transcriptArchiveStore.appendLine(
         {
           id: entry.id,
@@ -4180,6 +4042,9 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
           correctedText: entry.contextualCorrection,
           channel: entry.channel,
           timestamp: entry.timestamp,
+          elapsedFormatted,
+          providerId: resolvedProviderId,
+          confidence: entry.confidence,
           detectedIntent: entry.detectedIntent,
         },
         {
@@ -4187,22 +4052,23 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
           speaker: store.sermon.speaker,
         }
       );
+      agentEventBus.updateAgent('agent1_transcription', {
+        status: 'active',
+        incrementCount: true,
+        activeProvider: resolvedProviderId,
+        detail: `${elapsedFormatted} Logged (${archived.session.lineCount} lines)`,
+      });
+      agentEventBus.emit(
+        'transcription.segment.finalized',
+        {
+          segmentId: entry.id,
+          providerId: resolvedProviderId,
+          elapsedFormatted,
+          text: entry.contextualCorrection || entry.text,
+        },
+        { dedupeKey: `seg:${(entry.contextualCorrection || entry.text).toLowerCase().slice(0, 60)}` }
+      );
       maybeTriggerDedicatedTranscriptAnalyst(archived.session.id, entry.contextualCorrection || entry.text);
-    }
-
-    // Fire-and-forget async Ollama contextual verification when enabled and hardware allows
-    if (ctxEnabled && dedup.text && store.serviceState.engineMode === 'offline') {
-      const tail = store.transcripts.slice(-4, -1).map((t) => t.text).join(' ');
-      void runAsyncContextualCorrection({
-        text: effectiveRaw,
-        contextTail: tail,
-        allowOllama: true,
-      }).then((asyncCtx) => {
-        if (asyncCtx.changed && asyncCtx.engineUsed.startsWith('ollama:')) {
-          transcriptManager.applyContextualCorrection(entry, asyncCtx.correctedText, asyncCtx.reason);
-          engine.persist();
-        }
-      }).catch(() => {});
     }
 
     // Keep raw spoken text untouched for Bible quote/paraphrase detection so custom cue normalizations
@@ -4580,6 +4446,7 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
       if (verifiedScriptureSlide) {
         verifiedScriptureSlide.scriptureMatchKind = 'reference';
         verifiedScriptureSlide.similarityScore = 1.0;
+        verifiedScriptureSlide.matchReason = '100% Explicit Scripture Reference';
         if (inferredFromRefLine) {
           verifiedScriptureSlide.inferredTranslation = inferredFromRefLine;
         }
@@ -4592,8 +4459,27 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
         ) {
           setListeningMode('sermon', 'Scripture reference detected', 'Main sermon', activeChannel);
         }
-        const shouldAutoProject = store.serviceState.autonomyMode === 'autonomous';
+        const manualOverrideBlocking =
+          Boolean(store.serviceState.scriptureLocked) || Boolean(store.serviceState.autoScripturePaused);
+        const shouldAutoProject =
+          store.serviceState.autonomyMode === 'autonomous' && !manualOverrideBlocking;
         engine.applySlideToPreviewOrLive(verifiedScriptureSlide, shouldAutoProject);
+        if (manualOverrideBlocking) {
+          engine.enqueueSuggestion(verifiedScriptureSlide);
+        }
+        agentEventBus.updateAgent('agent2_scripture', {
+          status: 'active',
+          incrementCount: true,
+          detail: manualOverrideBlocking
+            ? `Queued ${verifiedScriptureSlide.title} (Live Locked/Paused)`
+            : `${shouldAutoProject ? 'Live' : 'Preview'}: ${verifiedScriptureSlide.title} (100%)`,
+        });
+        agentEventBus.emit('scripture.broadcast.ready', {
+          reference: verifiedScriptureSlide.title,
+          score: 100,
+          autoProjected: shouldAutoProject,
+          locked: manualOverrideBlocking,
+        });
         if (shouldAutoProject) {
           const nextV = await bibleStore.lookupAdjacentVerseVerified(
             parsedRef.book,
@@ -4752,7 +4638,7 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
       }
     }
 
-    // 3. Offline Verbatim/Paraphrase Detector + Always-On Scriptural Radar (<40% to 69% suggestions; 70%–100% auto-live gate)
+    // 3. Agent 2: Verbatim/Paraphrase/Story Detector + Strict 80% Auto-Broadcast Gate (<80% strictly Suggestions sorted descending)
     let suggestedVerseCount = 0;
     if (
       !parsedRef &&
@@ -4767,8 +4653,31 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
         strongQuoteMatches.map((m) => `${m.book}|${m.chapter}|${m.verse}`)
       );
 
-      // Always keep Scriptural Suggestions alive as listening goes on, even below 40% match score!
-      // Radar matches are strictly capped < 0.70 so ONLY 70%–100% scores ever auto-project live.
+      // Check biblical story / parable cue (e.g. "story of the prodigal son", "valley of dry bones")
+      const storyCue = matchBiblicalStoryCue(lastTwoWindowText || rawSpokenText);
+      const storySlideList: ProjectionSlide[] = [];
+      if (storyCue && !excludeRefs.has(`${storyCue.book}|${storyCue.chapter}|${storyCue.verse}`)) {
+        const storySlide = await buildScriptureSlideAsync(
+          storyCue.book,
+          storyCue.chapter,
+          storyCue.verse,
+          getPrimaryTranslation(),
+          dualTrans
+        );
+        if (storySlide) {
+          const pct = Math.round(storyCue.score * 100);
+          storySlide.confidence = storyCue.score;
+          storySlide.similarityScore = storyCue.score;
+          storySlide.scriptureMatchKind = 'paraphrase';
+          storySlide.matchReason = storyCue.reason;
+          storySlide.subtitle = `${storySlide.subtitle || `${storyCue.book} ${storyCue.chapter}:${storyCue.verse}`} · ${pct}% Story Match`;
+          storySlide.verifiedSource = `Agent 2 Story Match (${storyCue.storyTitle})`;
+          storySlideList.push(storySlide);
+          excludeRefs.add(`${storyCue.book}|${storyCue.chapter}|${storyCue.verse}`);
+        }
+      }
+
+      // Radar suggestions remain strictly < 80% so ONLY verified matches >= 80% ever auto-project live
       const radarMatches =
         strongQuoteMatches.length < 3 && rawSpokenText.trim().split(/\s+/).length >= 3
           ? bibleStore.findScripturalRadarSuggestions(
@@ -4781,9 +4690,9 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
 
       const quoteMatches = [...strongQuoteMatches, ...radarMatches];
 
-      if (quoteMatches.length > 0) {
+      if (quoteMatches.length > 0 || storySlideList.length > 0) {
         const inferredQuoteTrans =
-          strongQuoteMatches.length > 0 && strongQuoteMatches[0].score >= 0.7
+          strongQuoteMatches.length > 0 && strongQuoteMatches[0].score >= 0.75
             ? maybeAutoSwitchTranslationFromWording(
                 text,
                 strongQuoteMatches[0].book,
@@ -4792,8 +4701,8 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
               )
             : null;
         const displayTrans = inferredQuoteTrans || getPrimaryTranslation();
-        suggestedVerseCount = quoteMatches.length;
-        const builtSlides: ProjectionSlide[] = [];
+        suggestedVerseCount = quoteMatches.length + storySlideList.length;
+        const builtSlides: ProjectionSlide[] = [...storySlideList];
         for (let idx = 0; idx < quoteMatches.length; idx++) {
           const qm = quoteMatches[idx];
           const targetTrans = displayTrans || qm.translation;
@@ -4812,6 +4721,11 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
             slide.confidence = qm.score;
             slide.similarityScore = sim;
             slide.scriptureMatchKind = isVerbatim ? 'verbatim_quote' : 'paraphrase';
+            slide.matchReason = isVerbatim
+              ? `${pct}% Verbatim Bible Quote (${targetTrans})`
+              : isRadar
+              ? `${pct}% Keyword & Thematic Radar`
+              : `${pct}% Paraphrase Match (${targetTrans})`;
             if (idx === 0 && inferredQuoteTrans) {
               slide.inferredTranslation = inferredQuoteTrans;
             }
@@ -4827,7 +4741,13 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
           }
         }
 
-        // Enqueue suggested verses (highest score at the front, replacing stale suggestions for same ref)
+        // Sort candidate slides strictly descending by similarity/confidence score
+        builtSlides.sort(
+          (a, b) =>
+            (b.similarityScore ?? b.confidence ?? 0) - (a.similarityScore ?? a.confidence ?? 0)
+        );
+
+        // Enqueue suggestions (keeping scripture suggestions sorted descending by score)
         for (let i = builtSlides.length - 1; i >= 0; i--) {
           const sugSlide = builtSlides[i];
           store.serviceState.queuedSuggestions = store.serviceState.queuedSuggestions.filter(
@@ -4835,42 +4755,85 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
           );
           engine.enqueueSuggestion(sugSlide);
         }
+        // Keep scripture suggestions sorted highest-score first within queuedSuggestions
+        const scriptureSug = store.serviceState.queuedSuggestions
+          .filter((s) => s.type === 'scripture')
+          .sort((a, b) => (b.similarityScore ?? b.confidence ?? 0) - (a.similarityScore ?? a.confidence ?? 0));
+        const otherSug = store.serviceState.queuedSuggestions.filter((s) => s.type !== 'scripture');
+        store.serviceState.queuedSuggestions = [...scriptureSug, ...otherSug].slice(0, 12);
 
         const topSlide = builtSlides[0];
-        const topScore = quoteMatches[0]?.score ?? 0;
+        const topScore = topSlide ? (topSlide.similarityScore ?? topSlide.confidence ?? 0) : 0;
+        const effectiveThreshold = Math.max(
+          0.8,
+          typeof store.serviceState.paraphraseAutoThreshold === 'number'
+            ? store.serviceState.paraphraseAutoThreshold
+            : PARAPHRASE_AUTO_THRESHOLD
+        );
+        const manualOverrideBlocking =
+          Boolean(store.serviceState.scriptureLocked) || Boolean(store.serviceState.autoScripturePaused);
+
         if (topSlide) {
-          if (!activeSongAction && topScore >= 0.45) {
+          agentEventBus.emit('scripture.match.scored', {
+            reference: topSlide.title,
+            score: Math.round(topScore * 100),
+            threshold: Math.round(effectiveThreshold * 100),
+            reason: topSlide.matchReason,
+          });
+          // Only pre-load Preview for >= 80% matches or strong >= 60% quotes when not manually locked
+          if (!activeSongAction && topScore >= 0.8 && !manualOverrideBlocking) {
             store.serviceState.previewSlide = topSlide;
           }
           const sermonModeActive = computeSermonModeActive(store.serviceState);
           store.serviceState.sermonModeActive = sermonModeActive;
-          // Strictly enforce 70%–100% live-staging gate:
-          // Only verified matches >= 70% may auto-project live in autonomous mode; <70% stays in Scriptural Suggestions!
-          if (
-            store.serviceState.autonomyMode === 'autonomous' &&
+
+          // Section 5.2 — 80% Automatic Broadcast Routing Rule:
+          // >= 80% auto-projects live when Autonomous mode is active AND scripture is not locked/paused.
+          // < 80% stays strictly in the Suggestions Panel!
+          const meets80Rule =
             strongQuoteMatches.length > 0 &&
             shouldAutoProjectBibleQuote(strongQuoteMatches, {
               sermonModeActive,
-              threshold: Math.max(
-                0.7,
-                typeof store.serviceState.paraphraseAutoThreshold === 'number'
-                  ? store.serviceState.paraphraseAutoThreshold
-                  : PARAPHRASE_AUTO_THRESHOLD
-              ),
-            })
-          ) {
+              threshold: effectiveThreshold,
+            });
+          const canAutoBroadcast =
+            store.serviceState.autonomyMode === 'autonomous' &&
+            !manualOverrideBlocking &&
+            meets80Rule;
+
+          if (canAutoBroadcast) {
             engine.applySlideToPreviewOrLive(topSlide, true);
             lastLiveScriptureAtMs = Date.now();
+            agentEventBus.updateAgent('agent2_scripture', {
+              status: 'active',
+              incrementCount: true,
+              detail: `Auto-Live ${topSlide.title} (${Math.round(topScore * 100)}%)`,
+            });
+            agentEventBus.emit('scripture.broadcast.ready', {
+              reference: topSlide.title,
+              score: Math.round(topScore * 100),
+              autoProjected: true,
+            });
+          } else {
+            agentEventBus.updateAgent('agent2_scripture', {
+              status: 'active',
+              incrementCount: true,
+              detail: `Suggested ${topSlide.title} (${Math.round(topScore * 100)}% < 80% gate)`,
+            });
+            agentEventBus.emit('scripture.suggestion.updated', {
+              topReference: topSlide.title,
+              score: Math.round(topScore * 100),
+              count: builtSlides.length,
+            });
           }
         }
         entry.detectedIntent =
-          strongQuoteMatches.length > 0
-            ? `Possible Verse: ${strongQuoteMatches
-                .map((m) => `${m.book} ${m.chapter}:${m.verse} (${Math.round(m.score * 100)}%)`)
+          builtSlides.length > 0
+            ? `Scripture Match: ${builtSlides
+                .slice(0, 3)
+                .map((m) => `${m.title} (${Math.round((m.similarityScore ?? m.confidence ?? 0) * 100)}%)`)
                 .join(' · ')}`
-            : `Scriptural Radar: ${radarMatches
-                .map((m) => `${m.book} ${m.chapter}:${m.verse} (${Math.round(m.score * 100)}%)`)
-                .join(' · ')}`;
+            : undefined;
       }
     }
 
@@ -5337,11 +5300,7 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
 
     if (allowOffline || !isGeminiConfigured() || selectedSermonModel.startsWith('openai-') || selectedSermonModel === 'huggingface-open-source') {
       if (allowOffline) {
-        const localRecap =
-          selectedSermonModel === 'local-offline-extractive'
-            ? buildOfflineExtractiveSummary(store.sermon, store.transcripts)
-            : (await tryLocalOllamaSummary(store.sermon, store.transcripts)) ||
-              buildOfflineExtractiveSummary(store.sermon, store.transcripts);
+        const localRecap = buildOfflineExtractiveSummary(store.sermon, store.transcripts);
         if (localRecap.centralMessage) store.sermon.liveSummary = localRecap.centralMessage;
         if (localRecap.majorPoints.length > 0) {
           const seen = new Set(store.sermon.keyTakeaways.map((k) => k.trim().toLowerCase()));
@@ -6707,6 +6666,119 @@ Current Stage: ${s.currentStage}`,
     res.json(info);
   });
 
+  // Fast O(1) full-chapter verse fetch for client-side zero-latency Prev/Next Verse stepping
+  router.get('/bible/chapter-verses', (req, res) => {
+    const book = typeof req.query.book === 'string' ? req.query.book.trim() : 'Genesis';
+    const chapter = Math.max(1, Math.round(Number(req.query.chapter) || 1));
+    const translation =
+      typeof req.query.translation === 'string' && req.query.translation.trim()
+        ? canonicalizeTranslation(req.query.translation.trim()) || req.query.translation.trim()
+        : getPrimaryTranslation();
+    const verses = bibleStore.getChapterVerses(book, chapter, translation);
+    res.json({
+      book: bibleStore.normalizeBook(book) || book,
+      chapter,
+      translation,
+      verses,
+    });
+  });
+
+  // Flexible natural Bible reference parser + live DB validation + disambiguation
+  router.post('/bible/parse-reference', async (req, res) => {
+    const { input, translation } = (req.body || {}) as {
+      input?: string;
+      translation?: string;
+    };
+    if (!input || typeof input !== 'string' || !input.trim()) {
+      res.status(400).json({ ok: false, error: 'Please enter a Bible reference.' });
+      return;
+    }
+
+    const parsed = parseFlexibleBibleReference(
+      input.trim(),
+      bibleStore.getBooks(),
+      bibleStore.getTranslations()
+    );
+    if (!parsed) {
+      res.status(400).json({
+        ok: false,
+        error:
+          'Could not understand that Bible reference. Try e.g. "John 3:16", "john 3 16", "Psal 23 verse 3", or "1 Cor 13 4-7".',
+      });
+      return;
+    }
+
+    const resolvedTrans =
+      canonicalizeTranslation(parsed.translationHint || translation) || getPrimaryTranslation();
+
+    // Verify top candidate against the real Bible database
+    let passage = await bibleStore.lookupPassageRangeVerified(
+      parsed.book,
+      parsed.chapter,
+      parsed.verseStart,
+      parsed.verseEnd,
+      resolvedTrans
+    );
+
+    let chosen = parsed;
+    const verifiedAlternatives: typeof parsed.alternatives = [];
+
+    // Also verify any disambiguation alternatives against the real DB
+    for (const alt of parsed.alternatives) {
+      const altCheck = bibleStore.lookupVerse(alt.book, alt.chapter, alt.verseStart, resolvedTrans);
+      if (altCheck) {
+        if (!passage) {
+          passage = await bibleStore.lookupPassageRangeVerified(
+            alt.book,
+            alt.chapter,
+            alt.verseStart,
+            alt.verseEnd,
+            resolvedTrans
+          );
+          chosen = {
+            ...parsed,
+            book: alt.book,
+            chapter: alt.chapter,
+            verseStart: alt.verseStart,
+            verseEnd: alt.verseEnd,
+            normalizedLabel:
+              alt.verseEnd > alt.verseStart
+                ? `${alt.book} ${alt.chapter}:${alt.verseStart}–${alt.verseEnd}`
+                : `${alt.book} ${alt.chapter}:${alt.verseStart}`,
+            isValidInCanon: alt.isValidInCanon,
+          };
+        } else {
+          verifiedAlternatives.push(alt);
+        }
+      }
+    }
+
+    if (!passage) {
+      res.status(404).json({
+        ok: false,
+        error:
+          parsed.validationWarning ||
+          `Could not find ${parsed.normalizedLabel} in ${resolvedTrans}.`,
+        parsed: {
+          ...parsed,
+          translation: resolvedTrans,
+          alternatives: verifiedAlternatives,
+        },
+      });
+      return;
+    }
+
+    res.json({
+      ok: true,
+      parsed: {
+        ...chosen,
+        translation: passage.translation || resolvedTrans,
+        alternatives: verifiedAlternatives,
+      },
+      passage,
+    });
+  });
+
   // Lookup, Preview, or Project any single Bible verse or verse range (e.g. John 3:16–18) with persistent manual reference tracking
   router.post('/bible/passage', async (req, res) => {
     const {
@@ -7191,20 +7263,35 @@ Current Stage: ${s.currentStage}`,
   router.patch('/announcements/:id', (req, res) => {
     const store = engine.getStore();
     const { id } = req.params;
-    const { status } = req.body as { status: AnnouncementItem['status'] };
+    const body = (req.body || {}) as Partial<AnnouncementItem>;
     const target = store.announcements.find((a) => a.id === id);
     if (!target) {
       res.status(404).json({ error: 'Announcement not found' });
       return;
     }
-    target.status = status;
-    if (status === 'projected') {
+    if (typeof body.title === 'string' && body.title.trim()) target.title = body.title.trim();
+    if (typeof body.broadcastTitle === 'string') target.broadcastTitle = body.broadcastTitle.trim();
+    if (typeof body.dateText === 'string') target.dateText = body.dateText.trim();
+    if (typeof body.timeText === 'string') target.timeText = body.timeText.trim();
+    if (typeof body.venue === 'string') target.venue = body.venue.trim();
+    if (typeof body.targetGroup === 'string') target.targetGroup = body.targetGroup.trim();
+    if (typeof body.summary === 'string') {
+      target.summary = body.summary.trim();
+      target.draftCopy = body.summary.trim();
+    }
+    if (body.scheduledFor !== undefined) target.scheduledFor = body.scheduledFor;
+    if (body.status) target.status = body.status;
+
+    if (body.status === 'approved') {
+      agentEventBus.emit('announcement.approved', { id: target.id, title: target.broadcastTitle || target.title });
+    }
+    if (body.status === 'projected') {
       engine.applySlideToPreviewOrLive(
         {
           id: `slide-ann-${target.id}`,
           type: 'announcement',
-          title: target.title,
-          body: target.summary,
+          title: target.broadcastTitle || target.title,
+          body: target.draftCopy || target.summary,
           subtitle: `${target.dateText} · ${target.timeText} · ${target.venue}`,
           metadataLine: `${target.organizer} · ${target.targetGroup}`,
           themeId: 'theme-broadcast-clean',
@@ -7213,9 +7300,13 @@ Current Stage: ${s.currentStage}`,
         },
         true
       );
+      agentEventBus.emit('announcement.broadcast.triggered', {
+        id: target.id,
+        title: target.broadcastTitle || target.title,
+      });
     }
     engine.persist();
-    if (status === 'projected') notifyStageStateChanged();
+    if (body.status === 'projected') notifyStageStateChanged();
     res.json({ announcement: target, announcements: store.announcements, serviceState: store.serviceState });
   });
 
@@ -7976,6 +8067,600 @@ Current Stage: ${s.currentStage}`,
       announcements: store.announcements,
       serviceState: engine.getState(),
     });
+  });
+
+  // ── 3-Agent Pipeline Telemetry & Controls ─────────────────────────────────────
+  router.get('/agents/status', (_req, res) => {
+    const store = engine.getStore();
+    res.json({
+      ...agentEventBus.getStatusSnapshot(),
+      scriptureLocked: Boolean(store.serviceState.scriptureLocked),
+      autoScripturePaused: Boolean(store.serviceState.autoScripturePaused),
+      agent3IntervalMin: store.serviceState.agent3IntervalMin ?? 5,
+      announcementPolicy: store.serviceState.announcementPolicy || 'approval_required',
+      autoGenerateVisualsEnabled: Boolean(store.serviceState.autoGenerateVisualsEnabled),
+    });
+  });
+
+  router.post('/agents/sermon/run', async (_req, res) => {
+    const store = engine.getStore();
+    const session = transcriptArchiveStore.ensureActiveSession({
+      title: store.sermon.title,
+      speaker: store.sermon.speaker,
+    });
+    const mode = transcriptArchiveStore.getSettings().preferredAiMode;
+    const result = await analyzeSavedTranscriptSession(session, mode);
+    if (!result.ok) {
+      res.status(503).json({ error: result.error });
+      return;
+    }
+    transcriptArchiveStore.saveAnalysis(session.id, result.analysis);
+    applySavedTranscriptAnalysisToStore(result.analysis, { allowAutoStage: false });
+    notifyStageStateChanged();
+    res.json({
+      analysis: result.analysis,
+      sermon: store.sermon,
+      announcements: store.announcements,
+      serviceState: engine.getState(),
+      agents: agentEventBus.getStatusSnapshot(),
+    });
+  });
+
+  // ── Pastor's Punchlines 1-Click Projection & Management ───────────────────────
+  router.patch('/sermon/punchlines/:id', (req, res) => {
+    const store = engine.getStore();
+    const { id } = req.params;
+    const { status, mode } = (req.body || {}) as {
+      status?: 'approved' | 'projected' | 'dismissed';
+      mode?: 'quote_card' | 'lower_third';
+    };
+    const list = store.sermon.punchlines || [];
+    const target = list.find((p) => p.id === id);
+    if (!target) {
+      res.status(404).json({ error: 'Punchline not found' });
+      return;
+    }
+    if (status) target.status = status;
+    if (status === 'projected') {
+      const isLowerThird = mode === 'lower_third';
+      const speaker = store.sermon.speaker || 'Pastor';
+      const church = store.serviceState.churchName || 'Sanctuary';
+      if (isLowerThird) {
+        store.serviceState.lowerThirdMode = true;
+      }
+      engine.applySlideToPreviewOrLive(
+        {
+          id: `slide-punch-${target.id}`,
+          type: isLowerThird ? 'lower_third' : 'quotation',
+          title: speaker,
+          body: target.cleanedCaption || target.exactQuote,
+          subtitle: `${speaker} · ${target.elapsedFormatted}`,
+          metadataLine: `${church} · ${store.sermon.title || 'Live Sermon'}`,
+          themeId: store.serviceState.universalThemeId || 'theme-broadcast-clean',
+          verifiedSource: `Agent 3 Punchline (${Math.round(target.confidence * 100)}%)`,
+          confidence: target.confidence,
+          timestamp: new Date().toISOString(),
+        },
+        true
+      );
+      notifyStageStateChanged();
+    }
+    engine.persist();
+    res.json({ punchline: target, punchlines: list, serviceState: store.serviceState });
+  });
+
+  // ── Centralized Multi-Provider Cloud STT & API Settings Endpoints ─────────────
+  router.get('/providers/status', (_req, res) => {
+    res.json({
+      ...sttProviderManager.getManagedProvidersSnapshot(),
+      envSummary: getEnvStatusSummary(),
+    });
+  });
+
+  router.patch('/providers/config', (req, res) => {
+    const body = (req.body || {}) as {
+      priority?: SttProviderId[];
+      disabled?: CloudProviderId[];
+      models?: Partial<Record<CloudProviderId, string>>;
+      activeProvider?: SttProviderId;
+    };
+    sttProviderManager.updateConfig(body);
+    const snapshot = sttProviderManager.getManagedProvidersSnapshot();
+    const store = engine.getStore();
+    store.serviceState.sttProviderPriority = snapshot.priority;
+    engine.persist();
+    res.json(snapshot);
+  });
+
+  router.post('/providers/test', async (req, res) => {
+    const { providerId } = (req.body || {}) as { providerId?: CloudProviderId };
+    if (!providerId) {
+      res.status(400).json({ error: 'providerId is required' });
+      return;
+    }
+    const result = await sttProviderManager.testProviderConnection(providerId);
+    res.json({
+      result,
+      snapshot: sttProviderManager.getManagedProvidersSnapshot(),
+    });
+  });
+
+  // ── Built-in AI Visuals Generator & Persistent Gloryflow/GeneratedBackgrounds Gallery ──
+  router.get('/visuals/gallery', (req, res) => {
+    const search = typeof req.query.search === 'string' ? req.query.search : '';
+    res.json(listGeneratedVisuals(search));
+  });
+
+  router.get('/visuals/file/:filename', (req, res) => {
+    const resolved = resolveGeneratedVisualFile(req.params.filename);
+    if (!resolved) {
+      res.status(404).json({ error: 'Generated visual not found' });
+      return;
+    }
+    res.setHeader('Content-Type', resolved.mimeType);
+    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    res.sendFile(resolved.filePath);
+  });
+
+  router.post('/visuals/generate', async (req, res) => {
+    const store = engine.getStore();
+    const body = (req.body || {}) as {
+      prompt?: string;
+      title?: string;
+      style?: VisualStylePreset;
+      aspectRatio?: VisualAspectRatio;
+      fromSermonTheme?: boolean;
+      category?: 'scripture' | 'punchline' | 'announcement' | 'general';
+      preferredModelId?: string;
+    };
+
+    const style: VisualStylePreset = body.style || 'cinematic_worship';
+    const aspectRatio: VisualAspectRatio = body.aspectRatio || '16:9';
+    const sermonTheme = store.sermon.centralTheme || store.sermon.title || 'Grace and Faith in Worship';
+    const rawPrompt = body.fromSermonTheme
+      ? `Worship background inspired by sermon theme "${sermonTheme}". ${store.sermon.runningSummary || store.sermon.liveSummary || ''}`.trim()
+      : (body.prompt || '').trim();
+
+    if (!rawPrompt) {
+      res.status(400).json({ error: 'Please enter a visual prompt or enable Auto-Generate from Sermon Theme.' });
+      return;
+    }
+
+    const fullPrompt = buildVisualPromptForStyle({
+      prompt: rawPrompt,
+      style,
+      aspectRatio,
+      sermonTheme: body.fromSermonTheme ? sermonTheme : undefined,
+    });
+
+    agentEventBus.emit('image.generation.started', { prompt: rawPrompt.slice(0, 120), style, aspectRatio });
+
+    try {
+      // Strictly uses free-tier Gemini 4 Hydrogen Sanctuary Art / OpenAI GPT Image / HF FLUX / Lightweight SVG
+      // (Never calls paid-only Gemini image models)
+      const gen = await generateImageWithFailover({
+        moodPrompt: fullPrompt,
+        stage: store.serviceState.currentStage,
+        engineMode: store.serviceState.engineMode,
+        preferredModelId: body.preferredModelId || null,
+        tone: 'dark',
+      });
+
+      if (!gen.ok) {
+        agentEventBus.emit('image.generation.failed', { error: gen.error });
+        res.status(gen.status || 502).json({ error: gen.error });
+        return;
+      }
+
+      let assetContent: Buffer | string = gen.backdrop;
+      let ext: '.png' | '.jpg' | '.webp' | '.svg' = '.svg';
+
+      if (gen.backdrop.startsWith('/api/media/')) {
+        const parts = gen.backdrop.split('/');
+        const cat = parts[3];
+        const fname = parts[4];
+        const mediaResolved = isValidMediaCategory(cat) ? resolveMediaFilePath(cat, fname) : null;
+        if (mediaResolved && fs.existsSync(mediaResolved.filePath)) {
+          assetContent = fs.readFileSync(mediaResolved.filePath);
+          const mediaExt = path.extname(fname).toLowerCase();
+          ext = mediaExt === '.jpg' ? '.jpg' : mediaExt === '.webp' ? '.webp' : '.png';
+        }
+      } else if (gen.backdrop.startsWith('data:image/')) {
+        const m = gen.backdrop.match(/^data:image\/(png|jpeg|jpg|webp);base64,(.+)$/s);
+        if (m) {
+          assetContent = Buffer.from(m[2], 'base64');
+          ext = m[1] === 'jpeg' || m[1] === 'jpg' ? '.jpg' : m[1] === 'webp' ? '.webp' : '.png';
+        }
+      } else if (gen.backdrop.trim().startsWith('<svg')) {
+        assetContent = sanitizeGeneratedSvg(gen.backdrop) || gen.backdrop;
+        ext = '.svg';
+      }
+
+      const savedAsset = saveGeneratedVisualAsset({
+        content: assetContent,
+        ext,
+        title:
+          (body.title || '').trim() ||
+          (body.fromSermonTheme ? `Theme · ${sermonTheme.slice(0, 42)}` : rawPrompt.slice(0, 48)),
+        prompt: rawPrompt,
+        sermonTheme: body.fromSermonTheme ? sermonTheme : undefined,
+        model: gen.providerId,
+        providerUsed: gen.providerUsed,
+        aspectRatio,
+        style,
+        category: body.category || 'general',
+        sessionId: agentEventBus.getSessionId(),
+      });
+
+      agentEventBus.emit('image.generation.completed', {
+        id: savedAsset.id,
+        title: savedAsset.title,
+        providerUsed: gen.providerUsed,
+      });
+
+      res.json({
+        asset: savedAsset,
+        gallery: listGeneratedVisuals(),
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Image generation failed';
+      agentEventBus.emit('image.generation.failed', { error: msg });
+      res.status(500).json({ error: msg });
+    }
+  });
+
+  router.patch('/visuals/:id', (req, res) => {
+    const { title } = (req.body || {}) as { title?: string };
+    if (!title || !title.trim()) {
+      res.status(400).json({ error: 'Title is required' });
+      return;
+    }
+    const updated = renameGeneratedVisual(req.params.id, title);
+    if (!updated) {
+      res.status(404).json({ error: 'Visual not found' });
+      return;
+    }
+    res.json({ asset: updated, gallery: listGeneratedVisuals() });
+  });
+
+  router.delete('/visuals/:id', (req, res) => {
+    const ok = deleteGeneratedVisual(req.params.id);
+    if (!ok) {
+      res.status(404).json({ error: 'Visual not found' });
+      return;
+    }
+    res.json({ ok: true, gallery: listGeneratedVisuals() });
+  });
+
+  router.post('/visuals/:id/apply', (req, res) => {
+    const store = engine.getStore();
+    const asset = getGeneratedVisualById(req.params.id);
+    if (!asset) {
+      res.status(404).json({ error: 'Visual not found' });
+      return;
+    }
+    const { target = 'scripture' } = (req.body || {}) as {
+      target?: 'scripture' | 'punchline' | 'announcement';
+    };
+
+    const themeId = `theme-vis-${asset.id}`;
+    if (!Array.isArray(store.customThemes)) store.customThemes = [];
+    const existing = store.customThemes.find((t) => t.id === themeId);
+    if (!existing) {
+      store.customThemes.unshift({
+        id: themeId,
+        name: asset.title,
+        stageAffinity: 'Sermon',
+        mediaKind: 'image',
+        category: 'Uploaded',
+        tone: 'dark',
+        imageUrl: asset.url,
+        gradientCss: 'linear-gradient(135deg, #090C14 0%, #141926 100%)',
+        scrimOpacity: 0.46,
+        textColor: '#F8FAFC',
+        accentColor: '#D4A853',
+        fontStyle: 'sans',
+        isCustom: true,
+        isAutoGenerated: Boolean(asset.sermonTheme),
+        mediaFilename: asset.filename,
+      });
+    }
+
+    if (target === 'scripture') {
+      store.serviceState.universalThemeId = themeId;
+      store.serviceState.universalThemeManualOverride = true;
+      store.serviceState.liveSlide = { ...store.serviceState.liveSlide, themeId };
+      markGeneratedVisualUsage(asset.id, 'applied_scripture');
+    } else if (target === 'punchline') {
+      store.serviceState.liveSlide = { ...store.serviceState.liveSlide, themeId };
+      markGeneratedVisualUsage(asset.id, 'applied_punchline');
+    } else if (target === 'announcement') {
+      store.serviceState.liveSlide = { ...store.serviceState.liveSlide, themeId };
+      markGeneratedVisualUsage(asset.id, 'applied_announcement');
+    }
+
+    liveTickVersion++;
+    engine.persist();
+    notifyStageStateChanged();
+
+    res.json({
+      appliedThemeId: themeId,
+      visualThemes: getAllVisualThemes(store),
+      uploadedMedia: store.uploadedMedia,
+      serviceState: store.serviceState,
+      gallery: listGeneratedVisuals(),
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // Section 4.7: Hot-Standby STT Orchestrator, Health, Failover & Test Suite
+  // -------------------------------------------------------------------------
+
+  router.get('/stt/standby/status', (_req, res) => {
+    res.json(hotStandbyOrchestrator.getDashboardSnapshot());
+  });
+
+  router.patch('/stt/standby/config', (req, res) => {
+    const patch = (req.body || {}) as Omit<Partial<HotStandbyConfig>, 'health'> & {
+      health?: Partial<HotStandbyConfig['health']>;
+    };
+    hotStandbyOrchestrator.updateConfig(patch);
+    res.json(hotStandbyOrchestrator.getDashboardSnapshot());
+  });
+
+  router.post('/stt/standby/prewarm', async (req, res) => {
+    const store = engine.getStore();
+    const { activeProviderId, sessionId } = (req.body || {}) as {
+      activeProviderId?: SttProviderId;
+      sessionId?: string;
+    };
+    const vocabHints = [
+      ...store.dictionary.map((d) => d.term),
+      ...cueManagerStore.getSttVocabularyHints(30),
+    ];
+    const recentContext = store.transcripts
+      .slice(-4)
+      .map((t) => t.text)
+      .join(' ');
+    const snap = await hotStandbyOrchestrator.prewarmStandbyPool({
+      sessionId: sessionId || agentEventBus.getSessionId(),
+      activeProviderId,
+      vocabHints: vocabHints.length > 0 ? vocabHints : undefined,
+      recentContext,
+    });
+    res.json(snap);
+  });
+
+  router.post('/stt/standby/stop', (_req, res) => {
+    hotStandbyOrchestrator.stopLiveSession();
+    res.json(hotStandbyOrchestrator.getDashboardSnapshot());
+  });
+
+  router.post('/stt/standby/heartbeat', (req, res) => {
+    const body = (req.body || {}) as {
+      providerId?: string;
+      latencyMs?: number;
+      bufferDurationSec?: number;
+      receivedTranscript?: boolean;
+    };
+    const norm = body.providerId ? sttProviderManager.normalizeProviderId(body.providerId) : null;
+    const providerId =
+      norm && norm !== 'gemini-visuals'
+        ? (norm as SttProviderId)
+        : hotStandbyOrchestrator.getActiveProviderId();
+    const decision = hotStandbyOrchestrator.recordActiveHeartbeat(providerId, {
+      latencyMs: body.latencyMs,
+      bufferDurationSec: body.bufferDurationSec,
+      receivedTranscript: body.receivedTranscript,
+    });
+    res.json({
+      ...decision,
+      snapshot: hotStandbyOrchestrator.getDashboardSnapshot(),
+    });
+  });
+
+  router.post('/stt/standby/failover', async (req, res) => {
+    const body = (req.body || {}) as {
+      failedProviderId?: string;
+      reason?: FailoverFailureReason;
+      detail?: string;
+      bufferedAudioSec?: number;
+    };
+    const norm = body.failedProviderId
+      ? sttProviderManager.normalizeProviderId(body.failedProviderId)
+      : null;
+    const failedId =
+      norm && norm !== 'gemini-visuals'
+        ? (norm as SttProviderId)
+        : hotStandbyOrchestrator.getActiveProviderId();
+    const result = await hotStandbyOrchestrator.executeFailover({
+      failedProviderId: failedId,
+      reason: body.reason || 'websocket_disconnect',
+      detail: body.detail,
+      bufferedAudioSec: body.bufferedAudioSec,
+    });
+    res.json(result);
+  });
+
+  router.post('/stt/standby/failback', (req, res) => {
+    const { targetProviderId, reason } = (req.body || {}) as {
+      targetProviderId?: SttProviderId;
+      reason?: string;
+    };
+    if (!targetProviderId) {
+      res.status(400).json({ error: 'targetProviderId is required' });
+      return;
+    }
+    const snap = hotStandbyOrchestrator.executeManualFailback(targetProviderId, reason);
+    res.json(snap);
+  });
+
+  router.post('/stt/standby/reconcile', (req, res) => {
+    const body = (req.body || {}) as {
+      segmentId?: string;
+      providerId?: string;
+      text?: string;
+      audioOffsetMs?: number;
+    };
+    const result = hotStandbyOrchestrator.reconcileTranscriptSegment({
+      segmentId: body.segmentId,
+      providerId: body.providerId || hotStandbyOrchestrator.getActiveProviderId(),
+      text: body.text || '',
+      audioOffsetMs: body.audioOffsetMs,
+    });
+    res.json(result);
+  });
+
+  router.post('/stt/standby/run-tests', async (_req, res) => {
+    const report = await runFailoverTestSuite();
+    res.json(report);
+  });
+
+  // -------------------------------------------------------------------------
+  // Universal AI API Key Manager, Auto-Detection & Dynamic Model Integration
+  // -------------------------------------------------------------------------
+
+  universalAiVault.registerEnvSyncCallback(applyVaultKeysToRuntimeEnv);
+
+  router.get('/universal-ai/state', (_req, res) => {
+    res.json(universalAiVault.getStatePayload());
+  });
+
+  router.post('/universal-ai/detect', async (req, res) => {
+    const body = (req.body || {}) as {
+      apiKey?: string;
+      providerHint?: UniversalProviderKind;
+      customBaseUrl?: string;
+      accountId?: string;
+    };
+    const result = await autoDetectAndValidateKey({
+      apiKey: typeof body.apiKey === 'string' ? body.apiKey : '',
+      providerHint: body.providerHint,
+      customBaseUrl: typeof body.customBaseUrl === 'string' ? body.customBaseUrl : undefined,
+      accountId: typeof body.accountId === 'string' ? body.accountId : undefined,
+    });
+    res.json(result);
+  });
+
+  router.post('/universal-ai/keys', async (req, res) => {
+    const body = (req.body || {}) as {
+      label?: string;
+      providerId?: UniversalProviderKind;
+      apiKey?: string;
+      baseUrl?: string;
+      accountId?: string;
+      assignedFunctions?: AiFunctionSlot[];
+      pricingTier?: PricingTierKind;
+      priority?: number;
+      validateNow?: boolean;
+    };
+    if (!body.providerId || !body.apiKey || typeof body.apiKey !== 'string') {
+      res.status(400).json({ error: 'providerId and apiKey are required.' });
+      return;
+    }
+    try {
+      const { record, validationMessage } = await universalAiVault.addKey({
+        label: body.label,
+        providerId: body.providerId,
+        apiKey: body.apiKey,
+        baseUrl: body.baseUrl,
+        accountId: body.accountId,
+        assignedFunctions: body.assignedFunctions,
+        pricingTier: body.pricingTier,
+        priority: body.priority,
+        validateNow: body.validateNow,
+      });
+      res.json({
+        record,
+        validationMessage,
+        state: universalAiVault.getStatePayload(),
+      });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to save API key.' });
+    }
+  });
+
+  router.patch('/universal-ai/keys/:id', (req, res) => {
+    const body = (req.body || {}) as {
+      label?: string;
+      apiKey?: string;
+      baseUrl?: string;
+      accountId?: string;
+      enabled?: boolean;
+      priority?: number;
+      assignedFunctions?: AiFunctionSlot[];
+      preferredModels?: Partial<Record<AiFunctionSlot, string>>;
+      pricingTier?: PricingTierKind;
+      manualModelId?: string;
+    };
+    try {
+      const updated = universalAiVault.updateKey(req.params.id, body);
+      if (!updated) {
+        res.status(404).json({ error: 'API key entry not found.' });
+        return;
+      }
+      res.json({ record: updated, state: universalAiVault.getStatePayload() });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Unable to update key.' });
+    }
+  });
+
+  router.delete('/universal-ai/keys/:id', (req, res) => {
+    const ok = universalAiVault.deleteKey(req.params.id);
+    if (!ok) {
+      res.status(404).json({ error: 'API key entry not found.' });
+      return;
+    }
+    res.json({ ok: true, state: universalAiVault.getStatePayload() });
+  });
+
+  router.post('/universal-ai/keys/:id/test', async (req, res) => {
+    const result = await universalAiVault.testStoredKey(req.params.id);
+    res.json({
+      ...result,
+      state: universalAiVault.getStatePayload(),
+    });
+  });
+
+  router.post('/universal-ai/keys/:id/reveal', (req, res) => {
+    const body = (req.body || {}) as { confirmReveal?: boolean };
+    if (!body.confirmReveal) {
+      res.status(400).json({ error: 'Explicit reveal confirmation is required.' });
+      return;
+    }
+    const secret = universalAiVault.revealKeyPlaintext(req.params.id);
+    if (!secret) {
+      res.status(404).json({ error: 'API key entry not found.' });
+      return;
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ apiKey: secret });
+  });
+
+  router.patch('/universal-ai/assignments', (req, res) => {
+    const body = (req.body || {}) as {
+      autoFallbackEnabled?: boolean;
+      assignments?: Partial<Record<AiFunctionSlot, FunctionAssignmentRule>>;
+    };
+    const result = universalAiVault.updateAssignments(body);
+    if (!result.ok) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    res.json({ ok: true, state: universalAiVault.getStatePayload() });
+  });
+
+  router.post('/universal-ai/invoke-test', async (req, res) => {
+    const body = (req.body || {}) as {
+      fn?: Exclude<AiFunctionSlot, 'transcription' | 'live_audio' | 'image_generation'>;
+      prompt?: string;
+    };
+    const result = await invokeUniversalText({
+      fn: body.fn || 'general_ai',
+      userPrompt: (body.prompt || 'Reply with READY.').slice(0, 400),
+      maxTokens: 64,
+    });
+    res.json({ ...result, state: universalAiVault.getStatePayload() });
   });
 
   return router;

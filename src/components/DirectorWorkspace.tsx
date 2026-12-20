@@ -12,6 +12,7 @@ import {
   Home,
   Image as ImageIcon,
   Layers,
+  Lock,
   Mic,
   Music,
   Palette,
@@ -19,9 +20,11 @@ import {
   Plus,
   RotateCcw,
   Search,
+  Snowflake,
   Sparkles,
   Subtitles,
   Tv,
+  Unlock,
   Upload,
   X,
 } from 'lucide-react';
@@ -48,6 +51,7 @@ import type {
   ServiceState,
   SongRecord,
   TranscriptEntry,
+  UnfreezeBehavior,
   UploadedMediaItem,
   VisualTheme,
 } from '../../shared/types.ts';
@@ -114,6 +118,8 @@ interface DirectorWorkspaceProps {
   ) => Promise<void>;
   pendingActions?: Set<string>;
   onStepScripture: (delta: 1 | -1) => Promise<void>;
+  onFreezeDisplay?: () => Promise<void>;
+  onUnfreezeDisplay?: (behavior?: UnfreezeBehavior) => Promise<void>;
   onMediaUpdated: (payload: {
     visualThemes?: VisualTheme[];
     uploadedMedia?: UploadedMediaItem[];
@@ -197,6 +203,8 @@ export function DirectorWorkspace({
   onReturnManualRef,
   pendingActions = new Set<string>(),
   onStepScripture,
+  onFreezeDisplay,
+  onUnfreezeDisplay,
   onMediaUpdated,
   onSetUniversalTheme,
   onSwitchToOffline,
@@ -270,7 +278,6 @@ export function DirectorWorkspace({
   const [liveEditTitle, setLiveEditTitle] = useState('');
   const [liveEditBody, setLiveEditBody] = useState('');
 
-  const liveTheme = resolveSlideTheme(serviceState.liveSlide, themes, serviceState.universalThemeId);
   const previewTheme = findThemeById(serviceState.previewSlide.themeId, themes) || themes[0];
   const activeUniversalTheme = serviceState.universalThemeId
     ? findThemeById(serviceState.universalThemeId, themes) || null
@@ -1101,26 +1108,135 @@ export function DirectorWorkspace({
               >
                 Dual Bible
               </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (serviceState.displayFrozen) {
+                    void onUnfreezeDisplay?.(serviceState.unfreezeBehavior || 'keep_and_resume');
+                  } else {
+                    void onFreezeDisplay?.();
+                  }
+                }}
+                title={
+                  serviceState.displayFrozen
+                    ? 'Unfreeze Live Display and resume normal updates'
+                    : 'Freeze Live Display: lock the sanctuary screen on the current slide while AI, transcription & preview prep continue'
+                }
+                className={`px-2.5 py-0.5 rounded text-[11px] border font-semibold inline-flex items-center gap-1 active:scale-95 transition-all ${
+                  serviceState.displayFrozen
+                    ? 'bg-cyan-500 text-[#07131A] border-cyan-300 shadow-[0_0_12px_rgba(34,211,238,0.4)]'
+                    : 'bg-[#0B0D11] text-cyan-200 border-cyan-500/35 hover:bg-cyan-500/15'
+                }`}
+              >
+                {serviceState.displayFrozen ? (
+                  <>
+                    <Unlock className="w-3 h-3" />
+                    Unfreeze Display
+                  </>
+                ) : (
+                  <>
+                    <Snowflake className="w-3 h-3" />
+                    Freeze Display
+                  </>
+                )}
+              </button>
             </div>
           </div>
 
-          <div className="rounded-md overflow-hidden border border-[#D4A853]/60">
-            <StageCanvas
-              slide={serviceState.liveSlide}
-              theme={liveTheme}
-              typography={serviceState.stageTypography}
-              blackout={serviceState.blackout}
-              clearTextOnly={serviceState.clearTextOnly}
-              lowerThirdMode={serviceState.lowerThirdMode}
-              motionSpeed={motionSpeed}
-              motionPaused={motionPaused}
-              showLiveCaption={Boolean(serviceState.showLiveTranscriptionOnStage)}
-              liveCaptionText={stageCaption?.text || null}
-              liveCaptionPosition={serviceState.liveTranscriptionPosition || 'bottom'}
-              liveCaptionIsInterim={Boolean(stageCaption?.isInterim)}
-              liveCaptionScale={serviceState.liveTranscriptionFontScale ?? 1}
-            />
-          </div>
+          {(() => {
+            const visibleLiveSlide =
+              serviceState.displayFrozen && serviceState.frozenSlide
+                ? serviceState.frozenSlide
+                : serviceState.liveSlide;
+            const visibleLiveTheme = resolveSlideTheme(
+              visibleLiveSlide,
+              themes,
+              serviceState.universalThemeId
+            );
+            return (
+              <div
+                className={`relative rounded-md overflow-hidden border transition-colors ${
+                  serviceState.displayFrozen
+                    ? 'border-cyan-400/90 ring-2 ring-cyan-400/30'
+                    : 'border-[#D4A853]/60'
+                }`}
+              >
+                {serviceState.displayFrozen && (
+                  <div className="absolute top-2 left-2 z-20 inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-cyan-500/95 text-[#06131A] text-[10px] font-extrabold uppercase tracking-wider shadow-lg">
+                    <Lock className="w-3 h-3" />
+                    DISPLAY FROZEN
+                  </div>
+                )}
+                <StageCanvas
+                  slide={visibleLiveSlide}
+                  theme={visibleLiveTheme}
+                  typography={serviceState.stageTypography}
+                  blackout={serviceState.blackout}
+                  clearTextOnly={serviceState.clearTextOnly}
+                  lowerThirdMode={serviceState.lowerThirdMode}
+                  motionSpeed={motionSpeed}
+                  motionPaused={motionPaused}
+                  showLiveCaption={Boolean(serviceState.showLiveTranscriptionOnStage)}
+                  liveCaptionText={stageCaption?.text || null}
+                  liveCaptionPosition={serviceState.liveTranscriptionPosition || 'bottom'}
+                  liveCaptionIsInterim={Boolean(stageCaption?.isInterim)}
+                  liveCaptionScale={serviceState.liveTranscriptionFontScale ?? 1}
+                />
+              </div>
+            );
+          })()}
+
+          {serviceState.displayFrozen && (
+            <div className="rounded-md bg-cyan-950/45 border border-cyan-400/40 px-2.5 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+              <div className="min-w-0 space-y-0.5">
+                <div className="flex items-center gap-1.5 text-cyan-200 font-semibold">
+                  <Snowflake className="w-3.5 h-3.5 text-cyan-300 shrink-0" />
+                  <span>
+                    Stage locked on{' '}
+                    <strong className="text-white">
+                      {(serviceState.frozenSlide || serviceState.liveSlide).title}
+                    </strong>
+                  </span>
+                </div>
+                <p className="text-[10px] text-cyan-200/80">
+                  Auto-Live is paused on stage while transcription, Bible detection &amp; preview prep continue.
+                  {serviceState.previewSlide &&
+                  serviceState.previewSlide.title !==
+                    (serviceState.frozenSlide || serviceState.liveSlide).title ? (
+                    <span className="text-amber-200 ml-1">
+                      Prepared: <strong>{serviceState.previewSlide.title}</strong>
+                    </span>
+                  ) : null}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                <select
+                  aria-label="Unfreeze behavior"
+                  value={serviceState.unfreezeBehavior || 'keep_and_resume'}
+                  onChange={(e) =>
+                    void onUpdateSettings({
+                      unfreezeBehavior: e.target.value as UnfreezeBehavior,
+                    })
+                  }
+                  className="bg-[#0B0D11] border border-cyan-400/40 rounded px-2 py-1 text-[10px] text-cyan-100 focus:border-cyan-300 focus:outline-none"
+                >
+                  <option value="keep_and_resume">On Unfreeze: Keep Current &amp; Resume</option>
+                  <option value="push_prepared">On Unfreeze: Display Prepared Preview</option>
+                  <option value="restore_latest">On Unfreeze: Restore Latest Active</option>
+                </select>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void onUnfreezeDisplay?.(serviceState.unfreezeBehavior || 'keep_and_resume')
+                  }
+                  className="px-2.5 py-1 rounded bg-cyan-400 hover:bg-cyan-300 text-[#06131A] text-[10px] font-bold inline-flex items-center gap-1 active:scale-95 transition-transform"
+                >
+                  <Unlock className="w-3 h-3" />
+                  Unfreeze
+                </button>
+              </div>
+            </div>
+          )}
 
           {serviceState.lastAutoTranslationNote && (
             <p className="text-[10px] text-emerald-300/90 px-1">
@@ -1130,20 +1246,27 @@ export function DirectorWorkspace({
 
           {/* Direct Live Verse / Section Stepper */}
           {(() => {
+            const visibleSlide =
+              serviceState.displayFrozen && serviceState.frozenSlide
+                ? serviceState.frozenSlide
+                : serviceState.liveSlide;
             const anchor = serviceState.activeScriptureAnchor;
             const anchorLabel = anchor ? `${anchor.book} ${anchor.chapter}:${anchor.verse}` : null;
-            const canStep = serviceState.liveSlide.type === 'scripture' || Boolean(anchor);
+            const canStep =
+              visibleSlide.type === 'scripture' ||
+              serviceState.previewSlide.type === 'scripture' ||
+              Boolean(anchor);
             const showAnchorNote =
               Boolean(anchorLabel) &&
-              (serviceState.liveSlide.scriptureMatchKind === 'paraphrase' ||
-                serviceState.liveSlide.type !== 'scripture' ||
-                serviceState.liveSlide.title !== anchorLabel);
+              (visibleSlide.scriptureMatchKind === 'paraphrase' ||
+                visibleSlide.type !== 'scripture' ||
+                visibleSlide.title !== anchorLabel);
             return (
               <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                 <div className="text-xs text-neutral-300 truncate max-w-[340px]">
-                  <span className="font-semibold text-white">{serviceState.liveSlide.title}</span>
-                  {serviceState.liveSlide.verifiedSource && (
-                    <span className="text-neutral-500"> · {serviceState.liveSlide.verifiedSource}</span>
+                  <span className="font-semibold text-white">{visibleSlide.title}</span>
+                  {visibleSlide.verifiedSource && (
+                    <span className="text-neutral-500"> · {visibleSlide.verifiedSource}</span>
                   )}
                   {showAnchorNote && (
                     <span className="text-[#D4A853]" title="Next/Prev Verse steps from the last explicit reference or direct quote">
@@ -2027,9 +2150,18 @@ export function DirectorWorkspace({
 
                 {(() => {
                   const visibleQuotes = sermon.quotes.filter((q) => q.status !== 'dismissed');
+                  const rawLiveSummary = (sermon.liveSummary || '')
+                    .replace(
+                      /^(?:based\s+on|from)\s+(?:the\s+)?(?:\d+\s+)?(?:saved\s+)?(?:service\s+)?transcript(?:\s+lines?|\s+log)?[,:\s-]*/i,
+                      ''
+                    )
+                    .trim();
+                  const cleanLiveSummary = rawLiveSummary
+                    ? rawLiveSummary.charAt(0).toUpperCase() + rawLiveSummary.slice(1)
+                    : '';
                   const hasLiveSummary =
-                    sermon.liveSummary &&
-                    !sermon.liveSummary.startsWith('Awaiting sermon start');
+                    cleanLiveSummary &&
+                    !cleanLiveSummary.startsWith('Awaiting sermon start');
                   return (
                     <div className="bg-[#0B0D11] border border-white/10 rounded-lg p-3 space-y-2">
                       <div className="flex items-center justify-between gap-2">
@@ -2049,7 +2181,7 @@ export function DirectorWorkspace({
                               </span>
                             </div>
                             <p className="text-[11px] text-neutral-200 line-clamp-3 leading-relaxed">
-                              {sermon.liveSummary}
+                              {cleanLiveSummary}
                             </p>
                             <button
                               type="button"
@@ -2059,7 +2191,7 @@ export function DirectorWorkspace({
                                     id: `slide-live-sum-${Date.now()}`,
                                     type: 'sermon_recap',
                                     title: sermon.centralTheme || sermon.title || 'Sermon Summary',
-                                    body: sermon.liveSummary,
+                                    body: cleanLiveSummary,
                                     subtitle: `${sermon.speaker || 'Pastor'} · ${serviceState.churchName}`,
                                     themeId: 'theme-broadcast-clean',
                                     verifiedSource: 'Auto Summary AI',

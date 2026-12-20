@@ -38,7 +38,24 @@ function sanitizeId(id: string): string {
   return id.replace(/[^a-zA-Z0-9_-]/g, '');
 }
 
+function stripSummaryMetaPrefix(raw: string): string {
+  const cleaned = (raw || '')
+    .trim()
+    .replace(
+      /^(?:based\s+on|from)\s+(?:the\s+)?(?:\d+\s+)?(?:saved\s+)?(?:service\s+)?transcript(?:\s+lines?|\s+log)?[,:\s-]*/i,
+      ''
+    )
+    .trim();
+  if (!cleaned) return '';
+  return cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
+}
+
 function toMeta(session: SavedTranscriptSession): SavedTranscriptSessionMeta {
+  const cleanSummary = session.analysis?.summary
+    ? stripSummaryMetaPrefix(session.analysis.summary)
+    : session.summaryPreview
+    ? stripSummaryMetaPrefix(session.summaryPreview)
+    : undefined;
   return {
     id: session.id,
     title: session.title,
@@ -50,9 +67,7 @@ function toMeta(session: SavedTranscriptSession): SavedTranscriptSessionMeta {
     wordCount: session.wordCount,
     lastAnalyzedAt: session.analysis?.analyzedAt || session.lastAnalyzedAt,
     lastEngineUsed: session.analysis?.engineUsed || session.lastEngineUsed,
-    summaryPreview: session.analysis?.summary
-      ? session.analysis.summary.slice(0, 180)
-      : session.summaryPreview,
+    summaryPreview: cleanSummary ? cleanSummary.slice(0, 180) : undefined,
     keyPointCount: session.analysis?.keyPoints?.length ?? session.keyPointCount ?? 0,
     announcementCount:
       session.analysis?.draftedAnnouncements?.length ?? session.announcementCount ?? 0,
@@ -169,6 +184,12 @@ class TranscriptArchiveStore {
       if (!fs.existsSync(p)) return null;
       const parsed = JSON.parse(fs.readFileSync(p, 'utf-8')) as SavedTranscriptSession;
       if (!Array.isArray(parsed.lines)) parsed.lines = [];
+      if (parsed.analysis?.summary) {
+        parsed.analysis.summary = stripSummaryMetaPrefix(parsed.analysis.summary);
+      }
+      if (parsed.summaryPreview) {
+        parsed.summaryPreview = stripSummaryMetaPrefix(parsed.summaryPreview);
+      }
       this.cache.set(cleanId, parsed);
       return parsed;
     } catch {
@@ -256,6 +277,9 @@ class TranscriptArchiveStore {
       correctedText?: string;
       channel: AudioChannelRole;
       timestamp: string;
+      elapsedFormatted?: string;
+      providerId?: string;
+      confidence?: number;
       detectedIntent?: string;
     },
     sermonMeta?: { title?: string; speaker?: string }
@@ -283,6 +307,9 @@ class TranscriptArchiveStore {
       correctedText: entry.correctedText,
       channel: entry.channel,
       timestamp: entry.timestamp || new Date().toISOString(),
+      elapsedFormatted: entry.elapsedFormatted,
+      providerId: entry.providerId,
+      confidence: entry.confidence,
       detectedIntent: entry.detectedIntent,
     };
 

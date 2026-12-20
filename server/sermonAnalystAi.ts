@@ -3,19 +3,31 @@ import type {
   SavedTranscriptAnalysis,
   SavedTranscriptLine,
   SavedTranscriptSession,
+  SermonPunchline,
   TranscriptAnalystMode,
 } from '../shared/types.ts';
 import { ai, isGeminiConfigured, isOpenAIConfigured } from './aiClient.ts';
 import { withTimeout } from './aiProviders.ts';
+import { agentEventBus } from './agentEventBus.ts';
+import { invokeUniversalText } from './universalAiAdapters.ts';
 
 interface AnalystAiJsonOutput {
   centralTheme?: string;
   summary?: string;
   keyPoints?: string[];
+  punchlines?: Array<{
+    exactQuote: string;
+    cleanedCaption?: string;
+    elapsedFormatted?: string;
+    confidence?: number;
+    associatedScripture?: string;
+  }>;
   announcements?: Array<{
     title: string;
+    broadcastTitle?: string;
     draftCopy: string;
     dateText?: string;
+    rawDatePhrase?: string;
     timeText?: string;
     venue?: string;
     organizer?: string;
@@ -23,6 +35,7 @@ interface AnalystAiJsonOutput {
     registrationDeadline?: string;
     isImplicit?: boolean;
     confidence?: number;
+    uncertainFields?: string[];
     sourceExcerpt?: string;
   }>;
 }
@@ -33,9 +46,85 @@ const IMPLICIT_ANNOUNCEMENT_CUE_REGEX =
 const EXPLICIT_ANNOUNCEMENT_HEADER_REGEX =
   /\b(?:announcement|announcements|church\s+notice|family\s+news|for\s+our\s+announcements|listen\s+to\s+these\s+announcements)\b/i;
 
+const PUNCHLINE_SIGNAL_REGEX =
+  /\b(?:write\s+this\s+down|hear\s+me\s+well|listen\s+to\s+me|never\s+forget|remember\s+this|your\s+(?:faith|grace|destiny|purpose|praise|worship|obedience|prayer|season|breakthrough|testimony|delay|trial|valley|storm)|god\s+(?:never|always|does\s+not|will\s+not|is\s+not)|faith\s+(?:is\s+not|does\s+not|never|always)|grace\s+(?:is\s+not|does\s+not|never|always)|delay\s+is\s+not\s+denial|what\s+god\s+starts|when\s+god\s+speaks|if\s+god\s+said\s+it|don'?t\s+let\s+your|stop\s+begging\s+for|you\s+cannot\s+(?:carry|walk|enter|receive))\b/i;
+
 export function hasPotentialChurchAnnouncementSignal(text: string): boolean {
   if (!text || text.trim().length < 18) return false;
   return IMPLICIT_ANNOUNCEMENT_CUE_REGEX.test(text);
+}
+
+const WEEKDAY_NAMES = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
+
+/**
+ * Resolves relative calendar phrases like "next Wednesday", "this Saturday", or "tomorrow"
+ * against the active service date (e.g. "2026-12-20").
+ */
+export function resolveRelativeChurchDate(rawPhrase: string, baseDateIso?: string): {
+  resolvedDate: string;
+  wasRelative: boolean;
+} {
+  const phrase = (rawPhrase || '').trim();
+  if (!phrase || phrase.toLowerCase() === 'upcoming') {
+    return { resolvedDate: phrase || 'Upcoming', wasRelative: false };
+  }
+
+  const base = baseDateIso ? new Date(`${baseDateIso.slice(0, 10)}T12:00:00`) : new Date();
+  if (Number.isNaN(base.getTime())) {
+    return { resolvedDate: phrase, wasRelative: false };
+  }
+
+  const fmt = (d: Date) =>
+    d.toLocaleDateString('en-US', {
+      weekday: 'long',
+      month: 'short',
+      day: 'numeric',
+    });
+
+  const lower = phrase.toLowerCase();
+  if (lower === 'today') {
+    return { resolvedDate: fmt(base), wasRelative: true };
+  }
+  if (lower === 'tomorrow') {
+    const d = new Date(base);
+    d.setDate(d.getDate() + 1);
+    return { resolvedDate: fmt(d), wasRelative: true };
+  }
+
+  const relMatch = lower.match(/\b(this|next|on)?\s*(sunday|monday|tuesday|wednesday|thursday|friday|saturday)\b/);
+  if (relMatch) {
+    const qualifier = relMatch[1] || '';
+    const targetDay = WEEKDAY_NAMES.indexOf(relMatch[2]);
+    if (targetDay >= 0) {
+      const currentDay = base.getDay();
+      let delta = (targetDay - currentDay + 7) % 7;
+      if (delta === 0) delta = 7;
+      if (qualifier === 'next' && delta <= 2 && targetDay !== currentDay) {
+        delta += 7;
+      }
+      const d = new Date(base);
+      d.setDate(d.getDate() + delta);
+      return { resolvedDate: fmt(d), wasRelative: true };
+    }
+  }
+
+  return { resolvedDate: phrase, wasRelative: false };
+}
+
+function buildBroadcastAnnouncementTitle(title: string, dateText: string, timeText: string): string {
+  const cleanTitle = title.trim().toUpperCase();
+  const parts: string[] = [cleanTitle];
+  const schedule: string[] = [];
+  if (dateText && dateText.toLowerCase() !== 'upcoming') {
+    schedule.push(dateText.toUpperCase());
+  }
+  if (timeText && timeText.toLowerCase() !== 'tba') {
+    schedule.push(timeText.toUpperCase());
+  }
+  if (schedule.length > 0) {
+    parts.push(schedule.join(', '));
+  }
+  return parts.join(' — ');
 }
 
 function normalizeForDedup(s: string): string {
@@ -75,46 +164,62 @@ function polishSentence(raw: string): string {
   return s;
 }
 
+function stripSummaryMetaPrefix(raw: string): string {
+  const cleaned = raw
+    .trim()
+    .replace(
+      /^(?:based\s+on|from)\s+(?:the\s+)?(?:\d+\s+)?(?:saved\s+)?(?:service\s+)?transcript(?:\s+lines?|\s+log)?[,:\s-]*/i,
+      ''
+    )
+    .trim();
+  if (!cleaned) return '';
+  return cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
+}
+
 function buildTranscriptBlock(lines: SavedTranscriptLine[], maxChars = 24000): string {
   const formatted = lines.map((l) => {
-    const ts = l.timestamp ? l.timestamp.slice(11, 19) : '';
+    const ts = l.elapsedFormatted || (l.timestamp ? `[${l.timestamp.slice(11, 19)}]` : '[00:00:00]');
     const txt = (l.correctedText || l.text || '').trim();
-    return `[${ts}] (${l.channel}) ${txt}`;
+    return `${ts} (${l.channel}) ${txt}`;
   });
   const joined = formatted.join('\n');
   if (joined.length <= maxChars) return joined;
-  // Keep beginning context (first 25%) + most recent 75% so both opening themes and latest announcements are covered
   const headChars = Math.floor(maxChars * 0.25);
   const tailChars = maxChars - headChars;
   return `${joined.slice(0, headChars)}\n...[earlier middle section omitted]...\n${joined.slice(-tailChars)}`;
 }
 
-const DEDICATED_ANALYST_SYSTEM_INSTRUCTION = `You are a dedicated Church Service Transcript Analyst, Sermon Summarizer, and Implicit Church Announcement Drafter.
-You operate strictly on the SAVED TRANSCRIPTION LOG of a church service. You are completely separate from the live Bible-verse projector.
+const DEDICATED_ANALYST_SYSTEM_INSTRUCTION = `You are Agent 3 of GLORYFLOW AI — a dedicated Church Sermon Intelligence Analyst, Pastor's Punchline Curator, and Contextual Church Announcement Extractor.
+You operate strictly on the SAVED TIMESTAMPED TRANSCRIPTION LOG of a church service. You run asynchronously in the background and never interfere with live scripture projection.
 
-YOUR TWO PRIMARY MISSIONS:
-1. SERMON SUMMARY & KEY POINTS:
-   - Read the saved transcript holistically and produce:
-     a) centralTheme: A concise 4–12 word overarching sermon theme/title.
-     b) summary: A crisp, well-written 2–4 sentence executive summary of the message so far.
-     c) keyPoints: 4–10 clear, complete, congregation-ready bullet takeaways (each 8–26 words, grammatically complete, faithful to what the speaker actually taught — never invent theology not in the transcript).
+YOUR THREE PRIMARY MISSIONS:
+1. SERMON SUMMARY & KEY POINTS (STRUCTURED OUTLINE):
+   - centralTheme: A concise 4–12 word overarching sermon theme/title.
+   - summary: A crisp, well-written 2–4 sentence running summary of the message so far. Write the summary directly without any meta-preface (never begin with "Based on X saved transcript lines", "Based on the transcript", or similar filler).
+   - keyPoints: 4–10 clear, chronological, congregation-ready sermon outline points (each 8–26 words, faithful to what the speaker taught, zero duplicate points).
 
-2. IMPLICIT & EXPLICIT CHURCH ANNOUNCEMENT RADAR & DRAFTER (CRITICAL):
-   - Actively listen across EVERY line of the saved transcript for ANYTHING that sounds like an announcement, schedule update, ministry meeting, fellowship event, fasting/prayer call, special service, registration deadline, choir/youth/men/women/workers notice, or congregation reminder — EVEN WHEN MENTIONED CASUALLY OR IMPLICITLY inside preaching, prayer, or transitions!
-   - Examples of IMPLICIT church announcements you MUST catch and draft:
-     * "Oh before we close, remind the youth we're meeting at the annex Saturday morning at 9." -> Draft a polished Youth Fellowship Meeting announcement (isImplicit=true).
-     * "Don't forget next Sunday is our thanksgiving service, invite your friends and family." -> Draft a warm Thanksgiving Sunday announcement (isImplicit=true).
-     * "By the way choir rehearsal has moved to Friday evening at 6pm." -> Draft a Choir Rehearsal Schedule Update announcement (isImplicit=true).
-     * "We are entering 3 days of fasting and prayer starting Monday." -> Draft a 3-Day Fasting & Prayer announcement (isImplicit=true).
-     * "Registration for the marriage seminar closes this Wednesday." -> Draft a Marriage Seminar Registration Deadline announcement (isImplicit=true).
-   - For EVERY detected announcement (implicit OR explicit):
-     * title: Clear, short announcement headline (e.g. "Youth Fellowship Meeting", "Choir Rehearsal Schedule Update").
-     * draftCopy: A polished, warm, complete 1–2 sentence ready-to-read / ready-to-project church announcement drafted cleanly from the implicit cue (do NOT leave rough conversational fillers like "oh before I forget" or "tell them").
-     * dateText, timeText, venue, targetGroup, organizer, registrationDeadline: Extract accurately when mentioned (use "Upcoming" / "TBA" / "Main Sanctuary" / "Entire Congregation" only when unspecified).
-     * isImplicit: true if mentioned indirectly/casually without an explicit "Announcement:" introduction; false if formally announced.
+2. PASTOR'S PUNCHLINES & QUOTABLE DECLARATIONS:
+   - Extract 1–6 memorable, high-impact, quotable declarations directly spoken by the pastor (e.g., spiritual principles, crisp aphorisms, bold declarations).
+   - For each punchline return:
+     * exactQuote: The exact faithful wording from the transcript (DO NOT fabricate quotes!).
+     * cleanedCaption: Slightly polished broadcast-ready caption (preserving exact meaning and voice).
+     * elapsedFormatted: The [HH:MM:SS] timestamp from the transcript line where it appeared.
+     * confidence: 0.70–0.99 faithfulness score.
+     * associatedScripture: Optional Bible reference if tied to one.
+
+3. CONTEXTUAL & IMPLICIT CHURCH ANNOUNCEMENTS (CRITICAL):
+   - Detect announcements EVEN WHEN the speaker never says the word "announcement" (e.g., "Before we close, let's remember we have midweek communion next Wednesday at 5:30 PM", "Tell the choir rehearsal moved to Friday at 6pm", "Youth fellowship meets Saturday morning at the annex").
+   - For EVERY detected announcement:
+     * title: Concise event title (e.g., "Midweek Communion Service").
+     * broadcastTitle: Clean uppercase broadcast title (e.g., "MIDWEEK COMMUNION SERVICE — WEDNESDAY, 5:30 PM").
+     * draftCopy: Warm, polished 1–2 sentence ready-to-project church announcement copy.
+     * dateText & rawDatePhrase: Date mentioned in speech.
+     * timeText, venue, targetGroup, organizer, registrationDeadline.
+     * uncertainFields: Array of field names (e.g. ["time", "venue"]) that were missing or unclear in speech.
+     * isImplicit: true if mentioned casually/indirectly without an explicit announcement header.
      * confidence: 0.65–0.99.
-     * sourceExcerpt: The exact short quote from the saved transcript where you heard it.
-   - Do NOT invent fake announcements if genuinely none exist in the transcript. Never treat pure Bible stories (e.g. "Abraham went to Mount Moriah") as church announcements!`;
+     * sourceExcerpt: Exact short quote from transcript.
+   - NEVER invent fake announcements and NEVER treat Bible stories as church announcements!`;
 
 const ANALYST_JSON_SCHEMA = {
   type: 'object',
@@ -125,14 +230,30 @@ const ANALYST_JSON_SCHEMA = {
       type: 'array',
       items: { type: 'string' },
     },
+    punchlines: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          exactQuote: { type: 'string' },
+          cleanedCaption: { type: 'string' },
+          elapsedFormatted: { type: 'string' },
+          confidence: { type: 'number' },
+          associatedScripture: { type: 'string' },
+        },
+        required: ['exactQuote'],
+      },
+    },
     announcements: {
       type: 'array',
       items: {
         type: 'object',
         properties: {
           title: { type: 'string' },
+          broadcastTitle: { type: 'string' },
           draftCopy: { type: 'string' },
           dateText: { type: 'string' },
+          rawDatePhrase: { type: 'string' },
           timeText: { type: 'string' },
           venue: { type: 'string' },
           organizer: { type: 'string' },
@@ -140,6 +261,7 @@ const ANALYST_JSON_SCHEMA = {
           registrationDeadline: { type: 'string' },
           isImplicit: { type: 'boolean' },
           confidence: { type: 'number' },
+          uncertainFields: { type: 'array', items: { type: 'string' } },
           sourceExcerpt: { type: 'string' },
         },
         required: ['title', 'draftCopy'],
@@ -149,9 +271,40 @@ const ANALYST_JSON_SCHEMA = {
   required: ['summary', 'keyPoints', 'announcements'],
 };
 
+function convertToPunchlines(rawList: AnalystAiJsonOutput['punchlines']): SermonPunchline[] {
+  if (!Array.isArray(rawList)) return [];
+  const now = new Date().toISOString();
+  const out: SermonPunchline[] = [];
+  const seen: string[] = [];
+
+  for (let i = 0; i < rawList.length; i++) {
+    const item = rawList[i];
+    const exactQuote = (item?.exactQuote || '').trim();
+    if (!exactQuote || exactQuote.split(/\s+/).length < 5) continue;
+    if (isNearDuplicate(exactQuote, seen)) continue;
+    seen.push(exactQuote);
+    const cleanedCaption = polishSentence(item.cleanedCaption || exactQuote);
+    out.push({
+      id: `punch-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 5)}`,
+      exactQuote,
+      cleanedCaption,
+      timestamp: now,
+      elapsedFormatted: (item.elapsedFormatted || '').trim() || agentEventBus.getElapsedFormatted(),
+      confidence:
+        typeof item.confidence === 'number' && Number.isFinite(item.confidence)
+          ? Math.max(0.6, Math.min(0.99, Number(item.confidence.toFixed(2))))
+          : 0.88,
+      associatedScripture: (item.associatedScripture || '').trim() || undefined,
+      status: 'detected',
+    });
+  }
+  return out.slice(0, 12);
+}
+
 function convertToAnnouncementItems(
   rawList: AnalystAiJsonOutput['announcements'],
-  sessionId: string
+  sessionId: string,
+  serviceDate?: string
 ): AnnouncementItem[] {
   if (!Array.isArray(rawList)) return [];
   const now = new Date().toISOString();
@@ -166,12 +319,29 @@ function convertToAnnouncementItems(
     if (isNearDuplicate(`${title} ${draftCopy}`, seenKeys)) continue;
     seenKeys.push(`${title} ${draftCopy}`);
 
+    const rawDatePhrase = (item.rawDatePhrase || item.dateText || '').trim() || 'Upcoming';
+    const { resolvedDate } = resolveRelativeChurchDate(rawDatePhrase, serviceDate);
+    const timeText = (item.timeText || '').trim() || 'TBA';
+    const venue = (item.venue || '').trim() || 'Main Sanctuary';
+
+    const uncertainFields: string[] = Array.isArray(item.uncertainFields)
+      ? item.uncertainFields.map((u) => String(u).trim()).filter(Boolean)
+      : [];
+    if (resolvedDate === 'Upcoming' && !uncertainFields.includes('date')) uncertainFields.push('date');
+    if (timeText === 'TBA' && !uncertainFields.includes('time')) uncertainFields.push('time');
+
+    const broadcastTitle =
+      (item.broadcastTitle || '').trim() || buildBroadcastAnnouncementTitle(title, resolvedDate, timeText);
+
     out.push({
       id: `ann-ai-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 5)}`,
       title,
-      dateText: (item.dateText || '').trim() || 'Upcoming',
-      timeText: (item.timeText || '').trim() || 'TBA',
-      venue: (item.venue || '').trim() || 'Main Sanctuary',
+      broadcastTitle,
+      dateText: resolvedDate,
+      rawDatePhrase,
+      resolvedDate,
+      timeText,
+      venue,
       organizer: (item.organizer || '').trim() || 'Church Office',
       targetGroup: (item.targetGroup || '').trim() || 'Entire Congregation',
       registrationDeadline: (item.registrationDeadline || '').trim() || undefined,
@@ -184,6 +354,8 @@ function convertToAnnouncementItems(
         typeof item.confidence === 'number' && Number.isFinite(item.confidence)
           ? Math.max(0.5, Math.min(0.99, Number(item.confidence.toFixed(2))))
           : 0.85,
+      uncertainFields: uncertainFields.length > 0 ? uncertainFields : undefined,
+      elapsedFormatted: agentEventBus.getElapsedFormatted(),
       sessionId,
       status: 'detected',
       createdAt: now,
@@ -193,8 +365,8 @@ function convertToAnnouncementItems(
 }
 
 /**
- * Deterministic Offline Extractive Summarizer & Implicit Church Announcement Drafter.
- * Works 100% locally with zero API/internet requirements.
+ * Zero-weight deterministic offline extractive summarizer, punchline detector,
+ * and contextual church announcement drafter (zero external processes or APIs).
  */
 export function runOfflineTranscriptAnalysis(
   session: SavedTranscriptSession
@@ -205,7 +377,7 @@ export function runOfflineTranscriptAnalysis(
     .map((l) => (l.correctedText || l.text || '').trim())
     .filter((t) => t.length > 0);
 
-  // 1. Extract Implicit & Explicit Church Announcements by scanning each line + adjacent 2-line window
+  // 1. Extract Implicit & Explicit Church Announcements
   const rawAnnCandidates: NonNullable<AnalystAiJsonOutput['announcements']> = [];
   const seenExcerpts: string[] = [];
 
@@ -253,7 +425,7 @@ export function runOfflineTranscriptAnalysis(
     if (/\bfasting\s+and\s+prayer|prayer\s+and\s+fasting\b/i.test(s)) return 'Fasting & Prayer Program';
     if (/\bnight\s+vigil|vigil\b/i.test(s)) return 'Church Night Vigil';
     if (/\bthanksgiving\b/i.test(s)) return 'Thanksgiving Service';
-    if (/\bcommunion\b/i.test(s)) return 'Holy Communion Service';
+    if (/\bmidweek\s+communion|communion\b/i.test(s)) return 'Midweek Communion Service';
     if (/\bbaptism\b/i.test(s)) return 'Water Baptism Service';
     if (/\b(?:child|baby)\s+dedication\b/i.test(s)) return 'Child Dedication Notice';
     if (/\bmarriage\s+seminar|couples?\s+(?:seminar|conference|dinner)\b/i.test(s)) return 'Marriage & Couples Seminar';
@@ -281,7 +453,6 @@ export function runOfflineTranscriptAnalysis(
     venue: string,
     group: string
   ): string => {
-    // Iteratively strip informal verbal intros ("oh before we close, remind the youth that...", "by the way, ...")
     let cleaned = raw.trim();
     const openerPatterns = [
       /^(?:oh\s*,?\s*|well\s*,?\s*|and\s+|also\s+|by\s+the\s+way\s*,?\s*|just\s+quickly\s*,?\s*|quickly\s*,?\s*)/i,
@@ -333,18 +504,21 @@ export function runOfflineTranscriptAnalysis(
     if (isNearDuplicate(chunk, seenExcerpts)) return false;
     seenExcerpts.push(chunk);
 
-    const dateText = extractDate(chunk);
+    const rawDatePhrase = extractDate(chunk);
+    const { resolvedDate } = resolveRelativeChurchDate(rawDatePhrase, session.serviceDate);
     const timeText = extractTime(chunk);
     const venue = extractVenue(chunk);
     const targetGroup = extractGroup(chunk);
     const title = inferTitle(chunk, targetGroup);
     const isImplicit = !EXPLICIT_ANNOUNCEMENT_HEADER_REGEX.test(chunk);
-    const draftCopy = draftCleanAnnouncementCopy(chunk, title, dateText, timeText, venue, targetGroup);
+    const draftCopy = draftCleanAnnouncementCopy(chunk, title, resolvedDate, timeText, venue, targetGroup);
 
     rawAnnCandidates.push({
       title,
+      broadcastTitle: buildBroadcastAnnouncementTitle(title, resolvedDate, timeText),
       draftCopy,
-      dateText,
+      dateText: resolvedDate,
+      rawDatePhrase,
       timeText,
       venue,
       organizer: targetGroup === 'Entire Congregation' ? 'Church Office' : targetGroup,
@@ -356,14 +530,12 @@ export function runOfflineTranscriptAnalysis(
     return true;
   };
 
-  // Pass 1: Scan individual lines first (so a sermon line never pollutes an adjacent announcement line)
   const matchedLineIndices = new Set<number>();
   for (let i = 0; i < fullTexts.length; i++) {
     if (evaluateAnnouncementChunk(fullTexts[i])) {
       matchedLineIndices.add(i);
     }
   }
-  // Pass 2: Scan adjacent short pairs ONLY where neither line already matched solo (for split 2-part announcements)
   for (let i = 0; i + 1 < fullTexts.length; i++) {
     if (matchedLineIndices.has(i) || matchedLineIndices.has(i + 1)) continue;
     if (fullTexts[i].length < 130 && fullTexts[i + 1].length < 130) {
@@ -371,10 +543,33 @@ export function runOfflineTranscriptAnalysis(
     }
   }
 
-  // 2. Extractive Sermon Key Points & Summary (excluding logistics/announcement lines)
-  const teachingSentences: Array<{ text: string; score: number }> = [];
+  // 2. Pastor's Punchlines & Quotable Declarations (exact wording + [HH:MM:SS])
+  const punchlineCandidates: NonNullable<AnalystAiJsonOutput['punchlines']> = [];
   const annSnippetSet = seenExcerpts.map((e) => normalizeForDedup(e));
 
+  for (const lineObj of lines) {
+    const rawLine = (lineObj.correctedText || lineObj.text || '').trim();
+    if (!rawLine) continue;
+    const elapsed = lineObj.elapsedFormatted || `[${(lineObj.timestamp || '').slice(11, 19) || '00:00:00'}]`;
+    const sentences = rawLine.split(/(?<=[.!?])\s+/).map((s) => s.trim());
+    for (const sentence of sentences) {
+      const words = sentence.split(/\s+/).filter(Boolean);
+      if (words.length < 6 || words.length > 26) continue;
+      const norm = normalizeForDedup(sentence);
+      if (annSnippetSet.some((a) => a && (a.includes(norm) || norm.includes(a)))) continue;
+      if (PUNCHLINE_SIGNAL_REGEX.test(sentence)) {
+        punchlineCandidates.push({
+          exactQuote: sentence,
+          cleanedCaption: polishSentence(sentence),
+          elapsedFormatted: elapsed,
+          confidence: 0.86,
+        });
+      }
+    }
+  }
+
+  // 3. Extractive Sermon Key Points & Summary
+  const teachingSentences: Array<{ text: string; score: number }> = [];
   for (const rawLine of fullTexts) {
     const parts = rawLine.split(/(?<=[.!?])\s+/).map((p) => p.trim());
     for (const part of parts) {
@@ -406,7 +601,6 @@ export function runOfflineTranscriptAnalysis(
     }
   }
 
-  // Fallback if few sentences passed high score
   if (keyPoints.length === 0 && fullTexts.length > 0) {
     for (const line of fullTexts) {
       if (line.split(/\s+/).length >= 6 && !isNearDuplicate(line, keyPoints)) {
@@ -416,7 +610,6 @@ export function runOfflineTranscriptAnalysis(
     }
   }
 
-  // Extract top recurring theological keywords for centralTheme
   const stopWords = new Set([
     'the','and','that','this','with','from','have','your','they','their','there','what','when','where','which','will','would','could','should','about','into','than','then','them','been','were','being','also','just','like','more','some','very','only','because','after','before','over','under','between','through','during','without','within','people','today','church','going','want','know','think','make','look','come','take','give','said','says','tell','told','here','every','many','much','such','must','need','does','dont','cant','wont','lets','okay','amen','chapter','verse','verses','book','open','turn','read','word','words','bible','scripture',
   ]);
@@ -438,72 +631,34 @@ export function runOfflineTranscriptAnalysis(
       ? `${topTerms.slice(0, 3).join(', ')} in the Word`
       : session.title || 'Live Sermon Message';
 
+  const fallbackExcerpt = fullTexts
+    .slice(0, 2)
+    .map((t) => polishSentence(t))
+    .filter(Boolean)
+    .join(' ');
+
   const summary =
     keyPoints.length > 0
-      ? `Based on ${lines.length} saved transcript lines, the message centers on ${centralTheme.toLowerCase()}. ${keyPoints
+      ? `The message centers on ${centralTheme.toLowerCase()}. ${keyPoints
           .slice(0, 2)
           .join(' ')}`
-      : lines.length > 0
-      ? `Captured ${lines.length} transcript lines (${session.wordCount} words) from ${session.speaker}.`
-      : 'No saved transcript text yet. Start listening to automatically save and analyze the service transcript.';
+      : fallbackExcerpt
+      ? fallbackExcerpt
+      : 'Start listening to capture and summarize the service message.';
 
-  const draftedAnnouncements = convertToAnnouncementItems(rawAnnCandidates, session.id);
+  const draftedAnnouncements = convertToAnnouncementItems(rawAnnCandidates, session.id, session.serviceDate);
+  const punchlines = convertToPunchlines(punchlineCandidates);
 
   return {
     analyzedAt: now,
-    engineUsed: 'Offline Local Analyst (Extractive + Implicit Announcement Engine)',
+    engineUsed: 'Lightweight Offline Extractive Analyst',
     lineCountAnalyzed: lines.length,
     summary,
     centralTheme,
     keyPoints,
+    punchlines,
     draftedAnnouncements,
   };
-}
-
-async function tryOllamaTranscriptAnalysis(
-  session: SavedTranscriptSession,
-  transcriptBlock: string
-): Promise<SavedTranscriptAnalysis | null> {
-  const ollamaUrl = (process.env.OLLAMA_URL || 'http://127.0.0.1:11434').replace(/\/$/, '');
-  const ollamaModel = process.env.OLLAMA_MODEL || 'llama3.2';
-
-  try {
-    const resp = await fetch(`${ollamaUrl}/api/chat`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      signal: AbortSignal.timeout(10_000),
-      body: JSON.stringify({
-        model: ollamaModel,
-        stream: false,
-        format: 'json',
-        messages: [
-          { role: 'system', content: DEDICATED_ANALYST_SYSTEM_INSTRUCTION },
-          {
-            role: 'user',
-            content: `Analyze this saved church service transcript and return JSON with keys: centralTheme (string), summary (string), keyPoints (string[]), announcements (array of {title, draftCopy, dateText, timeText, venue, organizer, targetGroup, isImplicit, confidence, sourceExcerpt}).\n\nTRANSCRIPT:\n${transcriptBlock}`,
-          },
-        ],
-      }),
-    });
-    if (!resp.ok) return null;
-    const data = (await resp.json()) as { message?: { content?: string } };
-    const raw = (data.message?.content || '').trim();
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as AnalystAiJsonOutput;
-    return {
-      analyzedAt: new Date().toISOString(),
-      engineUsed: `Local Offline AI (Ollama · ${ollamaModel})`,
-      lineCountAnalyzed: session.lines.length,
-      summary: (parsed.summary || '').trim() || 'Summary generated from saved transcript.',
-      centralTheme: (parsed.centralTheme || '').trim() || session.title,
-      keyPoints: Array.isArray(parsed.keyPoints)
-        ? parsed.keyPoints.map((k) => String(k).trim()).filter(Boolean).slice(0, 12)
-        : [],
-      draftedAnnouncements: convertToAnnouncementItems(parsed.announcements, session.id),
-    };
-  } catch {
-    return null;
-  }
 }
 
 async function tryGeminiTranscriptAnalysis(
@@ -516,17 +671,18 @@ async function tryGeminiTranscriptAnalysis(
     const interaction = await withTimeout(
       ai.interactions.create(
         {
-          model: 'gemini-helium',
+          model: 'gemini-4-hydrogen',
           system_instruction: DEDICATED_ANALYST_SYSTEM_INSTRUCTION,
-          input: `Service Session: "${session.title}" | Speaker: ${session.speaker} | Date: ${session.serviceDate} | Total Saved Lines: ${session.lines.length}
+          input: `Service Session: "${session.title}" | Speaker: ${session.speaker} | Current Service Date: ${session.serviceDate} | Total Saved Lines: ${session.lines.length}
 
-FULL SAVED TRANSCRIPTION LOG:
+TIMESTAMPED SAVED TRANSCRIPTION LOG:
 ${transcriptBlock}
 
-Produce:
-1. centralTheme & executive summary of the message.
-2. keyPoints: crisp, standalone sermon takeaways.
-3. announcements: EVERY explicit OR implicit church announcement, schedule reminder, meeting, rehearsal, fasting/prayer week, or event mentioned anywhere in the transcript, drafted into warm, ready-to-project announcement copy.`,
+Produce JSON with:
+1. centralTheme & running summary of the sermon so far.
+2. keyPoints: chronological structured outline takeaways (no duplicates).
+3. punchlines: exact faithful pastor quotes/declarations with their [HH:MM:SS] timestamp & polished caption.
+4. announcements: EVERY explicit OR implicit church announcement, schedule reminder, meeting, rehearsal, fasting/prayer week, or event mentioned anywhere in the transcript, with clean broadcastTitle & resolved dates.`,
           generation_config: { thinking_level: 'low' },
           store: false,
           response_format: {
@@ -538,20 +694,21 @@ Produce:
         { timeout: 18_000 }
       ),
       20_000,
-      'Dedicated transcript summary & implicit announcement AI'
+      'Agent 3 Sermon & Announcement Analyst (Gemini 4 Hydrogen)'
     );
 
     const parsed = JSON.parse(interaction.output_text?.trim() || '{}') as AnalystAiJsonOutput;
     return {
       analyzedAt: new Date().toISOString(),
-      engineUsed: 'Gemini Dedicated Analyst (gemini-helium)',
+      engineUsed: 'Agent 3 Cloud Analyst (Gemini 4 Hydrogen)',
       lineCountAnalyzed: session.lines.length,
-      summary: (parsed.summary || '').trim() || 'Summary generated from saved transcript.',
+      summary: stripSummaryMetaPrefix(parsed.summary || ''),
       centralTheme: (parsed.centralTheme || '').trim() || session.title,
       keyPoints: Array.isArray(parsed.keyPoints)
         ? parsed.keyPoints.map((k) => String(k).trim()).filter(Boolean).slice(0, 12)
         : [],
-      draftedAnnouncements: convertToAnnouncementItems(parsed.announcements, session.id),
+      punchlines: convertToPunchlines(parsed.punchlines),
+      draftedAnnouncements: convertToAnnouncementItems(parsed.announcements, session.id, session.serviceDate),
     };
   } catch {
     return null;
@@ -581,7 +738,7 @@ async function tryOpenAiTranscriptAnalysis(
           { role: 'system', content: DEDICATED_ANALYST_SYSTEM_INSTRUCTION },
           {
             role: 'user',
-            content: `Return JSON with keys centralTheme, summary, keyPoints (string[]), announcements (array of {title, draftCopy, dateText, timeText, venue, organizer, targetGroup, isImplicit, confidence, sourceExcerpt}).\n\nSAVED TRANSCRIPT:\n${transcriptBlock}`,
+            content: `Current Service Date: ${session.serviceDate}. Return JSON with keys centralTheme, summary, keyPoints (string[]), punchlines (array of {exactQuote, cleanedCaption, elapsedFormatted, confidence, associatedScripture}), announcements (array of {title, broadcastTitle, draftCopy, dateText, rawDatePhrase, timeText, venue, organizer, targetGroup, isImplicit, confidence, uncertainFields, sourceExcerpt}).\n\nSAVED TRANSCRIPT:\n${transcriptBlock}`,
           },
         ],
       }),
@@ -593,14 +750,47 @@ async function tryOpenAiTranscriptAnalysis(
     const parsed = JSON.parse(raw) as AnalystAiJsonOutput;
     return {
       analyzedAt: new Date().toISOString(),
-      engineUsed: 'OpenAI Dedicated Analyst (gpt-4o-mini)',
+      engineUsed: 'Agent 3 Cloud Analyst (OpenAI GPT-4o Mini)',
       lineCountAnalyzed: session.lines.length,
-      summary: (parsed.summary || '').trim() || 'Summary generated from saved transcript.',
+      summary: stripSummaryMetaPrefix(parsed.summary || ''),
       centralTheme: (parsed.centralTheme || '').trim() || session.title,
       keyPoints: Array.isArray(parsed.keyPoints)
         ? parsed.keyPoints.map((k) => String(k).trim()).filter(Boolean).slice(0, 12)
         : [],
-      draftedAnnouncements: convertToAnnouncementItems(parsed.announcements, session.id),
+      punchlines: convertToPunchlines(parsed.punchlines),
+      draftedAnnouncements: convertToAnnouncementItems(parsed.announcements, session.id, session.serviceDate),
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function tryUniversalVaultTranscriptAnalysis(
+  session: SavedTranscriptSession,
+  transcriptBlock: string
+): Promise<SavedTranscriptAnalysis | null> {
+  try {
+    const res = await invokeUniversalText({
+      fn: 'sermon_analysis',
+      systemPrompt: DEDICATED_ANALYST_SYSTEM_INSTRUCTION,
+      userPrompt: `Current Service Date: ${session.serviceDate}. Return JSON with keys centralTheme, summary, keyPoints (string[]), punchlines (array of {exactQuote, cleanedCaption, elapsedFormatted, confidence, associatedScripture}), announcements (array of {title, broadcastTitle, draftCopy, dateText, rawDatePhrase, timeText, venue, organizer, targetGroup, isImplicit, confidence, uncertainFields, sourceExcerpt}).\n\nSAVED TRANSCRIPT:\n${transcriptBlock}`,
+      jsonMode: true,
+      maxTokens: 1600,
+    });
+    if (!res.ok || !res.text) return null;
+    const jsonMatch = res.text.match(/\{[\s\S]*\}/);
+    const parsed = JSON.parse(jsonMatch ? jsonMatch[0] : res.text) as AnalystAiJsonOutput;
+    return {
+      analyzedAt: new Date().toISOString(),
+      engineUsed: `Universal AI (${res.keyLabel || res.providerId} · ${res.modelId})`,
+      lineCountAnalyzed: session.lines.length,
+      summary: stripSummaryMetaPrefix(parsed.summary || ''),
+      centralTheme: (parsed.centralTheme || '').trim() || session.title,
+      keyPoints: Array.isArray(parsed.keyPoints)
+        ? parsed.keyPoints.map((k) => String(k).trim()).filter(Boolean).slice(0, 12)
+        : [],
+      punchlines: convertToPunchlines(parsed.punchlines),
+      draftedAnnouncements: convertToAnnouncementItems(parsed.announcements, session.id, session.serviceDate),
     };
   } catch {
     return null;
@@ -608,65 +798,105 @@ async function tryOpenAiTranscriptAnalysis(
 }
 
 /**
- * Main entry point for the Dedicated Summary, Key Points & Implicit Announcement AI.
- * Supports:
- * - 'auto': tries Online API (Gemini -> OpenAI) and seamlessly falls back to Offline Local AI (Ollama -> Extractive/Implicit NLP).
- * - 'online': tries Online API (Gemini -> OpenAI) and returns an explicit error if online API is unavailable.
- * - 'offline': runs 100% locally (Ollama if running -> Deterministic Extractive & Implicit Church Announcement AI).
+ * Main entry point for Agent 3: Periodic Sermon Intelligence, Punchlines & Contextual Announcements.
+ * Cloud-first (Universal Vault -> Gemini 4 Hydrogen -> OpenAI GPT-4o Mini) with zero-weight deterministic offline fallback.
  */
 export async function analyzeSavedTranscriptSession(
   session: SavedTranscriptSession,
   mode: TranscriptAnalystMode = 'auto'
 ): Promise<{ ok: true; analysis: SavedTranscriptAnalysis } | { ok: false; error: string }> {
+  agentEventBus.emit('sermon.analysis.started', {
+    sessionId: session.id,
+    lineCount: session.lines?.length || 0,
+    mode,
+  });
+  agentEventBus.updateAgent('agent3_sermon', {
+    status: 'processing',
+    detail: `Analyzing ${session.lines?.length || 0} saved transcript lines...`,
+  });
+
   if (!session.lines || session.lines.length === 0) {
-    return {
-      ok: true,
-      analysis: {
-        analyzedAt: new Date().toISOString(),
-        engineUsed: mode === 'offline' ? 'Offline Local Analyst' : 'Dedicated Transcript Analyst',
-        lineCountAnalyzed: 0,
-        summary: 'No saved transcript lines yet. Start live listening to capture and analyze the service.',
-        centralTheme: session.title || 'Live Service',
-        keyPoints: [],
-        draftedAnnouncements: [],
-      },
+    const emptyAnalysis: SavedTranscriptAnalysis = {
+      analyzedAt: new Date().toISOString(),
+      engineUsed: mode === 'offline' ? 'Lightweight Offline Analyst' : 'Agent 3 Sermon Analyst',
+      lineCountAnalyzed: 0,
+      summary: 'No saved transcript lines yet. Start live listening to capture and analyze the service.',
+      centralTheme: session.title || 'Live Service',
+      keyPoints: [],
+      punchlines: [],
+      draftedAnnouncements: [],
     };
+    agentEventBus.updateAgent('agent3_sermon', { status: 'idle', detail: 'Awaiting transcript lines' });
+    return { ok: true, analysis: emptyAnalysis };
   }
 
   const transcriptBlock = buildTranscriptBlock(session.lines);
+  let analysis: SavedTranscriptAnalysis | null = null;
 
   if (mode === 'offline') {
-    const ollama = await tryOllamaTranscriptAnalysis(session, transcriptBlock);
-    if (ollama) return { ok: true, analysis: ollama };
-    return { ok: true, analysis: runOfflineTranscriptAnalysis(session) };
-  }
-
-  // Online API path (for both 'online' and 'auto')
-  const gemini = await tryGeminiTranscriptAnalysis(session, transcriptBlock);
-  if (gemini) {
-    // Also merge any high-confidence local implicit announcement missed by online pass if empty
-    if (gemini.draftedAnnouncements.length === 0) {
-      const localCheck = runOfflineTranscriptAnalysis(session);
-      if (localCheck.draftedAnnouncements.length > 0) {
-        gemini.draftedAnnouncements = localCheck.draftedAnnouncements;
+    analysis = runOfflineTranscriptAnalysis(session);
+  } else {
+    const universal = await tryUniversalVaultTranscriptAnalysis(session, transcriptBlock);
+    if (universal) {
+      analysis = universal;
+    } else {
+      const gemini = await tryGeminiTranscriptAnalysis(session, transcriptBlock);
+      if (gemini) {
+        const localCheck = runOfflineTranscriptAnalysis(session);
+        if (gemini.draftedAnnouncements.length === 0 && localCheck.draftedAnnouncements.length > 0) {
+          gemini.draftedAnnouncements = localCheck.draftedAnnouncements;
+        }
+        if ((!gemini.punchlines || gemini.punchlines.length === 0) && localCheck.punchlines && localCheck.punchlines.length > 0) {
+          gemini.punchlines = localCheck.punchlines;
+        }
+        analysis = gemini;
+      } else {
+        const openai = await tryOpenAiTranscriptAnalysis(session, transcriptBlock);
+        if (openai) {
+          analysis = openai;
+        } else if (mode === 'online') {
+          agentEventBus.updateAgent('agent3_sermon', {
+            status: 'error',
+            detail: 'Cloud AI unavailable for Agent 3',
+          });
+          return {
+            ok: false,
+            error:
+              'Cloud AI API is currently unavailable or not configured. Switch Agent 3 mode to Auto or Offline to summarize and draft announcements locally.',
+          };
+        } else {
+          analysis = runOfflineTranscriptAnalysis(session);
+        }
       }
     }
-    return { ok: true, analysis: gemini };
   }
 
-  const openai = await tryOpenAiTranscriptAnalysis(session, transcriptBlock);
-  if (openai) return { ok: true, analysis: openai };
+  agentEventBus.updateAgent('agent3_sermon', {
+    status: 'active',
+    incrementCount: true,
+    activeProvider: analysis.engineUsed,
+    detail: `${analysis.keyPoints.length} points · ${analysis.punchlines?.length || 0} punchlines · ${analysis.draftedAnnouncements.length} announcements`,
+  });
+  agentEventBus.emit('sermon.analysis.completed', {
+    sessionId: session.id,
+    engineUsed: analysis.engineUsed,
+    keyPointsCount: analysis.keyPoints.length,
+    punchlinesCount: analysis.punchlines?.length || 0,
+    announcementsCount: analysis.draftedAnnouncements.length,
+  });
 
-  if (mode === 'online') {
-    return {
-      ok: false,
-      error:
-        'Online AI API is currently unavailable or not configured. Switch the Analyst AI mode to Auto or Offline Local to summarize and draft announcements locally.',
-    };
+  if (analysis.punchlines && analysis.punchlines.length > 0) {
+    agentEventBus.emit('sermon.punchline.detected', {
+      count: analysis.punchlines.length,
+      latest: analysis.punchlines[0].cleanedCaption,
+    });
+  }
+  if (analysis.draftedAnnouncements.length > 0) {
+    agentEventBus.emit('announcement.detected', {
+      count: analysis.draftedAnnouncements.length,
+      titles: analysis.draftedAnnouncements.map((a) => a.broadcastTitle || a.title),
+    });
   }
 
-  // Auto mode seamlessly fails over to Offline Local AI
-  const ollama = await tryOllamaTranscriptAnalysis(session, transcriptBlock);
-  if (ollama) return { ok: true, analysis: ollama };
-  return { ok: true, analysis: runOfflineTranscriptAnalysis(session) };
+  return { ok: true, analysis };
 }

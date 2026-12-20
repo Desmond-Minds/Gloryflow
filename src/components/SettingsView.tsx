@@ -31,10 +31,10 @@ import type {
   VoiceCueRule,
 } from '../../shared/types.ts';
 import '../desktopBridge.ts';
-import { LocalAiUploadCard } from './LocalAiUploadCard.tsx';
 import { MultiModelRegistryCard } from './MultiModelRegistryCard.tsx';
 import { StageDisplaySettingsCard } from './StageDisplaySettingsCard.tsx';
 import { ThemeLibraryBrowser } from './ThemeLibraryBrowser.tsx';
+import { UniversalAiKeyManagerPanel } from './UniversalAiKeyManagerPanel.tsx';
 import { VoiceCueManager } from './VoiceCueManager.tsx';
 
 interface SettingsViewProps {
@@ -409,9 +409,18 @@ export function SettingsView({
   }
 
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-      {/* Left: Hybrid AI Provider Registry & Operating Modes */}
-      <div className="lg:col-span-7 space-y-5">
+    <div className="space-y-5">
+      {/* Dedicated Universal AI Providers, Encrypted API Key Manager & Health Dashboard */}
+      <UniversalAiKeyManagerPanel
+        onKeysChanged={() => {
+          void onReloadEnv();
+          void refreshEnvSummary();
+        }}
+      />
+
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+        {/* Left: Hybrid AI Provider Registry & Operating Modes */}
+        <div className="lg:col-span-7 space-y-5">
         <section className="bg-[#12151D] border border-white/10 rounded-lg p-5 space-y-4">
           <div className="flex items-center justify-between gap-2 border-b border-white/8 pb-3">
             <h2 className="text-sm font-semibold text-white inline-flex items-center gap-2">
@@ -470,13 +479,47 @@ export function SettingsView({
                 actionLabel: 'Get Key →',
               },
               {
-                label: 'Hugging Face (Open-Source FLUX.1 & Qwen2.5)',
+                label: 'Cloudflare Workers AI (Token)',
+                envVar: 'CLOUDFLARE_API_TOKEN',
+                url: 'https://dash.cloudflare.com/profile/api-tokens',
+                configured: providers.some((p) => /cloudflare/i.test(p.provider) && p.configured),
+                note: 'Free-tier Whisper Large-v3-Turbo STT & Workers AI models',
+                actionLabel: 'Get Token →',
+              },
+              {
+                label: 'Cloudflare Account ID',
+                envVar: 'CLOUDFLARE_ACCOUNT_ID',
+                url: 'https://dash.cloudflare.com/',
+                configured: Boolean(
+                  envSummary?.variables.find((v) => v.key === 'CLOUDFLARE_ACCOUNT_ID')?.configured
+                ),
+                note: 'Required alongside CLOUDFLARE_API_TOKEN (Dashboard sidebar)',
+                actionLabel: 'Get ID →',
+              },
+              {
+                label: 'Groq (Ultra-Fast Whisper & Llama)',
+                envVar: 'GROQ_API_KEY',
+                url: 'https://console.groq.com/keys',
+                configured: providers.some((p) => /groq/i.test(p.provider) && p.configured),
+                note: 'Sub-second free-tier Whisper STT & fast sermon analysis',
+                actionLabel: 'Get Key →',
+              },
+              {
+                label: 'Mistral AI (Voxtral & Mistral)',
+                envVar: 'MISTRAL_API_KEY',
+                url: 'https://console.mistral.ai/api-keys/',
+                configured: providers.some((p) => /mistral/i.test(p.provider) && p.configured),
+                note: 'Voxtral speech-to-text & Mistral reasoning models',
+                actionLabel: 'Get Key →',
+              },
+              {
+                label: 'Hugging Face (FLUX.1 & Whisper)',
                 envVar: 'HUGGINGFACE_API_KEY',
                 url: 'https://huggingface.co/settings/tokens',
                 configured: providers.some(
                   (p) => p.provider === 'Hugging Face (Open Source)' && p.configured
                 ),
-                note: 'Open-source image generation & sermon summarizer',
+                note: 'Open-source image generation, Whisper STT & Qwen2.5',
                 actionLabel: 'Get Key →',
               },
               {
@@ -484,7 +527,7 @@ export function SettingsView({
                 envVar: 'OPENAI_API_KEY',
                 url: 'https://platform.openai.com/api-keys',
                 configured: providers.some((p) => p.provider === 'OpenAI' && p.configured),
-                note: 'Optional OpenAI Realtime transcription',
+                note: 'OpenAI Whisper, GPT-4o mini & image generation',
                 actionLabel: 'Get Key →',
               },
               {
@@ -492,7 +535,7 @@ export function SettingsView({
                 envVar: 'DEEPGRAM_API_KEY',
                 url: 'https://console.deepgram.com/',
                 configured: providers.some((p) => p.provider === 'Deepgram' && p.configured),
-                note: 'Optional Nova streaming speech-to-text',
+                note: 'Nova-3 live streaming speech-to-text',
                 actionLabel: 'Get Key →',
               },
               {
@@ -500,32 +543,82 @@ export function SettingsView({
                 envVar: 'ASSEMBLYAI_API_KEY',
                 url: 'https://www.assemblyai.com/app/api-keys',
                 configured: providers.some((p) => p.provider === 'AssemblyAI' && p.configured),
-                note: 'Optional universal streaming speech-to-text',
+                note: 'Universal streaming speech-to-text',
                 actionLabel: 'Get Key →',
               },
               {
-                label: 'Azure AI Speech',
+                label: 'Azure AI Speech (Key)',
                 envVar: 'AZURE_SPEECH_KEY',
                 url: 'https://portal.azure.com/#create/Microsoft.CognitiveServicesSpeechServices',
                 configured: providers.some((p) => p.provider === 'Azure AI Speech' && p.configured),
-                note: 'Optional multilingual church speech profile',
+                note: 'Multilingual church speech profile (pair with Region)',
                 actionLabel: 'Get Key →',
               },
               {
-                label: 'Ollama (Free Local Open-Source Summarizer)',
-                envVar: 'No key · OLLAMA_URL',
-                url: 'https://ollama.com/download',
-                configured: true,
-                note: 'Runs Llama / Qwen locally 100% offline',
-                actionLabel: 'Download →',
+                label: 'Azure Speech Region',
+                envVar: 'AZURE_SPEECH_REGION',
+                url: 'https://learn.microsoft.com/en-us/azure/ai-services/speech-service/regions',
+                configured: Boolean(
+                  envSummary?.variables.find((v) => v.key === 'AZURE_SPEECH_REGION')?.configured
+                ),
+                note: 'Region code for Azure Speech (e.g. eastus, westeurope)',
+                actionLabel: 'Regions →',
               },
               {
-                label: 'Stable Diffusion Forge (Free Local Open-Source Images)',
-                envVar: 'No key · LOCAL_SD_URL',
-                url: 'https://github.com/lllyasviel/stable-diffusion-webui-forge',
-                configured: true,
-                note: 'Optional local AI image backdrops 100% offline',
-                actionLabel: 'Download →',
+                label: 'Anthropic (Claude)',
+                envVar: 'ANTHROPIC_API_KEY',
+                url: 'https://console.anthropic.com/settings/keys',
+                configured: providers.some((p) => /anthropic/i.test(p.provider) && p.configured),
+                note: 'Claude models for scripture & sermon intelligence',
+                actionLabel: 'Get Key →',
+              },
+              {
+                label: 'OpenRouter (Multi-Model Gateway)',
+                envVar: 'OPENROUTER_API_KEY',
+                url: 'https://openrouter.ai/keys',
+                configured: providers.some((p) => /openrouter/i.test(p.provider) && p.configured),
+                note: 'Access 100+ cloud models with one unified key',
+                actionLabel: 'Get Key →',
+              },
+              {
+                label: 'DeepSeek',
+                envVar: 'DEEPSEEK_API_KEY',
+                url: 'https://platform.deepseek.com/api_keys',
+                configured: providers.some((p) => /deepseek/i.test(p.provider) && p.configured),
+                note: 'Cost-efficient DeepSeek reasoning & summarization',
+                actionLabel: 'Get Key →',
+              },
+              {
+                label: 'Together AI',
+                envVar: 'TOGETHER_API_KEY',
+                url: 'https://api.together.xyz/settings/api-keys',
+                configured: providers.some((p) => /together/i.test(p.provider) && p.configured),
+                note: 'Fast open-weights Llama & Mixtral cloud hosting',
+                actionLabel: 'Get Key →',
+              },
+              {
+                label: 'Fireworks AI',
+                envVar: 'FIREWORKS_API_KEY',
+                url: 'https://fireworks.ai/account/api-keys',
+                configured: providers.some((p) => /fireworks/i.test(p.provider) && p.configured),
+                note: 'Low-latency serverless inference & audio models',
+                actionLabel: 'Get Key →',
+              },
+              {
+                label: 'xAI (Grok)',
+                envVar: 'XAI_API_KEY',
+                url: 'https://console.x.ai/',
+                configured: providers.some((p) => /\bxai\b/i.test(p.provider) && p.configured),
+                note: 'Grok cloud reasoning models',
+                actionLabel: 'Get Key →',
+              },
+              {
+                label: 'Perplexity',
+                envVar: 'PERPLEXITY_API_KEY',
+                url: 'https://www.perplexity.ai/settings/api',
+                configured: providers.some((p) => /perplexity/i.test(p.provider) && p.configured),
+                note: 'Sonar search-grounded assistant models',
+                actionLabel: 'Get Key →',
               },
             ];
 
@@ -533,7 +626,7 @@ export function SettingsView({
               <div className="bg-[#0B0D11] border border-[#D4A853]/30 rounded-md p-3.5 text-xs text-neutral-300 space-y-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <p className="font-semibold text-[#D4A853]">
-                    API Key &amp; Open-Source Local AI Links (Built-In Offline Engines Included)
+                    Cloud AI API Keys &amp; Direct Provider Links
                   </p>
                   <span className="text-[11px] text-neutral-400">
                     {isDesktopApp ? 'Desktop .env: ' : 'Local .env: '}
@@ -548,7 +641,7 @@ export function SettingsView({
                   </span>
                 </div>
                 <p className="text-[11px] text-neutral-400 leading-relaxed">
-                  Built-in Offline Sanctuary Art, Extractive Sermon Summarization, offline Bibles, 9,572 hymns &amp; SS&amp;S, Bible quote detection, and Dual-Stage Offline Whisper work immediately with zero keys. To add cloud API keys securely: in <span className="text-neutral-200">web preview</span>, paste them into <span className="text-neutral-200">Settings → Secrets</span>; in the <span className="text-neutral-200">Windows desktop app</span>, click <span className="text-neutral-200">Open .env in Notepad</span>, paste each key after <span className="font-mono text-neutral-200">=</span>, save, and click <span className="text-neutral-200">Reload Config</span> (no restart needed).
+                  Offline Bibles, 9,572 hymns &amp; SS&amp;S, Bible quote detection, and your uploaded offline models work immediately with zero keys. To add cloud API keys securely: in <span className="text-neutral-200">web preview</span>, paste them into <span className="text-neutral-200">Settings → Secrets</span>; in the <span className="text-neutral-200">Windows desktop app</span>, click <span className="text-neutral-200">Open .env in Notepad</span>, paste each key after <span className="font-mono text-neutral-200">=</span>, save, and click <span className="text-neutral-200">Reload Config</span> (no restart needed).
                 </p>
                 <div className="flex flex-wrap items-center gap-2 pt-0.5">
                   {isDesktopApp && (
@@ -622,8 +715,8 @@ export function SettingsView({
                 {envStatus && <p className="text-[11px] text-emerald-400">{envStatus}</p>}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
                   {providerKeyGuides.map((g) => {
-                    const isKeyVar = g.envVar.includes('_KEY');
-                    const statusEntry = isKeyVar
+                    const isEnvVar = /^[A-Z0-9_]+$/.test(g.envVar);
+                    const statusEntry = isEnvVar
                       ? envSummary?.variables.find((v) => v.key === g.envVar)
                       : undefined;
                     const isConfigured = statusEntry ? statusEntry.configured : g.configured;
@@ -640,13 +733,13 @@ export function SettingsView({
                                 isConfigured ? 'text-emerald-400' : 'text-neutral-500'
                               }`}
                             >
-                              ({isKeyVar ? (isConfigured ? 'Configured' : 'Not set') : g.envVar})
+                              ({isEnvVar ? (isConfigured ? 'Configured' : 'Not set') : g.envVar})
                             </span>
                           </p>
                           <p className="text-[10px] text-neutral-400 truncate">{g.note}</p>
                         </div>
                         <div className="flex items-center gap-1.5 shrink-0">
-                          {isKeyVar && (
+                          {isEnvVar && (
                             <button
                               type="button"
                               onClick={() => void handleCopyEnvText(`${g.envVar}=`, g.envVar)}
@@ -759,8 +852,6 @@ export function SettingsView({
           </div>
         </section>
 
-        {/* Local Open-Source AI Models (100% Offline, Free) */}
-        <LocalAiUploadCard isDesktopApp={isDesktopApp} refreshTrigger={localAiRefreshTick} />
 
         {/* Multi-Model Registry, Failover Supervisor & Projection Thresholds */}
         <MultiModelRegistryCard
@@ -1086,9 +1177,9 @@ export function SettingsView({
         </section>
 
         <section className="bg-[#12151D] border border-[#D4A853]/30 rounded-lg p-5 space-y-2.5">
-          <h4 className="text-xs font-semibold text-white">Standalone Windows Desktop (.exe) Builder (~28 MB Bundle → ~1.7 GB Dual-Stage Offline .exe)</h4>
+          <h4 className="text-xs font-semibold text-white">Standalone Windows Desktop (.exe) Builder</h4>
           <p className="text-[11px] text-neutral-400 leading-relaxed">
-            Includes the full app, 20 complete 66-book offline Bibles, offline hymnal library, and <span className="text-neutral-200">desktop/build-windows-exe.ps1</span>. Building on GitHub or Windows bundles Dual-Stage Offline Whisper — <span className="text-neutral-200">faster-whisper-large-v3-turbo</span> (~1.62 GB, 99-language accent-sensitive refinement, with automatic fallback to <span className="text-neutral-200">medium</span>) plus <span className="text-neutral-200">faster-whisper-base</span> (~145 MB, 220ms live interim captions) — into the standalone <span className="text-neutral-200">.exe</span> installer.
+            Includes the full GLORYFLOW AI broadcast workspace, complete 66-book offline Bibles, offline hymnal library, cloud AI transcription &amp; failover engines, and <span className="text-neutral-200">desktop/build-windows-exe.ps1</span>. Lightweight offline models can be uploaded and assigned manually anytime inside Settings.
           </p>
           <button
             type="button"
@@ -1101,6 +1192,7 @@ export function SettingsView({
           </button>
           {bundleStatus && <p className="text-[11px] text-[#D4A853]">{bundleStatus}</p>}
         </section>
+      </div>
       </div>
     </div>
   );

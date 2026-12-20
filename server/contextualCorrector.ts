@@ -1,5 +1,4 @@
 import type { ContextualCorrectionResult } from '../shared/types.ts';
-import { getResourceHealthSnapshot } from './offlineModelRegistry.ts';
 
 /**
  * Built-in deterministic Nigerian-English / sermon ASR homophone & biblical name corrector.
@@ -104,105 +103,13 @@ export function runDeterministicContextualCorrection(
 }
 
 /**
- * Optional async contextual verification via local Ollama (Qwen2.5 / Llama 3.1 / Gemma 3).
- * Skips immediately when Ollama isn't running or system memory pressure is high so live
- * transcription is never blocked or starved.
+ * Lightweight contextual transcript normalization for biblical names and scripture terms.
+ * Built-in Ollama / external offline LLM execution has been removed in favor of
+ * cloud AI providers and user-uploaded offline models.
  */
 export async function runAsyncContextualCorrection(params: {
   text: string;
   contextTail?: string;
-  allowOllama?: boolean;
 }): Promise<ContextualCorrectionResult> {
-  const base = runDeterministicContextualCorrection(params.text);
-  if (!params.allowOllama) return base;
-
-  const health = getResourceHealthSnapshot();
-  if (health.backgroundThrottled) {
-    return base;
-  }
-
-  const ollamaUrl = (process.env.OLLAMA_URL || 'http://127.0.0.1:11434').replace(/\/+$/, '');
-  const model = (process.env.OLLAMA_MODEL || 'qwen2.5:7b').trim();
-
-  try {
-    const ping = await fetch(`${ollamaUrl}/api/tags`, {
-      signal: AbortSignal.timeout(450),
-    });
-    if (!ping.ok) return base;
-    const tags = (await ping.json()) as { models?: Array<{ name: string }> };
-    const names = (tags.models || []).map((m) => m.name).filter(Boolean);
-    if (names.length === 0) return base;
-    const chosen = names.find((n) => n === model || n.startsWith(model.split(':')[0])) || names[0];
-
-    const prompt = [
-      'You are an offline sermon transcript proofreader for Nigerian/African English church preaching.',
-      'Fix ONLY obvious speech-recognition errors in biblical names, homophones, and scripture terms.',
-      'Do NOT paraphrase or invent words the preacher did not say.',
-      'Respond with JSON only: {"correctedText":"...","reason":"...","confidence":0.0-1.0,"classification":"verbatim_quote|paraphrase|reference|discussion|general_speech","scriptureHint":""}',
-      params.contextTail ? `Previous context: ${params.contextTail.slice(-300)}` : '',
-      `Transcript segment: ${base.correctedText}`,
-    ]
-      .filter(Boolean)
-      .join('\n');
-
-    const resp = await fetch(`${ollamaUrl}/api/chat`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      signal: AbortSignal.timeout(4500),
-      body: JSON.stringify({
-        model: chosen,
-        stream: false,
-        format: 'json',
-        options: { temperature: 0.0, num_predict: 160 },
-        messages: [{ role: 'user', content: prompt }],
-      }),
-    });
-    if (!resp.ok) return base;
-    const data = (await resp.json()) as { message?: { content?: string } };
-    const raw = data.message?.content || '{}';
-    const match = raw.match(/\{[\s\S]*\}/);
-    const parsed = JSON.parse(match ? match[0] : raw) as Partial<ContextualCorrectionResult>;
-    const candidate = typeof parsed.correctedText === 'string' ? parsed.correctedText.trim() : '';
-
-    // Safety guard: reject hallucinated expansions (>35% length jump)
-    if (
-      !candidate ||
-      candidate.length > Math.max(base.correctedText.length * 1.35, base.correctedText.length + 25) ||
-      candidate.length < base.correctedText.length * 0.65
-    ) {
-      return base;
-    }
-
-    const validClasses = new Set([
-      'verbatim_quote',
-      'paraphrase',
-      'reference',
-      'discussion',
-      'general_speech',
-    ]);
-    return {
-      originalText: base.originalText,
-      correctedText: candidate,
-      changed: candidate !== base.originalText,
-      confidence:
-        typeof parsed.confidence === 'number' && Number.isFinite(parsed.confidence)
-          ? Math.max(0.5, Math.min(0.99, parsed.confidence))
-          : 0.9,
-      reason:
-        typeof parsed.reason === 'string' && parsed.reason.trim()
-          ? parsed.reason.trim().slice(0, 140)
-          : base.reason,
-      scriptureHint:
-        typeof parsed.scriptureHint === 'string' && parsed.scriptureHint.trim()
-          ? parsed.scriptureHint.trim().slice(0, 60)
-          : base.scriptureHint,
-      classification:
-        parsed.classification && validClasses.has(parsed.classification)
-          ? parsed.classification
-          : base.classification,
-      engineUsed: `ollama:${chosen}`,
-    };
-  } catch {
-    return base;
-  }
+  return runDeterministicContextualCorrection(params.text);
 }

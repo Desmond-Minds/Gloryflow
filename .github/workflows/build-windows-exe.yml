@@ -12,9 +12,9 @@ permissions:
 
 jobs:
   build-windows-exe:
-    name: Build Standalone Windows .exe (~1.7 GB Dual-Stage Offline Whisper)
+    name: Build Lightweight Cloud-First Windows .exe
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 25
 
     steps:
       - name: Checkout GLORYFLOW AI repository
@@ -24,11 +24,6 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '22'
-
-      - name: Setup Python 3.11
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
 
       - name: Install npm dependencies & build frontend + server
         shell: pwsh
@@ -40,27 +35,6 @@ jobs:
           New-Item -ItemType Directory -Force -Path "dist-server" | Out-Null
           npx --yes esbuild server.ts --bundle --platform=node --format=esm --outfile=dist-server/server.mjs --packages=external
           if ($LASTEXITCODE -ne 0) { throw "esbuild server bundle failed" }
-
-      - name: Install Python Whisper engine & download dual-stage offline models (~1.7 GB)
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force -Path "desktop/models/faster-whisper-base" | Out-Null
-          New-Item -ItemType Directory -Force -Path "desktop/models/faster-whisper-large-v3-turbo" | Out-Null
-          New-Item -ItemType Directory -Force -Path "desktop/sidecar-bin" | Out-Null
-          python -m pip install --no-cache-dir --upgrade pip
-          if ($LASTEXITCODE -ne 0) { throw "pip upgrade failed" }
-          python -m pip install --no-cache-dir "faster-whisper>=1.1.0" vosk websockets numpy huggingface_hub pyinstaller
-          if ($LASTEXITCODE -ne 0) { throw "pip install failed" }
-          python desktop/download-whisper-models.py
-          if ($LASTEXITCODE -ne 0) { throw "whisper model download failed" }
-          Remove-Item -Recurse -Force "$env:USERPROFILE\.cache\huggingface" -ErrorAction SilentlyContinue
-
-      - name: Compile standalone offline Whisper + Vosk sidecar (.exe)
-        shell: pwsh
-        run: |
-          python -m PyInstaller --noconfirm --onedir --collect-all faster_whisper --collect-all ctranslate2 --collect-all vosk --hidden-import vosk --exclude-module tkinter --exclude-module matplotlib --exclude-module scipy --exclude-module PIL --exclude-module pytest --distpath "desktop/sidecar-bin" --name "whisper-sidecar" "desktop/whisper-sidecar.py"
-          if ($LASTEXITCODE -ne 0) { throw "PyInstaller build failed" }
-          Remove-Item -Recurse -Force "build" -ErrorAction SilentlyContinue
 
       - name: Package GLORYFLOW-AI-Windows-Setup.exe
         shell: pwsh

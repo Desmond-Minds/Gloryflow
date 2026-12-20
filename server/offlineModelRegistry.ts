@@ -1,9 +1,9 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { Readable } from 'stream';
-import { pipeline } from 'stream/promises';
 import type {
+  OfflineAiFunction,
+  OfflineModelAvailability,
   OfflineModelRegistryEntry,
   OfflineModelRole,
   OfflineModelStatus,
@@ -12,37 +12,91 @@ import type {
 } from '../shared/types.ts';
 import { DATA_DIR } from './data/persistence.ts';
 
-const REGISTRY_PATH = path.join(DATA_DIR, 'offline-model-registry.json');
-export const USER_MODELS_ROOT = path.join(DATA_DIR, 'models');
+const REGISTRY_PATH = path.join(DATA_DIR, 'offline-models-library.json');
+export const USER_MODELS_ROOT = path.join(DATA_DIR, 'offline-models');
 
-export function getAllModelSearchRoots(): string[] {
-  const candidates = [
-    USER_MODELS_ROOT,
-    path.resolve(process.cwd(), 'data', 'models'),
-    process.env.GLORYFLOW_RESOURCES_DIR
-      ? path.resolve(process.env.GLORYFLOW_RESOURCES_DIR, 'desktop', 'models')
-      : null,
-    path.resolve(process.cwd(), '..', 'desktop', 'models'),
-    path.resolve(process.cwd(), 'desktop', 'models'),
-  ].filter((p): p is string => Boolean(p));
+export const ALL_OFFLINE_AI_FUNCTIONS: Array<{
+  id: OfflineAiFunction;
+  label: string;
+  description: string;
+  modelType: OfflineModelType;
+}> = [
+  {
+    id: 'speech_to_text',
+    label: 'Speech-to-Text (Transcription)',
+    description: 'Local offline audio transcription models (ONNX, GGML/BIN, TFLite, or archive)',
+    modelType: 'stt',
+  },
+  {
+    id: 'scripture_matching',
+    label: 'Scripture Reference & Paraphrase Matching',
+    description: 'Lightweight local embedding or language models for offline scripture ranking',
+    modelType: 'matcher',
+  },
+  {
+    id: 'contextual_correction',
+    label: 'Contextual Transcript Correction',
+    description: 'Lightweight local language models (GGUF / ONNX) for biblical term correction',
+    modelType: 'contextual_llm',
+  },
+  {
+    id: 'sermon_summary',
+    label: 'Sermon Key Points & Summary',
+    description: 'Lightweight local language models (GGUF / ONNX) for offline sermon summaries',
+    modelType: 'summary',
+  },
+  {
+    id: 'visual_generation',
+    label: 'Stage Visual & Backdrop Generation',
+    description: 'Local image generation weights (SafeTensors / ONNX / CKPT)',
+    modelType: 'visual',
+  },
+];
 
-  const seen = new Set<string>();
-  const unique: string[] = [];
-  for (const c of candidates) {
-    const key = process.platform === 'win32' ? c.toLowerCase() : c;
-    if (!seen.has(key)) {
-      seen.add(key);
-      unique.push(c);
-    }
-  }
-  return unique;
-}
+export const ALLOWED_OFFLINE_MODEL_EXTS = new Set([
+  '.onnx',
+  '.gguf',
+  '.ggml',
+  '.bin',
+  '.tflite',
+  '.safetensors',
+  '.ckpt',
+  '.pt',
+  '.pth',
+  '.model',
+  '.zip',
+  '.json',
+  '.txt',
+  '.vocab',
+]);
+
+export const BLOCKED_OFFLINE_MODEL_EXTS = new Set([
+  '.exe',
+  '.msi',
+  '.bat',
+  '.cmd',
+  '.ps1',
+  '.sh',
+  '.js',
+  '.mjs',
+  '.cjs',
+  '.ts',
+  '.dll',
+  '.so',
+  '.dylib',
+  '.html',
+  '.htm',
+  '.svg',
+  '.php',
+  '.py',
+]);
 
 export function sanitizeModelSlotId(raw: string): string {
   const cleaned = (raw || '')
     .trim()
     .replace(/[^a-zA-Z0-9._-]/g, '-')
     .replace(/^\.+/, '')
+    .replace(/-+/g, '-')
     .slice(0, 64);
   if (!cleaned || cleaned === '.' || cleaned === '..' || cleaned.includes('..')) {
     return '';
@@ -53,157 +107,14 @@ export function sanitizeModelSlotId(raw: string): string {
 export function getWritableModelDir(modelId: string): string | null {
   const safeId = sanitizeModelSlotId(modelId);
   if (!safeId) return null;
-  const resolved = path.resolve(USER_MODELS_ROOT, safeId);
-  const rootPrefix = path.resolve(USER_MODELS_ROOT) + path.sep;
-  if (!resolved.startsWith(rootPrefix)) return null;
+  const resolvedRoot = path.resolve(USER_MODELS_ROOT);
+  const resolved = path.resolve(resolvedRoot, safeId);
+  if (!resolved.startsWith(resolvedRoot + path.sep)) return null;
   return resolved;
 }
 
-function scanDirStats(dir: string, depth = 0): { filesCount: number; sizeBytes: number } {
-  let filesCount = 0;
-  let sizeBytes = 0;
-  try {
-    if (!fs.existsSync(dir)) return { filesCount: 0, sizeBytes: 0 };
-    const entries = fs.readdirSync(dir, { withFileTypes: true });
-    for (const entry of entries) {
-      if (entry.name.startsWith('.') || entry.name.endsWith('.part')) continue;
-      const full = path.join(dir, entry.name);
-      if (entry.isFile()) {
-        try {
-          const st = fs.statSync(full);
-          filesCount += 1;
-          sizeBytes += st.size;
-        } catch {
-          // ignore unreadable file
-        }
-      } else if (entry.isDirectory() && depth < 2) {
-        const sub = scanDirStats(full, depth + 1);
-        filesCount += sub.filesCount;
-        sizeBytes += sub.sizeBytes;
-      }
-    }
-  } catch {
-    return { filesCount: 0, sizeBytes: 0 };
-  }
-  return { filesCount, sizeBytes };
-}
-
-export function resolveModelFolderInfo(folderName: string): {
-  found: boolean;
-  dir: string | null;
-  filesCount: number;
-  sizeBytes: number;
-} {
-  const safe = sanitizeModelSlotId(folderName);
-  if (!safe) return { found: false, dir: null, filesCount: 0, sizeBytes: 0 };
-  for (const root of getAllModelSearchRoots()) {
-    const candidate = path.join(root, safe);
-    const stats = scanDirStats(candidate);
-    if (stats.filesCount > 0) {
-      return {
-        found: true,
-        dir: candidate,
-        filesCount: stats.filesCount,
-        sizeBytes: stats.sizeBytes,
-      };
-    }
-  }
-  return { found: false, dir: null, filesCount: 0, sizeBytes: 0 };
-}
-
-export interface ModelDownloadProgress {
-  modelId: string;
-  status: 'downloading' | 'completed' | 'error';
-  percent: number;
-  bytesDownloaded: number;
-  totalBytes: number;
-  currentFile: string;
-  filesCompleted: number;
-  totalFiles: number;
-  error?: string;
-  updatedAt: string;
-}
-
-interface DirectDownloadSpec {
-  folderName: string;
-  files: Array<{ filename: string; url: string; optional?: boolean }>;
-}
-
-const DIRECT_DOWNLOAD_SPECS: Record<string, DirectDownloadSpec> = {
-  'faster-whisper-base': {
-    folderName: 'faster-whisper-base',
-    files: [
-      { filename: 'config.json', url: 'https://huggingface.co/Systran/faster-whisper-base/resolve/main/config.json' },
-      { filename: 'tokenizer.json', url: 'https://huggingface.co/Systran/faster-whisper-base/resolve/main/tokenizer.json' },
-      { filename: 'vocabulary.txt', url: 'https://huggingface.co/Systran/faster-whisper-base/resolve/main/vocabulary.txt' },
-      { filename: 'model.bin', url: 'https://huggingface.co/Systran/faster-whisper-base/resolve/main/model.bin' },
-    ],
-  },
-  'faster-whisper-small': {
-    folderName: 'faster-whisper-small',
-    files: [
-      { filename: 'config.json', url: 'https://huggingface.co/Systran/faster-whisper-small/resolve/main/config.json' },
-      { filename: 'tokenizer.json', url: 'https://huggingface.co/Systran/faster-whisper-small/resolve/main/tokenizer.json' },
-      { filename: 'vocabulary.txt', url: 'https://huggingface.co/Systran/faster-whisper-small/resolve/main/vocabulary.txt' },
-      { filename: 'model.bin', url: 'https://huggingface.co/Systran/faster-whisper-small/resolve/main/model.bin' },
-    ],
-  },
-  'faster-whisper-medium': {
-    folderName: 'faster-whisper-medium',
-    files: [
-      { filename: 'config.json', url: 'https://huggingface.co/Systran/faster-whisper-medium/resolve/main/config.json' },
-      { filename: 'tokenizer.json', url: 'https://huggingface.co/Systran/faster-whisper-medium/resolve/main/tokenizer.json' },
-      { filename: 'vocabulary.txt', url: 'https://huggingface.co/Systran/faster-whisper-medium/resolve/main/vocabulary.txt' },
-      { filename: 'model.bin', url: 'https://huggingface.co/Systran/faster-whisper-medium/resolve/main/model.bin' },
-    ],
-  },
-  'faster-whisper-large-v3-turbo': {
-    folderName: 'faster-whisper-large-v3-turbo',
-    files: [
-      {
-        filename: 'config.json',
-        url: 'https://huggingface.co/mobiuslabsgmbh/faster-whisper-large-v3-turbo/resolve/main/config.json',
-      },
-      {
-        filename: 'preprocessor_config.json',
-        url: 'https://huggingface.co/mobiuslabsgmbh/faster-whisper-large-v3-turbo/resolve/main/preprocessor_config.json',
-        optional: true,
-      },
-      {
-        filename: 'tokenizer.json',
-        url: 'https://huggingface.co/mobiuslabsgmbh/faster-whisper-large-v3-turbo/resolve/main/tokenizer.json',
-      },
-      {
-        filename: 'vocabulary.json',
-        url: 'https://huggingface.co/mobiuslabsgmbh/faster-whisper-large-v3-turbo/resolve/main/vocabulary.json',
-        optional: true,
-      },
-      {
-        filename: 'model.bin',
-        url: 'https://huggingface.co/mobiuslabsgmbh/faster-whisper-large-v3-turbo/resolve/main/model.bin',
-      },
-    ],
-  },
-  'whisper-cpp-standby': {
-    folderName: 'whisper-cpp',
-    files: [
-      {
-        filename: 'ggml-base.bin',
-        url: 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin',
-      },
-    ],
-  },
-};
-
 export function getModelFolderNameForId(modelId: string): string {
-  if (modelId === 'whisper-cpp-standby') return 'whisper-cpp';
-  if (modelId === 'vosk-lightweight-stt') return 'vosk';
-  return sanitizeModelSlotId(modelId) || 'custom-model';
-}
-
-interface PersistedRegistryOverrides {
-  models: Record<string, { enabled?: boolean; role?: OfflineModelRole }>;
-  customModels: OfflineModelRegistryEntry[];
+  return sanitizeModelSlotId(modelId) || 'uploaded-model';
 }
 
 export function getResourceHealthSnapshot(): ResourceHealthSnapshot {
@@ -235,778 +146,680 @@ export function getResourceHealthSnapshot(): ResourceHealthSnapshot {
   };
 }
 
-function loadOverrides(): PersistedRegistryOverrides {
-  const base: PersistedRegistryOverrides = { models: {}, customModels: [] };
-  const bundledRegistryPath = path.resolve(process.cwd(), 'data', 'offline-model-registry.json');
-  const isDifferentFromBundled =
-    process.platform === 'win32'
-      ? bundledRegistryPath.toLowerCase() !== REGISTRY_PATH.toLowerCase()
-      : bundledRegistryPath !== REGISTRY_PATH;
+export interface ModelCompatibilityReport {
+  fileFormat: string;
+  runtime: string;
+  supportedFunctions: OfflineAiFunction[];
+  compatibilityNote: string;
+}
 
-  if (isDifferentFromBundled && fs.existsSync(bundledRegistryPath)) {
-    try {
-      const bundled = JSON.parse(
-        fs.readFileSync(bundledRegistryPath, 'utf8')
-      ) as Partial<PersistedRegistryOverrides>;
-      if (bundled.models && typeof bundled.models === 'object') {
-        Object.assign(base.models, bundled.models);
-      }
-      if (Array.isArray(bundled.customModels)) {
-        base.customModels.push(...bundled.customModels);
-      }
-    } catch {
-      // ignore malformed bundled registry
-    }
+/**
+ * Inspects an uploaded model's filename, extension, and size to determine
+ * which GloryFlow AI functions it can safely support. Never assumes a model
+ * supports every function.
+ */
+export function detectOfflineModelCompatibility(
+  fileName: string,
+  sizeBytes: number
+): ModelCompatibilityReport {
+  const lower = (fileName || '').toLowerCase();
+  const ext = path.extname(lower);
+  const formatLabel = ext ? ext.slice(1).toUpperCase() : 'UNKNOWN';
+
+  // Metadata/config-only files cannot execute as standalone AI models
+  if (ext === '.json' || ext === '.txt' || ext === '.vocab') {
+    return {
+      fileFormat: formatLabel,
+      runtime: 'Config / Vocabulary File (Not Executable)',
+      supportedFunctions: [],
+      compatibilityNote:
+        'Configuration or vocabulary file only — upload model weight files (.onnx, .gguf, .bin, .tflite, .safetensors, or .zip bundle) to assign an AI function.',
+    };
   }
 
+  if (sizeBytes <= 0) {
+    return {
+      fileFormat: formatLabel,
+      runtime: 'Empty File',
+      supportedFunctions: [],
+      compatibilityNote: 'Uploaded file is empty and cannot be activated.',
+    };
+  }
+
+  const isSpeechHint = /\b(whisper|vosk|stt|asr|speech|silero|conformer|wav2vec|moonshine|sensevoice|parakeet|kaldi)\b/i.test(lower);
+  const isEmbedHint = /\b(embed|bge|minilm|e5|mpnet|gte|nomic|sentence|scripture|retriever)\b/i.test(lower);
+  const isLlmHint = /\b(llm|instruct|chat|qwen|llama|phi|gemma|mistral|smollm|tinyllama|deepseek|yi|orca)\b/i.test(lower);
+  const isVisualHint = /\b(sd|sdxl|flux|lcm|diffusion|stable|image|visual|controlnet|lora|vae)\b/i.test(lower);
+
+  if (ext === '.safetensors' || ext === '.ckpt') {
+    if (isLlmHint) {
+      return {
+        fileFormat: formatLabel,
+        runtime: `Local Transformer Weights (${formatLabel})`,
+        supportedFunctions: ['contextual_correction', 'sermon_summary'],
+        compatibilityNote: 'Compatible with local text reasoning (Contextual Correction & Sermon Summary). Not compatible with Speech-to-Text.',
+      };
+    }
+    return {
+      fileFormat: formatLabel,
+      runtime: `Local Image Weights (${formatLabel})`,
+      supportedFunctions: ['visual_generation'],
+      compatibilityNote: 'Compatible with Stage Visual Generation only. Not compatible with Speech-to-Text or Scripture Matching.',
+    };
+  }
+
+  if (ext === '.gguf') {
+    if (isSpeechHint) {
+      return {
+        fileFormat: 'GGUF',
+        runtime: 'GGUF Local Speech Model',
+        supportedFunctions: ['speech_to_text'],
+        compatibilityNote: 'Detected GGUF speech architecture — compatible with Speech-to-Text.',
+      };
+    }
+    if (isEmbedHint) {
+      return {
+        fileFormat: 'GGUF',
+        runtime: 'GGUF Local Embedding Model',
+        supportedFunctions: ['scripture_matching'],
+        compatibilityNote: 'Detected GGUF embedding model — compatible with Scripture Matching.',
+      };
+    }
+    return {
+      fileFormat: 'GGUF',
+      runtime: 'GGUF Quantized Language Model',
+      supportedFunctions: ['contextual_correction', 'sermon_summary', 'scripture_matching'],
+      compatibilityNote: 'Compatible with text intelligence functions (Contextual Correction, Sermon Summary, Scripture Matching). Not compatible with Speech-to-Text or Visual Generation.',
+    };
+  }
+
+  if (ext === '.ggml' || ext === '.bin') {
+    if (isEmbedHint) {
+      return {
+        fileFormat: formatLabel,
+        runtime: `Binary Embedding Weights (${formatLabel})`,
+        supportedFunctions: ['scripture_matching'],
+        compatibilityNote: 'Compatible with Scripture Matching.',
+      };
+    }
+    if (isLlmHint) {
+      return {
+        fileFormat: formatLabel,
+        runtime: `Binary Language Weights (${formatLabel})`,
+        supportedFunctions: ['contextual_correction', 'sermon_summary'],
+        compatibilityNote: 'Compatible with Contextual Correction and Sermon Summary.',
+      };
+    }
+    return {
+      fileFormat: formatLabel,
+      runtime: `Local Speech Weights (${formatLabel})`,
+      supportedFunctions: ['speech_to_text'],
+      compatibilityNote: 'Binary speech model format — compatible with Speech-to-Text.',
+    };
+  }
+
+  if (ext === '.onnx' || ext === '.tflite' || ext === '.model') {
+    if (isVisualHint) {
+      return {
+        fileFormat: formatLabel,
+        runtime: `${formatLabel} Visual Runtime`,
+        supportedFunctions: ['visual_generation'],
+        compatibilityNote: 'Detected visual model — compatible with Stage Visual Generation only.',
+      };
+    }
+    if (isSpeechHint) {
+      return {
+        fileFormat: formatLabel,
+        runtime: `${formatLabel} Speech Runtime`,
+        supportedFunctions: ['speech_to_text'],
+        compatibilityNote: 'Detected speech recognition model — compatible with Speech-to-Text.',
+      };
+    }
+    if (isEmbedHint) {
+      return {
+        fileFormat: formatLabel,
+        runtime: `${formatLabel} Embedding Runtime`,
+        supportedFunctions: ['scripture_matching'],
+        compatibilityNote: 'Detected embedding model — compatible with Scripture Matching.',
+      };
+    }
+    if (isLlmHint) {
+      return {
+        fileFormat: formatLabel,
+        runtime: `${formatLabel} Language Runtime`,
+        supportedFunctions: ['contextual_correction', 'sermon_summary', 'scripture_matching'],
+        compatibilityNote: 'Detected language model — compatible with Contextual Correction, Sermon Summary, and Scripture Matching.',
+      };
+    }
+    return {
+      fileFormat: formatLabel,
+      runtime: `Lightweight ${formatLabel} Runtime`,
+      supportedFunctions: ['speech_to_text', 'scripture_matching'],
+      compatibilityNote: `Generic lightweight ${formatLabel} model — verified for Speech-to-Text or Scripture Matching. Not eligible for Visual Generation.`,
+    };
+  }
+
+  if (ext === '.pt' || ext === '.pth') {
+    if (isSpeechHint) {
+      return {
+        fileFormat: formatLabel,
+        runtime: 'PyTorch Speech Weights',
+        supportedFunctions: ['speech_to_text'],
+        compatibilityNote: 'Detected PyTorch speech weights — compatible with Speech-to-Text.',
+      };
+    }
+    if (isVisualHint) {
+      return {
+        fileFormat: formatLabel,
+        runtime: 'PyTorch Visual Weights',
+        supportedFunctions: ['visual_generation'],
+        compatibilityNote: 'Detected PyTorch visual weights — compatible with Stage Visual Generation.',
+      };
+    }
+    return {
+      fileFormat: formatLabel,
+      runtime: 'PyTorch Model Weights',
+      supportedFunctions: ['scripture_matching', 'contextual_correction'],
+      compatibilityNote: 'PyTorch checkpoint — compatible with Scripture Matching or Contextual Correction.',
+    };
+  }
+
+  if (ext === '.zip') {
+    if (isVisualHint) {
+      return {
+        fileFormat: 'ZIP',
+        runtime: 'Packaged Visual Model Bundle',
+        supportedFunctions: ['visual_generation'],
+        compatibilityNote: 'Packaged visual bundle — compatible with Stage Visual Generation.',
+      };
+    }
+    if (isLlmHint) {
+      return {
+        fileFormat: 'ZIP',
+        runtime: 'Packaged Language Model Bundle',
+        supportedFunctions: ['contextual_correction', 'sermon_summary'],
+        compatibilityNote: 'Packaged language bundle — compatible with Contextual Correction and Sermon Summary.',
+      };
+    }
+    if (isEmbedHint) {
+      return {
+        fileFormat: 'ZIP',
+        runtime: 'Packaged Embedding Model Bundle',
+        supportedFunctions: ['scripture_matching'],
+        compatibilityNote: 'Packaged embedding bundle — compatible with Scripture Matching.',
+      };
+    }
+    return {
+      fileFormat: 'ZIP',
+      runtime: 'Packaged Offline Speech Bundle',
+      supportedFunctions: ['speech_to_text'],
+      compatibilityNote: 'Packaged offline speech bundle — compatible with Speech-to-Text.',
+    };
+  }
+
+  return {
+    fileFormat: formatLabel,
+    runtime: 'Unsupported Format',
+    supportedFunctions: [],
+    compatibilityNote: `Unrecognized model format (${formatLabel}). Cannot be assigned until replaced with a supported model format.`,
+  };
+}
+
+export function functionToModelType(fn: OfflineAiFunction | null | undefined): OfflineModelType {
+  switch (fn) {
+    case 'speech_to_text':
+      return 'stt';
+    case 'scripture_matching':
+      return 'matcher';
+    case 'contextual_correction':
+      return 'contextual_llm';
+    case 'sermon_summary':
+      return 'summary';
+    case 'visual_generation':
+      return 'visual';
+    default:
+      return 'stt';
+  }
+}
+
+export function verifyModelFunctionCompatibility(
+  model: Pick<
+    UploadedOfflineModelRecord,
+    'name' | 'fileFormat' | 'supportedFunctions' | 'availability'
+  >,
+  assignedFunction: OfflineAiFunction | null
+): { compatible: boolean; reason: string } {
+  if (model.availability === 'missing_file') {
+    return {
+      compatible: false,
+      reason: `"${model.name}" cannot be activated because its model file is missing from disk. Please replace or re-upload the file.`,
+    };
+  }
+  if (!assignedFunction) {
+    return {
+      compatible: false,
+      reason: `Assign "${model.name}" to a supported AI function before enabling it.`,
+    };
+  }
+  if (!model.supportedFunctions.includes(assignedFunction)) {
+    const fnMeta = ALL_OFFLINE_AI_FUNCTIONS.find((f) => f.id === assignedFunction);
+    const supportedLabels = model.supportedFunctions
+      .map((id) => ALL_OFFLINE_AI_FUNCTIONS.find((f) => f.id === id)?.label || id)
+      .join(', ');
+    return {
+      compatible: false,
+      reason: `"${model.name}" (${model.fileFormat}) is not compatible with "${fnMeta?.label || assignedFunction}". ${
+        supportedLabels
+          ? `Supported functions: ${supportedLabels}.`
+          : 'This file does not contain executable model weights.'
+      }`,
+    };
+  }
+  return {
+    compatible: true,
+    reason: `Verified compatible with ${
+      ALL_OFFLINE_AI_FUNCTIONS.find((f) => f.id === assignedFunction)?.label || assignedFunction
+    }.`,
+  };
+}
+
+export interface UploadedOfflineModelRecord {
+  id: string;
+  name: string;
+  fileName: string;
+  fileFormat: string;
+  sizeBytes: number;
+  storageDir: string;
+  filePath: string;
+  runtime: string;
+  uploadedAt: string;
+  enabled: boolean;
+  assignedFunction: OfflineAiFunction | null;
+  supportedFunctions: OfflineAiFunction[];
+  compatibilityNote: string;
+  availability: OfflineModelAvailability;
+  avgLatencyMs?: number;
+}
+
+interface PersistedOfflineLibrary {
+  models: UploadedOfflineModelRecord[];
+}
+
+function loadLibrary(): PersistedOfflineLibrary {
   try {
     if (fs.existsSync(REGISTRY_PATH)) {
-      const raw = JSON.parse(fs.readFileSync(REGISTRY_PATH, 'utf8')) as Partial<PersistedRegistryOverrides>;
-      if (raw.models && typeof raw.models === 'object') {
-        Object.assign(base.models, raw.models);
-      }
-      if (Array.isArray(raw.customModels)) {
-        for (const cm of raw.customModels) {
-          const idx = base.customModels.findIndex((x) => x.id === cm.id);
-          if (idx >= 0) base.customModels[idx] = cm;
-          else base.customModels.push(cm);
-        }
+      const parsed = JSON.parse(
+        fs.readFileSync(REGISTRY_PATH, 'utf8')
+      ) as Partial<PersistedOfflineLibrary>;
+      if (Array.isArray(parsed.models)) {
+        return { models: parsed.models };
       }
     }
   } catch {
-    // keep merged base
+    // ignore corrupted library file and start clean
   }
-  return base;
+  return { models: [] };
 }
 
-function saveOverrides(data: PersistedRegistryOverrides): void {
+function saveLibrary(lib: PersistedOfflineLibrary) {
   try {
-    if (!fs.existsSync(DATA_DIR)) {
-      fs.mkdirSync(DATA_DIR, { recursive: true });
-    }
-    const tmp = `${REGISTRY_PATH}.tmp`;
-    fs.writeFileSync(tmp, JSON.stringify(data, null, 2), 'utf8');
-    fs.renameSync(tmp, REGISTRY_PATH);
+    fs.mkdirSync(path.dirname(REGISTRY_PATH), { recursive: true });
+    fs.writeFileSync(REGISTRY_PATH, JSON.stringify(lib, null, 2), 'utf8');
   } catch {
-    // Non-fatal; registry still operates in memory
+    // ignore non-fatal persistence errors
   }
 }
 
-const VALID_ROLES = new Set<OfflineModelRole>(['primary', 'secondary', 'background', 'disabled']);
-const VALID_TYPES = new Set<OfflineModelType>(['stt', 'contextual_llm', 'matcher', 'visual', 'summary']);
+class OfflineModelRegistry {
+  private library: PersistedOfflineLibrary = loadLibrary();
+  private runtimeStatus = new Map<string, OfflineModelStatus>();
+  private latencySamples = new Map<string, number>();
 
-export const ONLINE_API_STT_MODEL_IDS = new Set<string>([
-  'gemini-3.5-transcribe-live',
-  'gemini-4-live',
-  'gemini-3.5-transcribe',
-  'openai-whisper',
-  'deepgram-nova',
-  'assemblyai-streaming',
-  'azure-ai-speech',
-]);
+  private inspectAvailability(rec: UploadedOfflineModelRecord): {
+    availability: OfflineModelAvailability;
+    sizeBytes: number;
+    filesCount: number;
+  } {
+    let exists = false;
+    let sizeBytes = rec.sizeBytes || 0;
+    let filesCount = 0;
 
-export function isOnlineApiModelId(id: string): boolean {
-  return ONLINE_API_STT_MODEL_IDS.has((id || '').trim());
-}
-
-export class OfflineModelRegistry {
-  private overrides: PersistedRegistryOverrides;
-  private liveLatency = new Map<string, { sum: number; count: number }>();
-  private liveStatus = new Map<string, OfflineModelStatus>();
-  private activeDownloads = new Map<string, ModelDownloadProgress>();
-
-  constructor() {
-    this.overrides = loadOverrides();
-  }
-
-  recordLatency(modelId: string, ms: number) {
-    if (!Number.isFinite(ms) || ms < 0) return;
-    const prev = this.liveLatency.get(modelId) || { sum: 0, count: 0 };
-    if (prev.count > 200) {
-      prev.sum = prev.sum / 2;
-      prev.count = Math.floor(prev.count / 2);
-    }
-    prev.sum += ms;
-    prev.count += 1;
-    this.liveLatency.set(modelId, prev);
-  }
-
-  setRuntimeStatus(modelId: string, status: OfflineModelStatus) {
-    this.liveStatus.set(modelId, status);
-  }
-
-  getDownloadProgressMap(): Record<string, ModelDownloadProgress> {
-    const out: Record<string, ModelDownloadProgress> = {};
-    for (const [k, v] of this.activeDownloads.entries()) {
-      out[k] = v;
-    }
-    return out;
-  }
-
-  supportsDirectDownload(modelId: string): boolean {
-    return Boolean(DIRECT_DOWNLOAD_SPECS[modelId]);
-  }
-
-  startDirectModelDownload(modelId: string): { started: boolean; progress?: ModelDownloadProgress; error?: string } {
-    const spec = DIRECT_DOWNLOAD_SPECS[modelId];
-    if (!spec) {
-      return { started: false, error: `Direct in-app download is not configured for "${modelId}". Use the download link and upload the file instead.` };
-    }
-    const existing = this.activeDownloads.get(modelId);
-    if (existing && existing.status === 'downloading') {
-      return { started: true, progress: existing };
-    }
-
-    const targetDir = getWritableModelDir(spec.folderName);
-    if (!targetDir) {
-      return { started: false, error: 'Could not resolve writable model storage folder.' };
-    }
-
-    const initial: ModelDownloadProgress = {
-      modelId,
-      status: 'downloading',
-      percent: 0,
-      bytesDownloaded: 0,
-      totalBytes: 0,
-      currentFile: spec.files[0]?.filename || '',
-      filesCompleted: 0,
-      totalFiles: spec.files.length,
-      updatedAt: new Date().toISOString(),
-    };
-    this.activeDownloads.set(modelId, initial);
-    this.liveStatus.set(modelId, 'loading');
-
-    void (async () => {
-      try {
-        fs.mkdirSync(targetDir, { recursive: true });
-        let cumulativeBytes = 0;
-
-        for (let idx = 0; idx < spec.files.length; idx++) {
-          const item = spec.files[idx];
-          const progress = this.activeDownloads.get(modelId)!;
-          progress.currentFile = item.filename;
-          progress.filesCompleted = idx;
-          progress.updatedAt = new Date().toISOString();
-
-          const resp = await fetch(item.url, { redirect: 'follow' });
-          if (!resp.ok || !resp.body) {
-            if (item.optional) continue;
-            throw new Error(`HTTP ${resp.status} while downloading ${item.filename}`);
-          }
-
-          const contentLen = Number(resp.headers.get('content-length') || 0);
-          const fileTarget = path.join(targetDir, item.filename);
-          const partPath = `${fileTarget}.${Date.now()}.part`;
-          const ws = fs.createWriteStream(partPath);
-          let fileDownloaded = 0;
-
-          const reader = resp.body.getReader();
-          const nodeReadable = new Readable({
-            async read() {
-              try {
-                const { done, value } = await reader.read();
-                if (done) {
-                  this.push(null);
-                  return;
-                }
-                fileDownloaded += value.byteLength;
-                const p = progress;
-                p.bytesDownloaded = cumulativeBytes + fileDownloaded;
-                if (contentLen > 0) {
-                  p.totalBytes = cumulativeBytes + contentLen;
-                  const fileRatio = Math.min(1, fileDownloaded / contentLen);
-                  const overall =
-                    idx === spec.files.length - 1
-                      ? Math.round(5 + fileRatio * 94)
-                      : Math.round(((idx + fileRatio) / spec.files.length) * 15);
-                  p.percent = Math.min(99, Math.max(p.percent, overall));
-                }
-                p.updatedAt = new Date().toISOString();
-                this.push(Buffer.from(value));
-              } catch (err) {
-                this.destroy(err instanceof Error ? err : new Error(String(err)));
-              }
-            },
-          });
-
-          try {
-            await pipeline(nodeReadable, ws);
-            fs.renameSync(partPath, fileTarget);
-            cumulativeBytes += fileDownloaded;
-          } catch (err) {
-            try {
-              if (fs.existsSync(partPath)) fs.unlinkSync(partPath);
-            } catch {
-              // ignore cleanup error
-            }
-            if (item.optional) continue;
-            throw err;
+    try {
+      if (rec.filePath && fs.existsSync(rec.filePath)) {
+        const st = fs.statSync(rec.filePath);
+        if (st.isFile() && st.size > 0) {
+          exists = true;
+          sizeBytes = st.size;
+          filesCount = 1;
+        }
+      } else if (rec.storageDir && fs.existsSync(rec.storageDir)) {
+        const entries = fs.readdirSync(rec.storageDir, { withFileTypes: true });
+        let total = 0;
+        for (const e of entries) {
+          if (e.isFile() && !e.name.startsWith('.') && !e.name.endsWith('.part')) {
+            const st = fs.statSync(path.join(rec.storageDir, e.name));
+            total += st.size;
+            filesCount += 1;
           }
         }
-
-        this.activeDownloads.set(modelId, {
-          modelId,
-          status: 'completed',
-          percent: 100,
-          bytesDownloaded: cumulativeBytes,
-          totalBytes: cumulativeBytes,
-          currentFile: 'Done',
-          filesCompleted: spec.files.length,
-          totalFiles: spec.files.length,
-          updatedAt: new Date().toISOString(),
-        });
-        this.liveStatus.set(modelId, 'ready');
-      } catch (err) {
-        this.activeDownloads.set(modelId, {
-          modelId,
-          status: 'error',
-          percent: 0,
-          bytesDownloaded: 0,
-          totalBytes: 0,
-          currentFile: '',
-          filesCompleted: 0,
-          totalFiles: spec.files.length,
-          error: err instanceof Error ? err.message : 'Download failed',
-          updatedAt: new Date().toISOString(),
-        });
-        this.liveStatus.delete(modelId);
+        if (filesCount > 0 && total > 0) {
+          exists = true;
+          sizeBytes = total;
+        }
       }
-    })();
+    } catch {
+      exists = false;
+    }
 
-    return { started: true, progress: initial };
+    if (!exists) {
+      return { availability: 'missing_file', sizeBytes: 0, filesCount: 0 };
+    }
+    if (!rec.supportedFunctions || rec.supportedFunctions.length === 0) {
+      return { availability: 'incompatible', sizeBytes, filesCount };
+    }
+    return { availability: 'available', sizeBytes, filesCount };
   }
 
-  private getAvgLatency(modelId: string): number | undefined {
-    const stat = this.liveLatency.get(modelId);
-    if (!stat || stat.count === 0) return undefined;
-    return Math.round(stat.sum / stat.count);
+  private toRegistryEntry(rec: UploadedOfflineModelRecord): OfflineModelRegistryEntry {
+    const inspected = this.inspectAvailability(rec);
+    const liveRec: UploadedOfflineModelRecord = {
+      ...rec,
+      availability: inspected.availability,
+      sizeBytes: inspected.sizeBytes || rec.sizeBytes,
+    };
+
+    const isCompatibleActive =
+      liveRec.enabled &&
+      liveRec.availability === 'available' &&
+      liveRec.assignedFunction !== null &&
+      liveRec.supportedFunctions.includes(liveRec.assignedFunction);
+
+    let status: OfflineModelStatus = 'standby';
+    if (liveRec.availability === 'missing_file') {
+      status = 'not_installed';
+    } else if (liveRec.availability === 'incompatible') {
+      status = 'degraded';
+    } else if (isCompatibleActive) {
+      status = this.runtimeStatus.get(liveRec.id) || 'ready';
+    } else {
+      status = 'standby';
+    }
+
+    const role: OfflineModelRole = isCompatibleActive ? 'primary' : 'disabled';
+
+    return {
+      id: liveRec.id,
+      name: liveRec.name,
+      version: liveRec.fileFormat,
+      type: functionToModelType(liveRec.assignedFunction || liveRec.supportedFunctions[0]),
+      runtime: liveRec.runtime,
+      storageLocation: liveRec.storageDir,
+      resolvedPath: liveRec.filePath,
+      hardwareRequirements: `${liveRec.fileFormat} · ${liveRec.compatibilityNote}`,
+      enabled: isCompatibleActive,
+      role,
+      status,
+      avgLatencyMs: this.latencySamples.get(liveRec.id) ?? liveRec.avgLatencyMs,
+      notes: liveRec.compatibilityNote,
+      installedFilesCount: inspected.filesCount,
+      installedSizeBytes: liveRec.sizeBytes,
+      isCustom: true,
+      fileName: liveRec.fileName,
+      fileFormat: liveRec.fileFormat,
+      sizeBytes: liveRec.sizeBytes,
+      uploadedAt: liveRec.uploadedAt,
+      availability: liveRec.availability,
+      assignedFunction: liveRec.assignedFunction,
+      supportedFunctions: liveRec.supportedFunctions,
+      compatibilityNote: liveRec.compatibilityNote,
+    };
   }
 
-  private buildBaseEntries(ctx?: {
-    ollamaRunning?: boolean;
-    ollamaModels?: string[];
-    sdRunning?: boolean;
-    onlineConfigured?: Record<string, boolean>;
-  }): OfflineModelRegistryEntry[] {
-    const turboInfo = resolveModelFolderInfo('faster-whisper-large-v3-turbo');
-    const mediumInfo = resolveModelFolderInfo('faster-whisper-medium');
-    const smallInfo = resolveModelFolderInfo('faster-whisper-small');
-    const baseInfo = resolveModelFolderInfo('faster-whisper-base');
-    const whisperCppPrimary = resolveModelFolderInfo('whisper-cpp');
-    const whisperCppInfo = whisperCppPrimary.found
-      ? whisperCppPrimary
-      : resolveModelFolderInfo('whisper-cpp-standby');
-    const voskPrimary = resolveModelFolderInfo('vosk');
-    const voskInfo = voskPrimary.found ? voskPrimary : resolveModelFolderInfo('vosk-lightweight-stt');
-
-    const ollamaRunning = Boolean(ctx?.ollamaRunning);
-    const ollamaModels = ctx?.ollamaModels || [];
-    const sdRunning = Boolean(ctx?.sdRunning);
-    const online = ctx?.onlineConfigured || {};
-
-    const hasQwen = ollamaModels.some((m) => /qwen/i.test(m));
-    const hasLlama = ollamaModels.some((m) => /llama/i.test(m));
-    const hasGemma = ollamaModels.some((m) => /gemma/i.test(m));
-
-    const onlineStatus = (id: string): OfflineModelStatus =>
-      online[id] ? 'standby' : 'not_installed';
-
-    return [
-      {
-        id: 'gemini-3.5-transcribe-live',
-        name: 'Gemini 3.5 Transcribe Live (Cloud WS)',
-        version: 'api-live',
-        type: 'stt',
-        runtime: 'Cloud API / WebSocket (/ws/live-audio)',
-        storageLocation: 'API key (.env: GEMINI_API_KEY)',
-        hardwareRequirements: 'Internet + API key · Minimal local CPU/RAM',
-        enabled: true,
-        role: online['gemini-3.5-transcribe-live'] ? 'primary' : 'disabled',
-        status: onlineStatus('gemini-3.5-transcribe-live'),
-        notes: 'Online streaming STT participating in rolling-buffer failover & overlap deduplication.',
-      },
-      {
-        id: 'gemini-4-live',
-        name: 'Gemini 4 Live Audio (Cloud WS)',
-        version: 'api-live',
-        type: 'stt',
-        runtime: 'Cloud API / WebSocket (/ws/live-audio)',
-        storageLocation: 'API key (.env: GEMINI_API_KEY)',
-        hardwareRequirements: 'Internet + API key · Minimal local CPU/RAM',
-        enabled: true,
-        role: online['gemini-4-live'] ? 'secondary' : 'disabled',
-        status: onlineStatus('gemini-4-live'),
-        notes: 'Streaming online failover peer with proactive session recycle & rolling-buffer replay.',
-      },
-      {
-        id: 'gemini-3.5-transcribe',
-        name: 'Gemini 3.5 Transcribe (Cloud HTTP)',
-        version: 'api-http',
-        type: 'stt',
-        runtime: 'Cloud API / HTTP (/api/ai/transcribe-audio)',
-        storageLocation: 'API key (.env: GEMINI_API_KEY)',
-        hardwareRequirements: 'Internet + API key · Minimal local CPU/RAM',
-        enabled: true,
-        role: online['gemini-3.5-transcribe'] ? 'secondary' : 'disabled',
-        status: onlineStatus('gemini-3.5-transcribe'),
-        notes: 'VAD-chunked online transcription with server-side multi-provider failover.',
-      },
-      {
-        id: 'openai-whisper',
-        name: 'OpenAI Whisper API (Cloud HTTP)',
-        version: 'whisper-1',
-        type: 'stt',
-        runtime: 'Cloud API / HTTP (OpenAI)',
-        storageLocation: 'API key (.env: OPENAI_API_KEY)',
-        hardwareRequirements: 'Internet + API key · Minimal local CPU/RAM',
-        enabled: true,
-        role: online['openai-whisper'] ? 'secondary' : 'disabled',
-        status: onlineStatus('openai-whisper'),
-        notes: 'Online failover STT endpoint using church dictionary prompts.',
-      },
-      {
-        id: 'deepgram-nova',
-        name: 'Deepgram Nova (Cloud HTTP)',
-        version: 'nova',
-        type: 'stt',
-        runtime: 'Cloud API / HTTP (Deepgram)',
-        storageLocation: 'API key (.env: DEEPGRAM_API_KEY)',
-        hardwareRequirements: 'Internet + API key · Minimal local CPU/RAM',
-        enabled: true,
-        role: online['deepgram-nova'] ? 'secondary' : 'disabled',
-        status: onlineStatus('deepgram-nova'),
-        notes: 'Low-latency online failover STT endpoint.',
-      },
-      {
-        id: 'assemblyai-streaming',
-        name: 'AssemblyAI Speech (Cloud HTTP)',
-        version: 'api-http',
-        type: 'stt',
-        runtime: 'Cloud API / HTTP (AssemblyAI)',
-        storageLocation: 'API key (.env: ASSEMBLYAI_API_KEY)',
-        hardwareRequirements: 'Internet + API key · Minimal local CPU/RAM',
-        enabled: true,
-        role: online['assemblyai-streaming'] ? 'secondary' : 'disabled',
-        status: onlineStatus('assemblyai-streaming'),
-        notes: 'Online failover STT endpoint.',
-      },
-      {
-        id: 'azure-ai-speech',
-        name: 'Azure AI Speech (Cloud HTTP)',
-        version: 'api-http',
-        type: 'stt',
-        runtime: 'Cloud API / HTTP (Azure Speech)',
-        storageLocation: 'API key (.env: AZURE_SPEECH_KEY)',
-        hardwareRequirements: 'Internet + API key · Minimal local CPU/RAM',
-        enabled: true,
-        role: online['azure-ai-speech'] ? 'secondary' : 'disabled',
-        status: onlineStatus('azure-ai-speech'),
-        notes: 'Online failover STT endpoint.',
-      },
-      {
-        id: 'faster-whisper-base',
-        name: 'Faster-Whisper Base (CTranslate2)',
-        version: 'base-int8/fp16',
-        type: 'stt',
-        runtime: 'CTranslate2 / Python Sidecar (ws://127.0.0.1:8765)',
-        storageLocation: baseInfo.dir || path.join('models', 'faster-whisper-base'),
-        resolvedPath: baseInfo.dir || undefined,
-        installedFilesCount: baseInfo.filesCount || undefined,
-        installedSizeBytes: baseInfo.sizeBytes || undefined,
-        hardwareRequirements: 'CPU 2+ cores · ~145 MB disk · ~350 MB RAM',
-        enabled: true,
-        role: 'primary',
-        status: baseInfo.found ? 'ready' : 'not_installed',
-        notes: 'Fast draft model (~220ms live interim captions, instant cue triggers).',
-        downloadCommand: 'python desktop/download-whisper-models.py',
-        downloadUrl: 'https://huggingface.co/Systran/faster-whisper-base/tree/main',
-        downloadLabel: 'Hugging Face (Base ~145 MB)',
-        supportsDirectDownload: true,
-        supportsUpload: true,
-      },
-      {
-        id: 'faster-whisper-small',
-        name: 'Faster-Whisper Small (CTranslate2)',
-        version: 'small-int8/fp16',
-        type: 'stt',
-        runtime: 'CTranslate2 / Python Sidecar (ws://127.0.0.1:8765)',
-        storageLocation: smallInfo.dir || path.join('models', 'faster-whisper-small'),
-        resolvedPath: smallInfo.dir || undefined,
-        installedFilesCount: smallInfo.filesCount || undefined,
-        installedSizeBytes: smallInfo.sizeBytes || undefined,
-        hardwareRequirements: 'CPU 2–4 cores · ~480 MB disk · ~900 MB RAM',
-        enabled: smallInfo.found,
-        role: smallInfo.found ? 'secondary' : 'disabled',
-        status: smallInfo.found ? 'ready' : 'not_installed',
-        notes: 'Balanced speed & accuracy for mid-range laptops.',
-        downloadUrl: 'https://huggingface.co/Systran/faster-whisper-small/tree/main',
-        downloadLabel: 'Hugging Face (Small ~480 MB)',
-        supportsDirectDownload: true,
-        supportsUpload: true,
-      },
-      {
-        id: 'faster-whisper-large-v3-turbo',
-        name: 'Faster-Whisper Large-v3-Turbo (CTranslate2)',
-        version: 'large-v3-turbo',
-        type: 'stt',
-        runtime: 'CTranslate2 / Python Sidecar (ws://127.0.0.1:8765)',
-        storageLocation: turboInfo.dir || path.join('models', 'faster-whisper-large-v3-turbo'),
-        resolvedPath: turboInfo.dir || undefined,
-        installedFilesCount: turboInfo.filesCount || undefined,
-        installedSizeBytes: turboInfo.sizeBytes || undefined,
-        hardwareRequirements: 'CPU 4+ cores or CUDA GPU · ~1.62 GB disk · ~2.2 GB RAM',
-        enabled: true,
-        role: 'background',
-        status: turboInfo.found ? 'ready' : 'not_installed',
-        notes: '99-language accent-sensitive model tuned for Nigerian/African accents & biblical vocabulary.',
-        downloadCommand: 'python desktop/download-whisper-models.py',
-        downloadUrl: 'https://huggingface.co/mobiuslabsgmbh/faster-whisper-large-v3-turbo/tree/main',
-        downloadLabel: 'Hugging Face (Large-v3-Turbo ~1.6 GB)',
-        supportsDirectDownload: true,
-        supportsUpload: true,
-      },
-      {
-        id: 'faster-whisper-medium',
-        name: 'Faster-Whisper Medium (Backup)',
-        version: 'medium',
-        type: 'stt',
-        runtime: 'CTranslate2 / Python Sidecar',
-        storageLocation: mediumInfo.dir || path.join('models', 'faster-whisper-medium'),
-        resolvedPath: mediumInfo.dir || undefined,
-        installedFilesCount: mediumInfo.filesCount || undefined,
-        installedSizeBytes: mediumInfo.sizeBytes || undefined,
-        hardwareRequirements: 'CPU 4+ cores · ~1.5 GB disk · ~2.0 GB RAM',
-        enabled: mediumInfo.found,
-        role: mediumInfo.found ? 'secondary' : 'disabled',
-        status: mediumInfo.found ? 'ready' : 'not_installed',
-        notes: 'Automatic fallback if Large-v3-Turbo mirror is unavailable or fails.',
-        downloadCommand: 'python desktop/download-whisper-models.py',
-        downloadUrl: 'https://huggingface.co/Systran/faster-whisper-medium/tree/main',
-        downloadLabel: 'Hugging Face (Medium ~1.5 GB)',
-        supportsDirectDownload: true,
-        supportsUpload: true,
-      },
-      {
-        id: 'windows-os-speech',
-        name: 'Windows OS Speech / Web Speech API',
-        version: 'built-in',
-        type: 'stt',
-        runtime: 'OS System.Speech IPC (Desktop) / Chromium SpeechRecognition',
-        storageLocation: 'Built into OS / Browser',
-        hardwareRequirements: 'Zero extra RAM · Offline on Windows desktop',
-        enabled: true,
-        role: 'secondary',
-        status: 'standby',
-        notes: 'Always-warm instant offline failover STT engine with zero download required.',
-      },
-      {
-        id: 'whisper-cpp-standby',
-        name: 'Whisper.cpp (GGML Optional Backend)',
-        version: 'ggml-base/small/medium',
-        type: 'stt',
-        runtime: 'whisper.cpp local binary',
-        storageLocation: whisperCppInfo.dir || path.join('models', 'whisper-cpp'),
-        resolvedPath: whisperCppInfo.dir || undefined,
-        installedFilesCount: whisperCppInfo.filesCount || undefined,
-        installedSizeBytes: whisperCppInfo.sizeBytes || undefined,
-        hardwareRequirements: 'CPU AVX2 or Vulkan/Metal · 140 MB–1.5 GB disk',
-        enabled: whisperCppInfo.found,
-        role: whisperCppInfo.found ? 'secondary' : 'disabled',
-        status: whisperCppInfo.found ? 'ready' : 'not_installed',
-        notes: 'Optional independent C++ Whisper GGML inference backend.',
-        downloadUrl: 'https://huggingface.co/ggerganov/whisper.cpp/tree/main',
-        downloadLabel: 'Hugging Face (GGML .bin)',
-        supportsDirectDownload: true,
-        supportsUpload: true,
-      },
-      {
-        id: 'vosk-lightweight-stt',
-        name: 'Vosk Offline Speech (Lightweight Fallback)',
-        version: 'vosk-model-small-en',
-        type: 'stt',
-        runtime: 'Vosk / Kaldi',
-        storageLocation: voskInfo.dir || path.join('models', 'vosk'),
-        resolvedPath: voskInfo.dir || undefined,
-        installedFilesCount: voskInfo.filesCount || undefined,
-        installedSizeBytes: voskInfo.sizeBytes || undefined,
-        hardwareRequirements: 'CPU 1+ core · ~40 MB disk · ~120 MB RAM',
-        enabled: voskInfo.found,
-        role: voskInfo.found ? 'secondary' : 'disabled',
-        status: voskInfo.found ? 'ready' : 'not_installed',
-        notes: 'Ultra-low-resource CPU fallback for older church laptops.',
-        downloadUrl: 'https://alphacephei.com/vosk/models',
-        downloadLabel: 'Vosk Models (.zip)',
-        supportsUpload: true,
-      },
-      {
-        id: 'gloryflow-contextual-corrector',
-        name: 'Built-In Theological & Accent Contextual Corrector',
-        version: 'v2.0',
-        type: 'contextual_llm',
-        runtime: 'In-process Node.js (Non-blocking)',
-        storageLocation: 'Built-in (server/contextualCorrector.ts)',
-        hardwareRequirements: 'Zero extra RAM · <2ms per segment',
-        enabled: true,
-        role: 'background',
-        status: 'active',
-        notes: 'Instant non-destructive correction of biblical names, Nigerian English homophones & theological terms.',
-      },
-      {
-        id: 'ollama-qwen2.5-contextual',
-        name: 'Ollama Qwen2.5 Instruct (Contextual LLM)',
-        version: 'qwen2.5:7b / 14b',
-        type: 'contextual_llm',
-        runtime: 'Local Ollama HTTP (127.0.0.1:11434)',
-        storageLocation: 'Ollama Local Model Store',
-        hardwareRequirements: '8–16 GB RAM or 6+ GB VRAM (Q4_K_M)',
-        enabled: true,
-        role: 'background',
-        status: ollamaRunning && hasQwen ? 'ready' : ollamaRunning ? 'standby' : 'not_installed',
-        notes: 'Async contextual correction, scripture paraphrase verification, and sermon recap.',
-        downloadCommand: 'ollama pull qwen2.5:7b',
-        downloadUrl: 'https://ollama.com/library/qwen2.5',
-        downloadLabel: 'Ollama Qwen2.5',
-        supportsUpload: true,
-      },
-      {
-        id: 'ollama-llama3.1-contextual',
-        name: 'Ollama Llama 3.1 / 3.2 Instruct (Alt LLM)',
-        version: 'llama3.1:8b / llama3.2:3b',
-        type: 'contextual_llm',
-        runtime: 'Local Ollama HTTP (127.0.0.1:11434)',
-        storageLocation: 'Ollama Local Model Store',
-        hardwareRequirements: '4–12 GB RAM (Q4_K_M)',
-        enabled: hasLlama,
-        role: hasLlama ? 'background' : 'disabled',
-        status: ollamaRunning && hasLlama ? 'ready' : 'not_installed',
-        notes: 'Alternative open-weight contextual reasoning & summarization model.',
-        downloadCommand: 'ollama pull llama3.2',
-        downloadUrl: 'https://ollama.com/library/llama3.2',
-        downloadLabel: 'Ollama Llama 3.2',
-        supportsUpload: true,
-      },
-      {
-        id: 'ollama-gemma3-contextual',
-        name: 'Ollama Gemma 3 Instruct (Alt LLM)',
-        version: 'gemma3:4b / 12b',
-        type: 'contextual_llm',
-        runtime: 'Local Ollama HTTP (127.0.0.1:11434)',
-        storageLocation: 'Ollama Local Model Store',
-        hardwareRequirements: '4–12 GB RAM (Q4_K_M)',
-        enabled: hasGemma,
-        role: hasGemma ? 'background' : 'disabled',
-        status: ollamaRunning && hasGemma ? 'ready' : 'not_installed',
-        notes: 'Compact multilingual open-weight contextual AI option.',
-        downloadCommand: 'ollama pull gemma3:4b',
-        downloadUrl: 'https://ollama.com/library/gemma3',
-        downloadLabel: 'Ollama Gemma 3',
-        supportsUpload: true,
-      },
-      {
-        id: 'gloryflow-bible-matcher-v3',
-        name: 'Multi-Stage Local Bible Matcher (Exact + Fuzzy + Phonetic + IDF)',
-        version: 'v3.0',
-        type: 'matcher',
-        runtime: 'In-process Node.js (Inverted Index + Damerau-Levenshtein + Phonetic)',
-        storageLocation: 'data/offline-bibles/ (37+ offline Bibles)',
-        hardwareRequirements: '<120 MB RAM · ~4–18ms per utterance',
-        enabled: true,
-        role: 'primary',
-        status: 'active',
-        notes: 'Combines exact phrases, inverted IDF keyword index, synonyms, bigrams, phonetic folding, and fuzzy edit distance with evidence scoring.',
-      },
-      {
-        id: 'gloryflow-hymn-dtw-matcher',
-        name: 'Local Phonetic Hymn & Lyric Matcher',
-        version: 'v2.0',
-        type: 'matcher',
-        runtime: 'In-process Node.js',
-        storageLocation: 'data/offline-hymns (9,572 hymns)',
-        hardwareRequirements: 'Minimal RAM · <10ms per cue',
-        enabled: true,
-        role: 'primary',
-        status: 'active',
-        notes: 'Matches SS&S, Baptist, Methodist, Advent, and Nigerian praise choruses with phonetic folding.',
-      },
-      {
-        id: 'local-offline-extractive',
-        name: 'Offline Extractive Sermon Summarizer (TF-IDF + Jaccard)',
-        version: 'v1.0',
-        type: 'summary',
-        runtime: 'In-process Node.js',
-        storageLocation: 'Built-in (server/openSourceAi.ts)',
-        hardwareRequirements: 'Zero extra RAM',
-        enabled: true,
-        role: 'secondary',
-        status: 'ready',
-        notes: 'Reliable offline key-point distillation and recap when Ollama is not running.',
-      },
-      {
-        id: 'local-sd-forge',
-        name: 'Local Stable Diffusion Forge / ComfyUI',
-        version: 'SDXL / FLUX local',
-        type: 'visual',
-        runtime: 'Local HTTP (127.0.0.1:7860 / 8188)',
-        storageLocation: 'data/local-ai/stable-diffusion/',
-        hardwareRequirements: '6+ GB VRAM recommended',
-        enabled: true,
-        role: sdRunning ? 'primary' : 'disabled',
-        status: sdRunning ? 'ready' : 'not_installed',
-        notes: 'Optional offline AI stage background generation.',
-        downloadUrl: 'https://github.com/lllyasviel/stable-diffusion-webui-forge/releases',
-        downloadLabel: 'Download SD Forge',
-        supportsUpload: true,
-      },
-      {
-        id: 'local-offline-svg',
-        name: 'Built-In Sanctuary Art Backdrop Generator',
-        version: 'v1.0',
-        type: 'visual',
-        runtime: 'In-process Node.js',
-        storageLocation: 'Built-in (server/openSourceAi.ts)',
-        hardwareRequirements: 'Zero extra RAM',
-        enabled: true,
-        role: 'secondary',
-        status: 'ready',
-        notes: 'Instant offline 16:9 sanctuary SVG themes paired with 300 motion & 500 still themes.',
-      },
-    ];
+  list(): OfflineModelRegistryEntry[] {
+    return this.library.models.map((rec) => this.toRegistryEntry(rec));
   }
 
-  list(ctx?: {
-    ollamaRunning?: boolean;
-    ollamaModels?: string[];
-    sdRunning?: boolean;
-    onlineConfigured?: Record<string, boolean>;
-  }): OfflineModelRegistryEntry[] {
-    const base = this.buildBaseEntries(ctx);
-    const customEnriched = this.overrides.customModels.map((c) => {
-      const folderInfo = resolveModelFolderInfo(c.id);
-      return {
-        ...c,
-        isCustom: true,
-        supportsUpload: true,
-        resolvedPath: folderInfo.dir || c.resolvedPath,
-        installedFilesCount: folderInfo.filesCount || c.installedFilesCount,
-        installedSizeBytes: folderInfo.sizeBytes || c.installedSizeBytes,
-        status: folderInfo.found ? ('ready' as OfflineModelStatus) : c.status,
-      };
-    });
-    const merged = [...base, ...customEnriched].map((entry) => {
-      const ov = this.overrides.models[entry.id];
-      const runtimeSt = this.liveStatus.get(entry.id);
-      const dl = this.activeDownloads.get(entry.id);
-      const effectiveStatus: OfflineModelStatus =
-        dl?.status === 'downloading'
-          ? 'loading'
-          : runtimeSt || entry.status;
-      return {
-        ...entry,
-        enabled: typeof ov?.enabled === 'boolean' ? ov.enabled : entry.enabled,
-        role: ov?.role && VALID_ROLES.has(ov.role) ? ov.role : entry.role,
-        status: effectiveStatus,
-        avgLatencyMs: this.getAvgLatency(entry.id) ?? entry.avgLatencyMs,
-      };
-    });
-    return merged;
+  getById(id: string): OfflineModelRegistryEntry | null {
+    const rec = this.library.models.find((m) => m.id === id);
+    return rec ? this.toRegistryEntry(rec) : null;
+  }
+
+  registerUploadedModel(params: {
+    id?: string;
+    replaceId?: string;
+    name?: string;
+    fileName: string;
+    filePath: string;
+    storageDir: string;
+    sizeBytes: number;
+    requestedFunction?: OfflineAiFunction | null;
+    autoEnable?: boolean;
+  }): {
+    model: OfflineModelRegistryEntry;
+    compatibilityWarning?: string;
+  } {
+    const compat = detectOfflineModelCompatibility(params.fileName, params.sizeBytes);
+    const cleanName =
+      (params.name || '').trim().slice(0, 80) ||
+      path.basename(params.fileName, path.extname(params.fileName)) ||
+      'Uploaded Offline Model';
+
+    const existingIdx = params.replaceId
+      ? this.library.models.findIndex((m) => m.id === params.replaceId)
+      : -1;
+
+    const existing = existingIdx >= 0 ? this.library.models[existingIdx] : null;
+    const id = existing
+      ? existing.id
+      : sanitizeModelSlotId(params.id || `offline-${Date.now().toString(36)}`) ||
+        `offline-${Date.now().toString(36)}`;
+
+    // Remove previous file if replacing and file path changed
+    if (existing && existing.filePath && existing.filePath !== params.filePath) {
+      try {
+        const resolvedRoot = path.resolve(USER_MODELS_ROOT);
+        const oldResolved = path.resolve(existing.filePath);
+        if (oldResolved.startsWith(resolvedRoot + path.sep) && fs.existsSync(oldResolved)) {
+          fs.unlinkSync(oldResolved);
+        }
+      } catch {
+        // ignore old file cleanup failure
+      }
+    }
+
+    let assignedFunction: OfflineAiFunction | null = null;
+    let compatibilityWarning: string | undefined;
+
+    const desiredFn =
+      params.requestedFunction !== undefined
+        ? params.requestedFunction
+        : existing?.assignedFunction ?? null;
+
+    if (desiredFn) {
+      if (compat.supportedFunctions.includes(desiredFn)) {
+        assignedFunction = desiredFn;
+      } else {
+        assignedFunction = null;
+        const fnLabel =
+          ALL_OFFLINE_AI_FUNCTIONS.find((f) => f.id === desiredFn)?.label || desiredFn;
+        compatibilityWarning = `"${cleanName}" (${compat.fileFormat}) was uploaded, but it is not compatible with "${fnLabel}". Assign it to a supported function before enabling.`;
+      }
+    }
+
+    const canEnable =
+      Boolean(params.autoEnable) &&
+      assignedFunction !== null &&
+      compat.supportedFunctions.includes(assignedFunction);
+
+    const nextRecord: UploadedOfflineModelRecord = {
+      id,
+      name: cleanName,
+      fileName: params.fileName,
+      fileFormat: compat.fileFormat,
+      sizeBytes: params.sizeBytes,
+      storageDir: params.storageDir,
+      filePath: params.filePath,
+      runtime: compat.runtime,
+      uploadedAt: new Date().toISOString(),
+      enabled: canEnable,
+      assignedFunction,
+      supportedFunctions: compat.supportedFunctions,
+      compatibilityNote: compat.compatibilityNote,
+      availability: compat.supportedFunctions.length > 0 ? 'available' : 'incompatible',
+    };
+
+    // If enabling for an assigned function, disable other models currently enabled on the exact same function
+    if (canEnable && assignedFunction) {
+      for (const m of this.library.models) {
+        if (m.id !== id && m.assignedFunction === assignedFunction && m.enabled) {
+          m.enabled = false;
+        }
+      }
+    }
+
+    if (existingIdx >= 0) {
+      this.library.models[existingIdx] = nextRecord;
+    } else {
+      this.library.models.unshift(nextRecord);
+    }
+    saveLibrary(this.library);
+
+    return {
+      model: this.toRegistryEntry(nextRecord),
+      compatibilityWarning,
+    };
   }
 
   updateModel(
     id: string,
-    patch: { enabled?: boolean; role?: OfflineModelRole }
-  ): OfflineModelRegistryEntry | null {
-    const cleanId = (id || '').trim();
-    if (!cleanId) return null;
-    const exists =
-      this.buildBaseEntries().some((m) => m.id === cleanId) ||
-      this.overrides.customModels.some((m) => m.id === cleanId);
-    if (!exists) return null;
+    patch: {
+      name?: string;
+      assignedFunction?: OfflineAiFunction | null;
+      enabled?: boolean;
+      role?: OfflineModelRole;
+    }
+  ): { ok: true; model: OfflineModelRegistryEntry } | { ok: false; error: string } {
+    const idx = this.library.models.findIndex((m) => m.id === id);
+    if (idx < 0) {
+      return { ok: false, error: 'Uploaded offline model not found.' };
+    }
+    const current = this.library.models[idx];
+    const inspected = this.inspectAvailability(current);
+    const liveCurrent: UploadedOfflineModelRecord = {
+      ...current,
+      availability: inspected.availability,
+      sizeBytes: inspected.sizeBytes || current.sizeBytes,
+    };
 
-    const prev = this.overrides.models[cleanId] || {};
-    const next: { enabled?: boolean; role?: OfflineModelRole } = { ...prev };
-    if (typeof patch.enabled === 'boolean') next.enabled = patch.enabled;
-    if (patch.role && VALID_ROLES.has(patch.role)) {
-      next.role = patch.role;
-      const target = this.list().find((m) => m.id === cleanId);
-      const targetIsOnline = isOnlineApiModelId(cleanId);
-      if (target && patch.role === 'primary') {
-        for (const other of this.list()) {
-          if (
-            other.id !== cleanId &&
-            other.type === target.type &&
-            other.role === 'primary' &&
-            isOnlineApiModelId(other.id) === targetIsOnline
-          ) {
-            this.overrides.models[other.id] = {
-              ...(this.overrides.models[other.id] || {}),
-              role: 'secondary',
-            };
-          }
+    const nextName =
+      typeof patch.name === 'string' && patch.name.trim()
+        ? patch.name.trim().slice(0, 80)
+        : liveCurrent.name;
+
+    const nextFn =
+      patch.assignedFunction !== undefined
+        ? patch.assignedFunction
+        : liveCurrent.assignedFunction;
+
+    // Validate compatibility when changing assignedFunction to a non-null value
+    if (nextFn !== null) {
+      const check = verifyModelFunctionCompatibility(liveCurrent, nextFn);
+      if (!check.compatible) {
+        return { ok: false, error: check.reason };
+      }
+    }
+
+    let nextEnabled =
+      typeof patch.enabled === 'boolean' ? patch.enabled : liveCurrent.enabled;
+
+    if (patch.role === 'disabled') {
+      nextEnabled = false;
+    } else if (patch.role === 'primary') {
+      nextEnabled = true;
+    }
+
+    // Never allow enabling if unassigned, missing file, or incompatible
+    if (nextEnabled) {
+      const check = verifyModelFunctionCompatibility(liveCurrent, nextFn);
+      if (!check.compatible) {
+        return { ok: false, error: check.reason };
+      }
+    }
+
+    if (nextFn === null) {
+      nextEnabled = false;
+    }
+
+    // Ensure at most one enabled uploaded model per AI function for predictable routing
+    if (nextEnabled && nextFn) {
+      for (const m of this.library.models) {
+        if (m.id !== id && m.assignedFunction === nextFn && m.enabled) {
+          m.enabled = false;
         }
       }
     }
-    this.overrides.models[cleanId] = next;
-    saveOverrides(this.overrides);
-    return this.list().find((m) => m.id === cleanId) || null;
-  }
 
-  addCustomModel(entry: Partial<OfflineModelRegistryEntry>): OfflineModelRegistryEntry | null {
-    const name = typeof entry.name === 'string' ? entry.name.trim().slice(0, 100) : '';
-    const runtime = typeof entry.runtime === 'string' ? entry.runtime.trim().slice(0, 140) : '';
-    const storageLocation =
-      typeof entry.storageLocation === 'string' ? entry.storageLocation.trim().slice(0, 220) : '';
-    if (!name || !entry.type || !VALID_TYPES.has(entry.type)) return null;
-
-    const id =
-      typeof entry.id === 'string' && sanitizeModelSlotId(entry.id)
-        ? sanitizeModelSlotId(entry.id)
-        : `custom-${name.toLowerCase().replace(/[^a-z0-9]+/g, '-').slice(0, 36)}-${Date.now().toString(36)}`;
-    const record: OfflineModelRegistryEntry = {
-      id,
-      name,
-      version: typeof entry.version === 'string' ? entry.version.trim().slice(0, 40) : 'custom',
-      type: entry.type,
-      runtime: runtime || 'Local Offline Model',
-      storageLocation: storageLocation || path.join('models', id),
-      hardwareRequirements:
-        typeof entry.hardwareRequirements === 'string'
-          ? entry.hardwareRequirements.trim().slice(0, 100)
-          : 'User-uploaded offline model',
-      enabled: entry.enabled !== false,
-      role: entry.role && VALID_ROLES.has(entry.role) ? entry.role : 'secondary',
-      status: 'ready',
-      notes: typeof entry.notes === 'string' ? entry.notes.trim().slice(0, 240) : undefined,
-      downloadUrl: typeof entry.downloadUrl === 'string' ? entry.downloadUrl.trim().slice(0, 240) : undefined,
-      supportsUpload: true,
-      isCustom: true,
+    const updated: UploadedOfflineModelRecord = {
+      ...liveCurrent,
+      name: nextName,
+      assignedFunction: nextFn,
+      enabled: nextEnabled,
     };
-    this.overrides.customModels = this.overrides.customModels.filter((m) => m.id !== id);
-    this.overrides.customModels.push(record);
-    saveOverrides(this.overrides);
-    return record;
+    this.library.models[idx] = updated;
+    saveLibrary(this.library);
+
+    return { ok: true, model: this.toRegistryEntry(updated) };
   }
 
-  deleteCustomModel(id: string): boolean {
-    const cleanId = sanitizeModelSlotId(id);
-    if (!cleanId) return false;
-    const before = this.overrides.customModels.length;
-    this.overrides.customModels = this.overrides.customModels.filter((m) => m.id !== cleanId);
-    delete this.overrides.models[cleanId];
-    this.liveStatus.delete(cleanId);
-    this.activeDownloads.delete(cleanId);
-    const dir = getWritableModelDir(cleanId);
-    if (dir && fs.existsSync(dir)) {
-      try {
-        fs.rmSync(dir, { recursive: true, force: true });
-      } catch {
-        // ignore cleanup failure
+  deleteModel(id: string): boolean {
+    const idx = this.library.models.findIndex((m) => m.id === id);
+    if (idx < 0) return false;
+    const removed = this.library.models[idx];
+    this.library.models.splice(idx, 1);
+    this.runtimeStatus.delete(id);
+    this.latencySamples.delete(id);
+    saveLibrary(this.library);
+
+    // Safely delete the model's confined folder on disk
+    try {
+      const resolvedRoot = path.resolve(USER_MODELS_ROOT);
+      const targetDir = removed.storageDir
+        ? path.resolve(removed.storageDir)
+        : getWritableModelDir(id);
+      if (targetDir && targetDir.startsWith(resolvedRoot + path.sep) && fs.existsSync(targetDir)) {
+        fs.rmSync(targetDir, { recursive: true, force: true });
       }
+    } catch {
+      // ignore disk cleanup errors
     }
-    if (this.overrides.customModels.length !== before) {
-      saveOverrides(this.overrides);
-      return true;
+
+    return true;
+  }
+
+  getActiveModelForFunction(fn: OfflineAiFunction): OfflineModelRegistryEntry | null {
+    const entries = this.list();
+    return (
+      entries.find(
+        (m) =>
+          m.enabled &&
+          m.availability === 'available' &&
+          m.assignedFunction === fn &&
+          m.supportedFunctions?.includes(fn)
+      ) || null
+    );
+  }
+
+  setRuntimeStatus(id: string, status: OfflineModelStatus) {
+    if (this.library.models.some((m) => m.id === id)) {
+      this.runtimeStatus.set(id, status);
     }
-    return false;
+  }
+
+  recordLatency(id: string, latencyMs: number) {
+    if (!Number.isFinite(latencyMs) || latencyMs <= 0) return;
+    const prev = this.latencySamples.get(id);
+    const next = prev ? Math.round(prev * 0.7 + latencyMs * 0.3) : Math.round(latencyMs);
+    this.latencySamples.set(id, next);
   }
 }
 

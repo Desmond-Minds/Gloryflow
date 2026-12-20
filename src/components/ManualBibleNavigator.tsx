@@ -9,6 +9,7 @@ import {
   Radio,
   RotateCcw,
   Search,
+  Sparkles,
 } from 'lucide-react';
 import type {
   BibleTranslationCatalogItem,
@@ -16,6 +17,12 @@ import type {
   ProjectionSlide,
   ServiceState,
 } from '../../shared/types.ts';
+import {
+  CANONICAL_BOOK_CHAPTER_VERSES,
+  extractLiveScriptureRef,
+  parseFlexibleBibleReference,
+  type ParsedBibleCandidate,
+} from '../../shared/bibleReferenceParser.ts';
 
 interface ManualBibleNavigatorProps {
   serviceState: ServiceState;
@@ -48,109 +55,13 @@ function formatManualLabel(ref: ManualScriptureReference): string {
     : `${ref.book} ${ref.chapter}:${ref.verseStart}`;
 }
 
-const BOOK_ALIAS_MAP: Record<string, string> = {
-  gen: 'Genesis', ge: 'Genesis', gn: 'Genesis',
-  ex: 'Exodus', exo: 'Exodus', exod: 'Exodus',
-  lev: 'Leviticus', le: 'Leviticus', lv: 'Leviticus',
-  num: 'Numbers', nu: 'Numbers', nm: 'Numbers',
-  deut: 'Deuteronomy', dt: 'Deuteronomy', deu: 'Deuteronomy',
-  josh: 'Joshua', jos: 'Joshua',
-  judg: 'Judges', jdg: 'Judges', jg: 'Judges',
-  ru: 'Ruth', rth: 'Ruth',
-  '1sam': '1 Samuel', '1sa': '1 Samuel', '1sm': '1 Samuel',
-  '2sam': '2 Samuel', '2sa': '2 Samuel', '2sm': '2 Samuel',
-  '1ki': '1 Kings', '1kgs': '1 Kings', '1kg': '1 Kings', '1k': '1 Kings',
-  '2ki': '2 Kings', '2kgs': '2 Kings', '2kg': '2 Kings', '2k': '2 Kings',
-  '1chr': '1 Chronicles', '1ch': '1 Chronicles', '1chron': '1 Chronicles',
-  '2chr': '2 Chronicles', '2ch': '2 Chronicles', '2chron': '2 Chronicles',
-  ezr: 'Ezra', neh: 'Nehemiah', ne: 'Nehemiah', est: 'Esther', esth: 'Esther',
-  ps: 'Psalms', psa: 'Psalms', psm: 'Psalms', psalm: 'Psalms', psalms: 'Psalms',
-  prov: 'Proverbs', pro: 'Proverbs', pr: 'Proverbs', prv: 'Proverbs',
-  eccl: 'Ecclesiastes', ecc: 'Ecclesiastes', ec: 'Ecclesiastes',
-  song: 'Song of Solomon', sos: 'Song of Solomon', sng: 'Song of Solomon',
-  isa: 'Isaiah', is: 'Isaiah',
-  jer: 'Jeremiah', je: 'Jeremiah',
-  lam: 'Lamentations', la: 'Lamentations',
-  ezek: 'Ezekiel', eze: 'Ezekiel', ezk: 'Ezekiel',
-  dan: 'Daniel', da: 'Daniel', dn: 'Daniel',
-  hos: 'Hosea', ho: 'Hosea', jl: 'Joel', am: 'Amos', ob: 'Obadiah', oba: 'Obadiah',
-  jon: 'Jonah', mic: 'Micah', mi: 'Micah', nah: 'Nahum', na: 'Nahum',
-  hab: 'Habakkuk', zeph: 'Zephaniah', zep: 'Zephaniah', hag: 'Haggai',
-  zech: 'Zechariah', zec: 'Zechariah', mal: 'Malachi',
-  matt: 'Matthew', mat: 'Matthew', mt: 'Matthew',
-  mk: 'Mark', mrk: 'Mark', mr: 'Mark',
-  lk: 'Luke', luk: 'Luke', lu: 'Luke',
-  jn: 'John', jhn: 'John', joh: 'John',
-  ac: 'Acts', act: 'Acts',
-  rom: 'Romans', ro: 'Romans', rm: 'Romans',
-  '1cor': '1 Corinthians', '1co': '1 Corinthians',
-  '2cor': '2 Corinthians', '2co': '2 Corinthians',
-  gal: 'Galatians', ga: 'Galatians',
-  eph: 'Ephesians',
-  phil: 'Philippians', php: 'Philippians', pp: 'Philippians',
-  col: 'Colossians',
-  '1thess': '1 Thessalonians', '1th': '1 Thessalonians', '1thes': '1 Thessalonians',
-  '2thess': '2 Thessalonians', '2th': '2 Thessalonians', '2thes': '2 Thessalonians',
-  '1tim': '1 Timothy', '1ti': '1 Timothy',
-  '2tim': '2 Timothy', '2ti': '2 Timothy',
-  tit: 'Titus', ti: 'Titus',
-  phlm: 'Philemon', phm: 'Philemon',
-  heb: 'Hebrews',
-  jas: 'James', jam: 'James', jm: 'James',
-  '1pet': '1 Peter', '1pe': '1 Peter', '1pt': '1 Peter',
-  '2pet': '2 Peter', '2pe': '2 Peter', '2pt': '2 Peter',
-  '1jn': '1 John', '1jo': '1 John', '1john': '1 John',
-  '2jn': '2 John', '2jo': '2 John', '2john': '2 John',
-  '3jn': '3 John', '3jo': '3 John', '3john': '3 John',
-  jud: 'Jude',
-  rev: 'Revelation', re: 'Revelation', rv: 'Revelation',
-};
-
-function parseQuickBibleRef(
-  raw: string,
-  bibleBooks: string[]
-): { book: string; chapter: number; verseStart: number; verseEnd: number } | null {
-  const clean = raw
-    .trim()
-    .replace(/\b(?:first|1st)\s+/i, '1 ')
-    .replace(/\b(?:second|2nd)\s+/i, '2 ')
-    .replace(/\b(?:third|3rd)\s+/i, '3 ')
-    .replace(/\bchapter\s+/i, ' ')
-    .replace(/\bverses?\s+/i, ':')
-    .replace(/\s+/g, ' ');
-  if (!clean) return null;
-
-  const m = clean.match(
-    /^([1-3]?\s*[a-zA-Z]+(?:\s+of\s+[a-zA-Z]+)?)\s+(\d{1,3})(?:(?:\s*[:.,]\s*|\s+)(\d{1,3})(?:\s*(?:-|–|to)\s*(\d{1,3}))?)?$/i
+function getFallbackChapterCounts(book: string): number[] {
+  const exact = CANONICAL_BOOK_CHAPTER_VERSES[book];
+  if (exact && exact.length > 0) return exact;
+  const matched = Object.entries(CANONICAL_BOOK_CHAPTER_VERSES).find(
+    ([k]) => k.toLowerCase() === book.toLowerCase()
   );
-  if (!m) return null;
-
-  const rawBook = m[1].trim();
-  const chapter = Math.max(1, Number(m[2]) || 1);
-  const verseStart = Math.max(1, Number(m[3]) || 1);
-  const verseEnd = Math.max(verseStart, Number(m[4]) || verseStart);
-
-  const compactKey = rawBook.toLowerCase().replace(/[^a-z0-9]/g, '');
-  let matchedBook = BOOK_ALIAS_MAP[compactKey];
-
-  if (!matchedBook) {
-    const lowerRaw = rawBook.toLowerCase();
-    matchedBook =
-      bibleBooks.find((b) => b.toLowerCase() === lowerRaw) ||
-      bibleBooks.find((b) => b.toLowerCase().replace(/\s+/g, '') === compactKey) ||
-      bibleBooks.find((b) => b.toLowerCase().startsWith(lowerRaw)) ||
-      bibleBooks.find((b) => b.toLowerCase().replace(/\s+/g, '').startsWith(compactKey)) ||
-      '';
-  }
-
-  if (!matchedBook) return null;
-  // Normalize to the exact entry in bibleBooks if available (e.g. Psalm vs Psalms)
-  const exactInList =
-    bibleBooks.find((b) => b.toLowerCase() === matchedBook.toLowerCase()) ||
-    bibleBooks.find((b) => b.toLowerCase().startsWith(matchedBook.toLowerCase().slice(0, 4))) ||
-    matchedBook;
-
-  return { book: exactInList, chapter, verseStart, verseEnd };
+  return matched?.[1] || [31];
 }
 
 export function ManualBibleNavigator({
@@ -164,12 +75,67 @@ export function ManualBibleNavigator({
   onProjectManualPassage,
   onReturnManualRef,
 }: ManualBibleNavigatorProps) {
-  const initialRef = serviceState.manualScriptureRef;
+  const initialLiveRef = extractLiveScriptureRef(
+    serviceState.liveSlide,
+    serviceState.primaryTranslation || bibleTranslations[0] || 'KJV',
+    bibleBooks,
+    bibleTranslations
+  );
+  const initialRef = initialLiveRef || serviceState.manualScriptureRef;
+
   const [translation, setTranslation] = useState<string>(
     initialRef?.translation || serviceState.primaryTranslation || bibleTranslations[0] || 'KJV'
   );
-  const prevPrimaryRef = useRef<string | undefined>(serviceState.primaryTranslation);
+  const [book, setBook] = useState<string>(initialRef?.book || bibleBooks[0] || 'Genesis');
+  const [chapter, setChapter] = useState<number>(initialRef?.chapter || 1);
+  const [verseStart, setVerseStart] = useState<number>(initialRef?.verseStart || 1);
+  const [verseEnd, setVerseEnd] = useState<number>(
+    initialRef?.verseEnd || initialRef?.verseStart || 1
+  );
+  const [chapterInput, setChapterInput] = useState<string>(String(initialRef?.chapter || 1));
+  const [verseStartInput, setVerseStartInput] = useState<string>(String(initialRef?.verseStart || 1));
+  const [verseEndInput, setVerseEndInput] = useState<string>(
+    String(initialRef?.verseEnd || initialRef?.verseStart || 1)
+  );
+  const [quickInput, setQuickInput] = useState<string>('');
+  const [disambiguationChoices, setDisambiguationChoices] = useState<ParsedBibleCandidate[]>([]);
+  const [normalizedHint, setNormalizedHint] = useState<string | null>(null);
+  const [syncedFromLiveBadge, setSyncedFromLiveBadge] = useState(false);
 
+  const [chapterVerseCounts, setChapterVerseCounts] = useState<number[]>(() =>
+    getFallbackChapterCounts(initialRef?.book || bibleBooks[0] || 'Genesis')
+  );
+  const countsBookKeyRef = useRef<string>(
+    `${(initialRef?.translation || serviceState.primaryTranslation || 'KJV').toUpperCase()}|${initialRef?.book || bibleBooks[0] || 'Genesis'}`
+  );
+  const [previewText, setPreviewText] = useState<string>('');
+  const [previewLabel, setPreviewLabel] = useState<string>('');
+  const [previewFallback, setPreviewFallback] = useState<string | null>(null);
+  const [isLoadingPreview, setIsLoadingPreview] = useState(false);
+  const [localError, setLocalError] = useState<string | null>(null);
+  const [justSent, setJustSent] = useState<'preview' | 'live' | 'return' | null>(null);
+
+  const chapterCacheRef = useRef<Map<string, number[]>>(new Map());
+  const lookupSeqRef = useRef(0);
+  const justSentTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const syncBadgeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const prevPrimaryRef = useRef<string | undefined>(serviceState.primaryTranslation);
+  const lastSyncedLiveKeyRef = useRef<string>('');
+
+  const flashSent = (kind: 'preview' | 'live' | 'return') => {
+    setJustSent(kind);
+    if (justSentTimerRef.current) clearTimeout(justSentTimerRef.current);
+    justSentTimerRef.current = setTimeout(() => setJustSent(null), 1200);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (justSentTimerRef.current) clearTimeout(justSentTimerRef.current);
+      if (syncBadgeTimerRef.current) clearTimeout(syncBadgeTimerRef.current);
+    };
+  }, []);
+
+  // Follow primaryTranslation changes when the operator switches global Bible translation
   useEffect(() => {
     const nextPrimary = serviceState.primaryTranslation;
     if (
@@ -192,35 +158,59 @@ export function ManualBibleNavigator({
       setTranslation(bibleTranslations[0]);
     }
   }, [bibleTranslations, translation]);
-  const [book, setBook] = useState<string>(initialRef?.book || bibleBooks[0] || 'Genesis');
-  const [chapter, setChapter] = useState<number>(initialRef?.chapter || 1);
-  const [verseStart, setVerseStart] = useState<number>(initialRef?.verseStart || 1);
-  const [verseEnd, setVerseEnd] = useState<number>(initialRef?.verseEnd || initialRef?.verseStart || 1);
-  const [quickInput, setQuickInput] = useState<string>('');
 
-  const [chapterVerseCounts, setChapterVerseCounts] = useState<number[]>([31]);
-  const [previewText, setPreviewText] = useState<string>('');
-  const [previewLabel, setPreviewLabel] = useState<string>('');
-  const [previewFallback, setPreviewFallback] = useState<string | null>(null);
-  const [isLoadingPreview, setIsLoadingPreview] = useState(false);
-  const [localError, setLocalError] = useState<string | null>(null);
-  const [justSent, setJustSent] = useState<'preview' | 'live' | 'return' | null>(null);
-
-  const chapterCacheRef = useRef<Map<string, number[]>>(new Map());
-  const lookupSeqRef = useRef(0);
-  const justSentTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  const flashSent = (kind: 'preview' | 'live' | 'return') => {
-    setJustSent(kind);
-    if (justSentTimerRef.current) clearTimeout(justSentTimerRef.current);
-    justSentTimerRef.current = setTimeout(() => setJustSent(null), 1200);
-  };
-
+  // Automatic Bible Picker Synchronization with Live Output:
+  // Whenever Live Output displays a new scripture (AI auto-project, manual Go Live,
+  // Jump Live, Prev/Next Verse, Suggestions Go Live, or translation switch), sync the
+  // Translation, Book, Chapter, and Verse dropdowns without triggering duplicate broadcasts
+  // and without fighting active manual edits while Live Output remains unchanged.
   useEffect(() => {
-    return () => {
-      if (justSentTimerRef.current) clearTimeout(justSentTimerRef.current);
-    };
-  }, []);
+    const activeSlide =
+      serviceState.displayFrozen && serviceState.frozenSlide
+        ? serviceState.frozenSlide
+        : serviceState.liveSlide;
+    const liveRef = extractLiveScriptureRef(
+      activeSlide,
+      serviceState.primaryTranslation || 'KJV',
+      bibleBooks,
+      bibleTranslations
+    );
+    if (!liveRef) return;
+
+    const liveKey = `${activeSlide?.id || ''}|${liveRef.translation}|${liveRef.book}|${liveRef.chapter}|${liveRef.verseStart}|${liveRef.verseEnd}`;
+    if (liveKey === lastSyncedLiveKeyRef.current) return;
+    lastSyncedLiveKeyRef.current = liveKey;
+
+    const targetBook =
+      bibleBooks.find((b) => b.toLowerCase() === liveRef.book.toLowerCase()) || liveRef.book;
+    const targetTrans =
+      bibleTranslations.find((t) => t.toLowerCase() === liveRef.translation.toLowerCase()) ||
+      liveRef.translation;
+
+    const targetCacheKey = `${targetTrans.toUpperCase()}|${targetBook}`;
+    const cachedCounts = chapterCacheRef.current.get(targetCacheKey) || getFallbackChapterCounts(targetBook);
+    countsBookKeyRef.current = targetCacheKey;
+    setChapterVerseCounts(cachedCounts);
+
+    setTranslation(targetTrans);
+    setBook(targetBook);
+    setChapter(liveRef.chapter);
+    setVerseStart(liveRef.verseStart);
+    setVerseEnd(liveRef.verseEnd);
+    setLocalError(null);
+    setDisambiguationChoices([]);
+
+    setSyncedFromLiveBadge(true);
+    if (syncBadgeTimerRef.current) clearTimeout(syncBadgeTimerRef.current);
+    syncBadgeTimerRef.current = setTimeout(() => setSyncedFromLiveBadge(false), 1600);
+  }, [
+    serviceState.liveSlide,
+    serviceState.displayFrozen,
+    serviceState.frozenSlide,
+    serviceState.primaryTranslation,
+    bibleBooks,
+    bibleTranslations,
+  ]);
 
   // Clear cached chapter structures whenever installed offline Bibles are uploaded, replaced, or renamed
   const catalogSignature = bibleCatalog
@@ -286,10 +276,17 @@ export function ManualBibleNavigator({
     const cacheKey = `${translation.toUpperCase()}|${book}`;
     const cached = chapterCacheRef.current.get(cacheKey);
     if (cached && cached.length > 0) {
+      countsBookKeyRef.current = cacheKey;
       setChapterVerseCounts(cached);
-      setChapter((prev) => (prev > cached.length ? 1 : prev));
+      setChapter((prev) => (prev > cached.length ? 1 : Math.max(1, prev)));
       return;
     }
+
+    // Immediately set accurate canonical chapter counts for the target book so
+    // dropdowns & clamping NEVER use stale counts from the previous book!
+    const fallbackCounts = getFallbackChapterCounts(book);
+    countsBookKeyRef.current = cacheKey;
+    setChapterVerseCounts(fallbackCounts);
 
     void fetch(
       `/api/bible/chapters?book=${encodeURIComponent(book)}&translation=${encodeURIComponent(translation)}`
@@ -299,6 +296,7 @@ export function ManualBibleNavigator({
         const json = (await resp.json()) as { chapters?: number[] };
         if (!cancelled && Array.isArray(json.chapters) && json.chapters.length > 0) {
           chapterCacheRef.current.set(cacheKey, json.chapters);
+          countsBookKeyRef.current = cacheKey;
           setChapterVerseCounts(json.chapters);
           setChapter((prev) => (prev > json.chapters!.length ? 1 : Math.max(1, prev)));
         }
@@ -310,11 +308,17 @@ export function ManualBibleNavigator({
     };
   }, [book, translation]);
 
-  const maxChapter = Math.max(1, chapterVerseCounts.length);
-  const maxVerse = Math.max(1, chapterVerseCounts[Math.min(chapter, maxChapter) - 1] || 31);
+  const activeCountsKey = `${translation.toUpperCase()}|${book}`;
+  const effectiveCounts =
+    countsBookKeyRef.current === activeCountsKey
+      ? chapterVerseCounts
+      : getFallbackChapterCounts(book);
+  const maxChapter = Math.max(1, effectiveCounts.length);
+  const maxVerse = Math.max(1, effectiveCounts[Math.min(chapter, maxChapter) - 1] || 31);
 
-  // Keep verseStart and verseEnd strictly valid when changing chapter/book
+  // Keep verseStart and verseEnd strictly valid against the CURRENT book's chapter counts
   useEffect(() => {
+    if (countsBookKeyRef.current !== activeCountsKey) return;
     if (verseStart > maxVerse) {
       setVerseStart(1);
       setVerseEnd(1);
@@ -323,7 +327,94 @@ export function ManualBibleNavigator({
     } else if (verseEnd > maxVerse) {
       setVerseEnd(maxVerse);
     }
-  }, [maxVerse, verseStart, verseEnd]);
+  }, [activeCountsKey, maxVerse, verseStart, verseEnd]);
+
+  // Keep numeric input text boxes in sync whenever chapter/verse state changes programmatically
+  // (e.g. Live Output sync, Quick Jump, Book switch, Prev/Next Verse, or Return Pinned)
+  useEffect(() => {
+    setChapterInput(String(Math.min(Math.max(1, chapter), maxChapter)));
+  }, [chapter, maxChapter]);
+
+  useEffect(() => {
+    setVerseStartInput(String(Math.min(Math.max(1, verseStart), maxVerse)));
+  }, [verseStart, maxVerse]);
+
+  useEffect(() => {
+    setVerseEndInput(String(Math.min(Math.max(verseStart, verseEnd), maxVerse)));
+  }, [verseStart, verseEnd, maxVerse]);
+
+  const handleChapterDigitsChange = (raw: string) => {
+    const digitsOnly = raw.replace(/\D/g, '').slice(0, 3);
+    setChapterInput(digitsOnly);
+    if (!digitsOnly) return;
+    const parsed = Number(digitsOnly);
+    if (Number.isFinite(parsed) && parsed >= 1 && parsed <= maxChapter) {
+      setChapter(parsed);
+      setVerseStart(1);
+      setVerseEnd(1);
+    }
+  };
+
+  const handleChapterBlur = () => {
+    const parsed = Number(chapterInput);
+    const safe = Number.isFinite(parsed) && parsed >= 1 ? Math.min(parsed, maxChapter) : chapter;
+    setChapter(safe);
+    setChapterInput(String(safe));
+  };
+
+  const handleVerseStartDigitsChange = (raw: string) => {
+    const digitsOnly = raw.replace(/\D/g, '').slice(0, 3);
+    setVerseStartInput(digitsOnly);
+    if (!digitsOnly) return;
+    const parsed = Number(digitsOnly);
+    if (Number.isFinite(parsed) && parsed >= 1 && parsed <= maxVerse) {
+      setVerseStart(parsed);
+      if (verseEnd < parsed) {
+        setVerseEnd(parsed);
+      }
+    }
+  };
+
+  const handleVerseStartBlur = () => {
+    const parsed = Number(verseStartInput);
+    const safe = Number.isFinite(parsed) && parsed >= 1 ? Math.min(parsed, maxVerse) : verseStart;
+    setVerseStart(safe);
+    setVerseStartInput(String(safe));
+    if (verseEnd < safe) {
+      setVerseEnd(safe);
+      setVerseEndInput(String(safe));
+    }
+  };
+
+  const handleVerseEndDigitsChange = (raw: string) => {
+    const digitsOnly = raw.replace(/\D/g, '').slice(0, 3);
+    setVerseEndInput(digitsOnly);
+    if (!digitsOnly) return;
+    const parsed = Number(digitsOnly);
+    if (Number.isFinite(parsed) && parsed >= verseStart && parsed <= maxVerse) {
+      setVerseEnd(parsed);
+    }
+  };
+
+  const handleVerseEndBlur = () => {
+    const parsed = Number(verseEndInput);
+    const safe =
+      Number.isFinite(parsed) && parsed >= verseStart
+        ? Math.min(parsed, maxVerse)
+        : verseStart;
+    setVerseEnd(safe);
+    setVerseEndInput(String(safe));
+  };
+
+  const handleNumericFieldKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      handleChapterBlur();
+      handleVerseStartBlur();
+      handleVerseEndBlur();
+      sendCurrentSelection('live');
+    }
+  };
 
   // Fetch live passage text inside the navigator without touching Preview/Live stage
   const fetchPreview = useCallback(
@@ -412,16 +503,28 @@ export function ManualBibleNavigator({
     } else if (nextStart < 1) {
       if (nextChapter > 1) {
         nextChapter -= 1;
-        const prevMaxV = chapterVerseCounts[nextChapter - 1] || 1;
+        const prevMaxV = effectiveCounts[nextChapter - 1] || 1;
         nextStart = prevMaxV;
         nextEnd = prevMaxV;
       } else {
-        return;
+        const bIdx = bibleBooks.indexOf(book);
+        if (bIdx > 0) {
+          nextBook = bibleBooks[bIdx - 1];
+          const prevBookCounts = getFallbackChapterCounts(nextBook);
+          nextChapter = prevBookCounts.length;
+          nextStart = prevBookCounts[nextChapter - 1] || 1;
+          nextEnd = nextStart;
+        } else {
+          return;
+        }
       }
     } else {
       nextEnd = Math.min(maxVerse, Math.max(nextStart, nextEnd));
     }
 
+    const nextKey = `${translation.toUpperCase()}|${nextBook}`;
+    countsBookKeyRef.current = nextKey;
+    setChapterVerseCounts(chapterCacheRef.current.get(nextKey) || getFallbackChapterCounts(nextBook));
     setBook(nextBook);
     setChapter(nextChapter);
     setVerseStart(nextStart);
@@ -442,6 +545,9 @@ export function ManualBibleNavigator({
   };
 
   const applySavedRef = (ref: ManualScriptureReference) => {
+    const nextKey = `${ref.translation.toUpperCase()}|${ref.book}`;
+    countsBookKeyRef.current = nextKey;
+    setChapterVerseCounts(chapterCacheRef.current.get(nextKey) || getFallbackChapterCounts(ref.book));
     setBook(ref.book);
     setChapter(ref.chapter);
     setVerseStart(ref.verseStart);
@@ -449,29 +555,168 @@ export function ManualBibleNavigator({
     setTranslation(ref.translation);
   };
 
-  const handleQuickRefSubmit = (e: React.FormEvent, target: 'live' | 'preview' = 'live') => {
-    e.preventDefault();
-    const parsed = parseQuickBibleRef(quickInput, bibleBooks);
-    if (!parsed) {
-      setLocalError('Enter a reference like "John 3:16", "Ps 23:1-3", or "1 Cor 13:4".');
-      return;
-    }
-    setLocalError(null);
-    setBook(parsed.book);
-    setChapter(parsed.chapter);
-    setVerseStart(parsed.verseStart);
-    setVerseEnd(parsed.verseEnd);
-    setQuickInput('');
+  const projectParsedCandidate = async (
+    candidate: { book: string; chapter: number; verseStart: number; verseEnd: number },
+    targetTranslation: string,
+    target: 'live' | 'preview'
+  ) => {
+    const nextKey = `${targetTranslation.toUpperCase()}|${candidate.book}`;
+    countsBookKeyRef.current = nextKey;
+    setChapterVerseCounts(
+      chapterCacheRef.current.get(nextKey) || getFallbackChapterCounts(candidate.book)
+    );
+    setTranslation(targetTranslation);
+    setBook(candidate.book);
+    setChapter(candidate.chapter);
+    setVerseStart(candidate.verseStart);
+    setVerseEnd(candidate.verseEnd);
     flashSent(target);
-    void onProjectManualPassage({
-      book: parsed.book,
-      chapter: parsed.chapter,
-      verseStart: parsed.verseStart,
-      verseEnd: parsed.verseEnd,
-      translation,
+    await onProjectManualPassage({
+      book: candidate.book,
+      chapter: candidate.chapter,
+      verseStart: candidate.verseStart,
+      verseEnd: candidate.verseEnd,
+      translation: targetTranslation,
       target,
       pinManual: true,
     });
+  };
+
+  const handleQuickRefSubmit = async (e: React.FormEvent, target: 'live' | 'preview' = 'live') => {
+    e.preventDefault();
+    const trimmed = quickInput.trim();
+    if (!trimmed) return;
+
+    // 1. Immediate flexible local parse (handles typos, natural phrasing, abbreviations, missing colons)
+    const localParsed = parseFlexibleBibleReference(trimmed, bibleBooks, bibleTranslations);
+
+    // 2. Validate against the real server Bible DB for exact verification & disambiguation
+    try {
+      const resp = await fetch('/api/bible/parse-reference', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          input: trimmed,
+          translation,
+        }),
+      });
+      if (resp.ok) {
+        const json = (await resp.json()) as {
+          ok: boolean;
+          parsed?: {
+            book: string;
+            chapter: number;
+            verseStart: number;
+            verseEnd: number;
+            translation: string;
+            normalizedLabel: string;
+            matchReason: string;
+            alternatives?: ParsedBibleCandidate[];
+            validationWarning?: string;
+          };
+          passage?: {
+            referenceLabel: string;
+            combinedText: string;
+            translation: string;
+          };
+          error?: string;
+        };
+
+        if (json.ok && json.parsed && json.passage) {
+          const p = json.parsed;
+          const resolvedTrans =
+            bibleTranslations.find((t) => t.toLowerCase() === p.translation.toLowerCase()) ||
+            p.translation ||
+            translation;
+          setLocalError(null);
+          setDisambiguationChoices(p.alternatives || []);
+          setNormalizedHint(
+            trimmed.toLowerCase() !== p.normalizedLabel.toLowerCase()
+              ? `Matched "${trimmed}" → ${p.normalizedLabel}`
+              : null
+          );
+          setQuickInput('');
+
+          const optimisticSlide: ProjectionSlide = {
+            id: `slide-man-${p.book}-${p.chapter}-${p.verseStart}-${p.verseEnd}-${Date.now()}`,
+            type: 'scripture',
+            title: json.passage.referenceLabel,
+            body: json.passage.combinedText,
+            subtitle: `${json.passage.referenceLabel} · ${json.passage.translation}`,
+            themeId: 'theme-scripture',
+            verifiedSource: `Manual Bible Selection (${json.passage.translation})`,
+            confidence: 1,
+            similarityScore: 1,
+            scriptureMatchKind: 'manual',
+            timestamp: new Date().toISOString(),
+          };
+
+          const nextKey = `${resolvedTrans.toUpperCase()}|${p.book}`;
+          countsBookKeyRef.current = nextKey;
+          setChapterVerseCounts(
+            chapterCacheRef.current.get(nextKey) || getFallbackChapterCounts(p.book)
+          );
+          setTranslation(resolvedTrans);
+          setBook(p.book);
+          setChapter(p.chapter);
+          setVerseStart(p.verseStart);
+          setVerseEnd(p.verseEnd);
+          setPreviewLabel(`${json.passage.referenceLabel} (${json.passage.translation})`);
+          setPreviewText(json.passage.combinedText);
+
+          flashSent(target);
+          void onProjectManualPassage({
+            book: p.book,
+            chapter: p.chapter,
+            verseStart: p.verseStart,
+            verseEnd: p.verseEnd,
+            translation: resolvedTrans,
+            target,
+            pinManual: true,
+            optimisticSlide,
+          });
+          return;
+        }
+
+        if (json.error) {
+          setDisambiguationChoices(json.parsed?.alternatives || []);
+          setLocalError(json.error);
+          return;
+        }
+      }
+    } catch {
+      // Fall back to client-side flexible parser if network call fails
+    }
+
+    if (!localParsed) {
+      setDisambiguationChoices([]);
+      setLocalError(
+        'Could not recognize that reference. Try e.g. "John 3:16", "john 3 16", "Psal 23 verse 3", or "1 Cor 13 4-7".'
+      );
+      return;
+    }
+
+    if (!localParsed.isValidInCanon && localParsed.validationWarning) {
+      setDisambiguationChoices(localParsed.alternatives || []);
+      setLocalError(localParsed.validationWarning);
+      return;
+    }
+
+    const targetTrans = localParsed.translationHint
+      ? bibleTranslations.find(
+          (t) => t.toLowerCase() === localParsed.translationHint!.toLowerCase()
+        ) || translation
+      : translation;
+
+    setLocalError(null);
+    setDisambiguationChoices(localParsed.alternatives || []);
+    setNormalizedHint(
+      trimmed.toLowerCase() !== localParsed.normalizedLabel.toLowerCase()
+        ? `Matched "${trimmed}" → ${localParsed.normalizedLabel}`
+        : null
+    );
+    setQuickInput('');
+    await projectParsedCandidate(localParsed, targetTrans, target);
   };
 
   const manualRef = serviceState.manualScriptureRef;
@@ -513,6 +758,45 @@ export function ManualBibleNavigator({
     });
   };
 
+  const renderDisambiguationBar = () => {
+    if (!normalizedHint && disambiguationChoices.length === 0) return null;
+    return (
+      <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+        {normalizedHint && (
+          <span className="inline-flex items-center gap-1 text-emerald-300/90">
+            <Sparkles className="w-2.5 h-2.5 shrink-0" />
+            {normalizedHint}
+          </span>
+        )}
+        {disambiguationChoices.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1">
+            <span className="text-neutral-400">Or did you mean:</span>
+            {disambiguationChoices.map((alt) => {
+              const label =
+                alt.verseEnd > alt.verseStart
+                  ? `${alt.book} ${alt.chapter}:${alt.verseStart}–${alt.verseEnd}`
+                  : `${alt.book} ${alt.chapter}:${alt.verseStart}`;
+              return (
+                <button
+                  key={`${alt.book}-${alt.chapter}-${alt.verseStart}`}
+                  type="button"
+                  onClick={() => {
+                    setDisambiguationChoices([]);
+                    setNormalizedHint(`Switched to ${label}`);
+                    void projectParsedCandidate(alt, translation, 'live');
+                  }}
+                  className="px-1.5 py-0.5 rounded bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 text-amber-200 font-medium transition-colors"
+                >
+                  {label}
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    );
+  };
+
   if (compact) {
     return (
       <div className="bg-[#0B0D11] border border-[#D4A853]/30 rounded-md p-2.5 space-y-2">
@@ -522,7 +806,12 @@ export function ManualBibleNavigator({
             <span className="text-[11px] font-semibold text-[#D4A853] whitespace-nowrap">
               Bible Picker
             </span>
-            {manualRef && (
+            {syncedFromLiveBadge && (
+              <span className="text-[9px] px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 whitespace-nowrap">
+                Synced with Live
+              </span>
+            )}
+            {manualRef && !syncedFromLiveBadge && (
               <span className="text-[10px] text-neutral-400 truncate">
                 · Pinned: <strong className="text-neutral-200">{formatManualLabel(manualRef)}</strong>
               </span>
@@ -555,15 +844,18 @@ export function ManualBibleNavigator({
           </div>
         </div>
 
-        {/* Fast Type-to-Live Reference Input */}
-        <form onSubmit={(e) => handleQuickRefSubmit(e, 'live')} className="flex items-center gap-1.5">
+        {/* Fast Flexible Type-to-Live Reference Input */}
+        <form onSubmit={(e) => void handleQuickRefSubmit(e, 'live')} className="flex items-center gap-1.5">
           <div className="relative flex-1 min-w-0">
             <Search className="w-3 h-3 text-neutral-500 absolute left-2 top-2" />
             <input
               type="text"
               value={quickInput}
-              onChange={(e) => setQuickInput(e.target.value)}
-              placeholder='Type ref e.g. "John 3:16" or "Ps 23:1-3" & press Enter…'
+              onChange={(e) => {
+                setQuickInput(e.target.value);
+                if (localError) setLocalError(null);
+              }}
+              placeholder='Type any ref e.g. "john 3 16", "Jon 3:16", "Psal 23 verse 3" & Enter…'
               className="w-full bg-[#12151D] border border-white/15 rounded pl-7 pr-2 py-1 text-[11px] text-white placeholder:text-neutral-500 focus:border-[#D4A853] focus:outline-none"
             />
           </div>
@@ -571,9 +863,11 @@ export function ManualBibleNavigator({
             type="submit"
             className="px-2.5 py-1 rounded bg-[#D4A853] hover:bg-[#e1b96b] text-[#0B0D11] text-[10px] font-bold whitespace-nowrap active:scale-95 transition-transform"
           >
-            Jump Live
+            {serviceState.displayFrozen ? 'Prep Preview' : 'Jump Live'}
           </button>
         </form>
+
+        {renderDisambiguationBar()}
 
         {/* Compact Interconnected Dropdown Selector: Trans | Book | Ch | From | To */}
         <div className="grid grid-cols-12 gap-1.5 items-center">
@@ -590,7 +884,13 @@ export function ManualBibleNavigator({
             aria-label="Quick Bible Book"
             value={book}
             onChange={(e) => {
-              setBook(e.target.value);
+              const nextB = e.target.value;
+              const nextKey = `${translation.toUpperCase()}|${nextB}`;
+              countsBookKeyRef.current = nextKey;
+              setChapterVerseCounts(
+                chapterCacheRef.current.get(nextKey) || getFallbackChapterCounts(nextB)
+              );
+              setBook(nextB);
               setChapter(1);
               setVerseStart(1);
               setVerseEnd(1);
@@ -604,55 +904,56 @@ export function ManualBibleNavigator({
             ))}
           </select>
 
-          <select
-            aria-label="Quick Bible Chapter"
-            value={Math.min(chapter, maxChapter)}
-            onChange={(e) => {
-              setChapter(Number(e.target.value));
-              setVerseStart(1);
-              setVerseEnd(1);
-            }}
-            className="col-span-2 bg-[#12151D] border border-white/15 rounded px-1.5 py-1 text-[11px] text-white font-mono-tabular focus:border-[#D4A853] focus:outline-none"
-          >
-            {Array.from({ length: maxChapter }, (_, idx) => idx + 1).map((c) => (
-              <option key={c} value={c}>
-                Ch {c}
-              </option>
-            ))}
-          </select>
+          <div className="col-span-2 relative flex items-center bg-[#12151D] border border-white/15 rounded px-1.5 py-1 focus-within:border-[#D4A853]">
+            <span className="text-[10px] text-neutral-500 mr-1 select-none shrink-0">Ch</span>
+            <input
+              type="text"
+              inputMode="numeric"
+              pattern="[0-9]*"
+              aria-label="Quick Bible Chapter"
+              title={`Type chapter number (1–${maxChapter}) and press Enter to project`}
+              value={chapterInput}
+              onChange={(e) => handleChapterDigitsChange(e.target.value)}
+              onBlur={handleChapterBlur}
+              onKeyDown={handleNumericFieldKeyDown}
+              placeholder="1"
+              className="w-full min-w-0 bg-transparent text-[11px] text-white font-mono-tabular focus:outline-none"
+            />
+          </div>
 
-          <select
-            aria-label="Quick Bible From Verse"
-            value={Math.min(verseStart, maxVerse)}
-            onChange={(e) => {
-              const v = Number(e.target.value);
-              setVerseStart(v);
-              if (verseEnd < v) setVerseEnd(v);
-            }}
-            className="col-span-2 bg-[#12151D] border border-white/15 rounded px-1.5 py-1 text-[11px] text-white font-mono-tabular focus:border-[#D4A853] focus:outline-none"
-          >
-            {Array.from({ length: maxVerse }, (_, idx) => idx + 1).map((v) => (
-              <option key={v} value={v}>
-                v.{v}
-              </option>
-            ))}
-          </select>
+          <div className="col-span-2 relative flex items-center bg-[#12151D] border border-white/15 rounded px-1.5 py-1 focus-within:border-[#D4A853]">
+            <span className="text-[10px] text-neutral-500 mr-1 select-none shrink-0">v.</span>
+            <input
+              type="text"
+              inputMode="numeric"
+              pattern="[0-9]*"
+              aria-label="Quick Bible From Verse"
+              title={`Type starting verse number (1–${maxVerse}) and press Enter to project`}
+              value={verseStartInput}
+              onChange={(e) => handleVerseStartDigitsChange(e.target.value)}
+              onBlur={handleVerseStartBlur}
+              onKeyDown={handleNumericFieldKeyDown}
+              placeholder="1"
+              className="w-full min-w-0 bg-transparent text-[11px] text-white font-mono-tabular focus:outline-none"
+            />
+          </div>
 
-          <select
-            aria-label="Quick Bible To Verse"
-            value={Math.min(Math.max(verseStart, verseEnd), maxVerse)}
-            onChange={(e) => setVerseEnd(Number(e.target.value))}
-            className="col-span-2 bg-[#12151D] border border-white/15 rounded px-1.5 py-1 text-[11px] text-white font-mono-tabular focus:border-[#D4A853] focus:outline-none"
-          >
-            {Array.from(
-              { length: Math.min(12, maxVerse - Math.min(verseStart, maxVerse) + 1) },
-              (_, idx) => Math.min(verseStart, maxVerse) + idx
-            ).map((v) => (
-              <option key={v} value={v}>
-                {v === verseStart ? `–${v}` : `to ${v}`}
-              </option>
-            ))}
-          </select>
+          <div className="col-span-2 relative flex items-center bg-[#12151D] border border-white/15 rounded px-1.5 py-1 focus-within:border-[#D4A853]">
+            <span className="text-[10px] text-neutral-500 mr-1 select-none shrink-0">to</span>
+            <input
+              type="text"
+              inputMode="numeric"
+              pattern="[0-9]*"
+              aria-label="Quick Bible To Verse"
+              title={`Type ending verse number (${verseStart}–${maxVerse}) and press Enter to project`}
+              value={verseEndInput}
+              onChange={(e) => handleVerseEndDigitsChange(e.target.value)}
+              onBlur={handleVerseEndBlur}
+              onKeyDown={handleNumericFieldKeyDown}
+              placeholder={String(verseStart)}
+              className="w-full min-w-0 bg-transparent text-[11px] text-white font-mono-tabular focus:outline-none"
+            />
+          </div>
         </div>
 
         {/* Instant Preview Snippet + Fast Preview / Go Live Controls */}
@@ -685,9 +986,22 @@ export function ManualBibleNavigator({
               type="button"
               onClick={() => sendCurrentSelection('live')}
               className="px-2.5 py-1 rounded bg-[#D4A853] hover:bg-[#e1b96b] text-[#0B0D11] text-[10px] font-bold inline-flex items-center gap-1 active:scale-95 transition-transform"
+              title={
+                serviceState.displayFrozen
+                  ? 'Live Display is frozen — prepares this passage in background preview until unfrozen'
+                  : 'Send directly to Live Output'
+              }
             >
               <Radio className="w-2.5 h-2.5" />
-              {justSent === 'live' ? 'Live ✓' : isSendingLive ? 'Sync…' : 'Go Live'}
+              {justSent === 'live'
+                ? serviceState.displayFrozen
+                  ? 'Queued ✓'
+                  : 'Live ✓'
+                : isSendingLive
+                ? 'Sync…'
+                : serviceState.displayFrozen
+                ? 'Stage Next'
+                : 'Go Live'}
             </button>
           </div>
         </div>
@@ -703,9 +1017,15 @@ export function ManualBibleNavigator({
           <span className="text-xs font-semibold text-[#D4A853]">
             Manual Bible Selector
           </span>
-          <span className="text-[10px] text-neutral-400">
-            Always active — independent of Auto Mode &amp; paraphrases
-          </span>
+          {syncedFromLiveBadge ? (
+            <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-300">
+              Synced with Live Output
+            </span>
+          ) : (
+            <span className="text-[10px] text-neutral-400">
+              Auto-syncs with Live Output · independent manual control anytime
+            </span>
+          )}
         </div>
 
         {manualRef && (
@@ -732,15 +1052,18 @@ export function ManualBibleNavigator({
         )}
       </div>
 
-      {/* Fast Type-to-Live Reference Input */}
-      <form onSubmit={(e) => handleQuickRefSubmit(e, 'live')} className="flex flex-wrap items-center gap-2">
+      {/* Fast Flexible Type-to-Live Reference Input */}
+      <form onSubmit={(e) => void handleQuickRefSubmit(e, 'live')} className="flex flex-wrap items-center gap-2">
         <div className="relative flex-1 min-w-[200px]">
           <Search className="w-3.5 h-3.5 text-neutral-500 absolute left-2.5 top-2" />
           <input
             type="text"
             value={quickInput}
-            onChange={(e) => setQuickInput(e.target.value)}
-            placeholder='Quick jump: type "John 3:16", "Ps 23:1-3", or "1 Cor 13:4" and press Enter…'
+            onChange={(e) => {
+              setQuickInput(e.target.value);
+              if (localError) setLocalError(null);
+            }}
+            placeholder='Flexible jump: "john 3 16", "Jon 3:16", "Psal 23 verse 3", "1 Cor 13 4-7"…'
             className="w-full bg-[#12151D] border border-white/15 rounded pl-8 pr-3 py-1.5 text-xs text-white placeholder:text-neutral-500 focus:border-[#D4A853] focus:outline-none"
           />
         </div>
@@ -748,9 +1071,11 @@ export function ManualBibleNavigator({
           type="submit"
           className="px-3 py-1.5 rounded bg-[#D4A853] hover:bg-[#e1b96b] text-[#0B0D11] text-xs font-bold whitespace-nowrap active:scale-95 transition-transform"
         >
-          Jump Live
+          {serviceState.displayFrozen ? 'Prep Preview' : 'Jump Live'}
         </button>
       </form>
+
+      {renderDisambiguationBar()}
 
       {/* Interconnected Translation → Book → Chapter → From Verse → To Verse */}
       <div className="grid grid-cols-2 sm:grid-cols-6 gap-2 items-end">
@@ -770,7 +1095,13 @@ export function ManualBibleNavigator({
           <select
             value={book}
             onChange={(e) => {
-              setBook(e.target.value);
+              const nextB = e.target.value;
+              const nextKey = `${translation.toUpperCase()}|${nextB}`;
+              countsBookKeyRef.current = nextKey;
+              setChapterVerseCounts(
+                chapterCacheRef.current.get(nextKey) || getFallbackChapterCounts(nextB)
+              );
+              setBook(nextB);
               setChapter(1);
               setVerseStart(1);
               setVerseEnd(1);
@@ -787,62 +1118,56 @@ export function ManualBibleNavigator({
 
         <div>
           <label className="block text-[10px] text-neutral-400 mb-1">
-            Chapter <span className="text-neutral-500">({maxChapter})</span>
+            Chapter <span className="text-neutral-500">(1–{maxChapter})</span>
           </label>
-          <select
-            value={Math.min(chapter, maxChapter)}
-            onChange={(e) => {
-              setChapter(Number(e.target.value));
-              setVerseStart(1);
-              setVerseEnd(1);
-            }}
+          <input
+            type="text"
+            inputMode="numeric"
+            pattern="[0-9]*"
+            aria-label="Manual Bible Chapter"
+            value={chapterInput}
+            onChange={(e) => handleChapterDigitsChange(e.target.value)}
+            onBlur={handleChapterBlur}
+            onKeyDown={handleNumericFieldKeyDown}
+            placeholder="1"
             className="w-full bg-[#12151D] border border-white/15 rounded px-2 py-1.5 text-xs text-white font-mono-tabular focus:border-[#D4A853] focus:outline-none"
-          >
-            {Array.from({ length: maxChapter }, (_, idx) => idx + 1).map((c) => (
-              <option key={c} value={c}>
-                {c}
-              </option>
-            ))}
-          </select>
+          />
         </div>
 
         <div>
           <label className="block text-[10px] text-neutral-400 mb-1">
-            From v. <span className="text-neutral-500">({maxVerse})</span>
+            From v. <span className="text-neutral-500">(1–{maxVerse})</span>
           </label>
-          <select
-            value={Math.min(verseStart, maxVerse)}
-            onChange={(e) => {
-              const v = Number(e.target.value);
-              setVerseStart(v);
-              if (verseEnd < v) setVerseEnd(v);
-            }}
+          <input
+            type="text"
+            inputMode="numeric"
+            pattern="[0-9]*"
+            aria-label="Manual Bible From Verse"
+            value={verseStartInput}
+            onChange={(e) => handleVerseStartDigitsChange(e.target.value)}
+            onBlur={handleVerseStartBlur}
+            onKeyDown={handleNumericFieldKeyDown}
+            placeholder="1"
             className="w-full bg-[#12151D] border border-white/15 rounded px-2 py-1.5 text-xs text-white font-mono-tabular focus:border-[#D4A853] focus:outline-none"
-          >
-            {Array.from({ length: maxVerse }, (_, idx) => idx + 1).map((v) => (
-              <option key={v} value={v}>
-                {v}
-              </option>
-            ))}
-          </select>
+          />
         </div>
 
         <div>
-          <label className="block text-[10px] text-neutral-400 mb-1">To v. (Range)</label>
-          <select
-            value={Math.min(Math.max(verseStart, verseEnd), maxVerse)}
-            onChange={(e) => setVerseEnd(Number(e.target.value))}
+          <label className="block text-[10px] text-neutral-400 mb-1">
+            To v. <span className="text-neutral-500">(Range)</span>
+          </label>
+          <input
+            type="text"
+            inputMode="numeric"
+            pattern="[0-9]*"
+            aria-label="Manual Bible To Verse"
+            value={verseEndInput}
+            onChange={(e) => handleVerseEndDigitsChange(e.target.value)}
+            onBlur={handleVerseEndBlur}
+            onKeyDown={handleNumericFieldKeyDown}
+            placeholder={String(verseStart)}
             className="w-full bg-[#12151D] border border-white/15 rounded px-2 py-1.5 text-xs text-white font-mono-tabular focus:border-[#D4A853] focus:outline-none"
-          >
-            {Array.from(
-              { length: Math.min(12, maxVerse - Math.min(verseStart, maxVerse) + 1) },
-              (_, idx) => Math.min(verseStart, maxVerse) + idx
-            ).map((v) => (
-              <option key={v} value={v}>
-                {v === verseStart ? `${v} (single)` : v}
-              </option>
-            ))}
-          </select>
+          />
         </div>
       </div>
 
@@ -861,7 +1186,7 @@ export function ManualBibleNavigator({
             <button
               type="button"
               onClick={() => void handleStep(-1, true)}
-              title="Previous verse (Live)"
+              title="Previous verse"
               className="px-2 py-1 rounded bg-white/5 hover:bg-white/10 border border-white/10 text-[11px] text-neutral-200 inline-flex items-center gap-0.5 active:scale-95 transition-transform"
             >
               <ChevronLeft className="w-3.5 h-3.5" />
@@ -870,7 +1195,7 @@ export function ManualBibleNavigator({
             <button
               type="button"
               onClick={() => void handleStep(1, true)}
-              title="Next verse (Live)"
+              title="Next verse"
               className="px-2 py-1 rounded bg-white/5 hover:bg-white/10 border border-white/10 text-[11px] text-neutral-200 inline-flex items-center gap-0.5 active:scale-95 transition-transform"
             >
               Next
@@ -878,38 +1203,7 @@ export function ManualBibleNavigator({
             </button>
             <button
               type="button"
-              onClick={() => {
-                const refLabel =
-                  verseEnd > verseStart
-                    ? `${book} ${chapter}:${verseStart}–${verseEnd}`
-                    : `${book} ${chapter}:${verseStart}`;
-                const optimisticSlide: ProjectionSlide | undefined = previewText
-                  ? {
-                      id: `slide-man-${book}-${chapter}-${verseStart}-${verseEnd}-${Date.now()}`,
-                      type: 'scripture',
-                      title: refLabel,
-                      body: previewText,
-                      subtitle: `${refLabel} · ${translation}`,
-                      themeId: 'theme-scripture',
-                      verifiedSource: `Manual Bible Selection (${translation})`,
-                      confidence: 1,
-                      similarityScore: 1,
-                      scriptureMatchKind: 'manual',
-                      timestamp: new Date().toISOString(),
-                    }
-                  : undefined;
-                flashSent('preview');
-                void onProjectManualPassage({
-                  book,
-                  chapter,
-                  verseStart,
-                  verseEnd,
-                  translation,
-                  target: 'preview',
-                  pinManual: true,
-                  optimisticSlide,
-                });
-              }}
+              onClick={() => sendCurrentSelection('preview')}
               className="px-2.5 py-1 rounded bg-white/10 hover:bg-white/15 border border-white/15 text-[11px] font-medium text-white inline-flex items-center gap-1 active:scale-95 transition-transform"
             >
               <Eye className="w-3 h-3" />
@@ -917,42 +1211,19 @@ export function ManualBibleNavigator({
             </button>
             <button
               type="button"
-              onClick={() => {
-                const refLabel =
-                  verseEnd > verseStart
-                    ? `${book} ${chapter}:${verseStart}–${verseEnd}`
-                    : `${book} ${chapter}:${verseStart}`;
-                const optimisticSlide: ProjectionSlide | undefined = previewText
-                  ? {
-                      id: `slide-man-${book}-${chapter}-${verseStart}-${verseEnd}-${Date.now()}`,
-                      type: 'scripture',
-                      title: refLabel,
-                      body: previewText,
-                      subtitle: `${refLabel} · ${translation}`,
-                      themeId: 'theme-scripture',
-                      verifiedSource: `Manual Bible Selection (${translation})`,
-                      confidence: 1,
-                      similarityScore: 1,
-                      scriptureMatchKind: 'manual',
-                      timestamp: new Date().toISOString(),
-                    }
-                  : undefined;
-                flashSent('live');
-                void onProjectManualPassage({
-                  book,
-                  chapter,
-                  verseStart,
-                  verseEnd,
-                  translation,
-                  target: 'live',
-                  pinManual: true,
-                  optimisticSlide,
-                });
-              }}
+              onClick={() => sendCurrentSelection('live')}
               className="px-3 py-1 rounded bg-[#D4A853] hover:bg-[#e1b96b] text-[#0B0D11] text-[11px] font-bold inline-flex items-center gap-1 active:scale-95 transition-transform"
             >
               <Radio className="w-3 h-3" />
-              {justSent === 'live' ? 'Live ✓' : isSendingLive ? 'Syncing…' : 'Go Live'}
+              {justSent === 'live'
+                ? serviceState.displayFrozen
+                  ? 'Queued ✓'
+                  : 'Live ✓'
+                : isSendingLive
+                ? 'Syncing…'
+                : serviceState.displayFrozen
+                ? 'Stage Next'
+                : 'Go Live'}
             </button>
           </div>
         </div>
