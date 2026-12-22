@@ -68,11 +68,13 @@ export default function App() {
 
   const channelRef = useRef<BroadcastChannel | null>(null);
   const interimInFlightRef = useRef<boolean>(false);
+  const interimInFlightSinceRef = useRef<number>(0);
   const pendingInterimCueRef = useRef<{ text: string; channel: AudioChannelRole } | null>(null);
   const refinementMapRef = useRef<Map<string, string>>(new Map());
   const dismissedIdsRef = useRef<Map<string, number>>(new Map());
   const manualActionTsRef = useRef<number>(0);
   const lastAutoSlideTsRef = useRef<number>(0);
+  const instantAnalysisSeqRef = useRef<number>(0);
   const manualProjectSeqRef = useRef<number>(0);
   const stepSeqRef = useRef<number>(0);
   const stepSyncInFlightRef = useRef<boolean>(false);
@@ -510,6 +512,12 @@ export default function App() {
           if (!prev) return prev;
           const sameVersion = typeof json.version === 'number' && json.version === lastVersion;
           const sameSlide = prev.serviceState.liveSlide.id === json.serviceState!.liveSlide.id;
+          const samePreview =
+            prev.serviceState.previewSlide.id === json.serviceState!.previewSlide.id;
+          const sameLyricSync =
+            prev.serviceState.lyricSync.songId === json.serviceState!.lyricSync.songId &&
+            prev.serviceState.lyricSync.sectionId === json.serviceState!.lyricSync.sectionId &&
+            prev.serviceState.lyricSync.lineIndex === json.serviceState!.lyricSync.lineIndex;
           const sameTheme = prev.serviceState.universalThemeId === json.serviceState!.universalThemeId;
           const sameAt = prev.serviceState.lastAutoThemeAt === json.serviceState!.lastAutoThemeAt;
           const sameKp = prev.serviceState.lastKeyPointBroadcastAt === json.serviceState!.lastKeyPointBroadcastAt;
@@ -548,9 +556,16 @@ export default function App() {
             !json.sermon ||
             (prev.sermon.quotes.length === json.sermon.quotes.length &&
               prev.sermon.quotes[0]?.id === json.sermon.quotes[0]?.id);
+          const prevSug = prev.serviceState.queuedSuggestions || [];
+          const nextSug = json.serviceState!.queuedSuggestions || [];
+          const sameSuggestions =
+            prevSug.length === nextSug.length &&
+            prevSug.every((s, idx) => s.id === nextSug[idx]?.id && s.title === nextSug[idx]?.title);
           if (
             sameVersion &&
             sameSlide &&
+            samePreview &&
+            sameLyricSync &&
             sameTheme &&
             sameAt &&
             sameKp &&
@@ -567,7 +582,8 @@ export default function App() {
             sameAnn &&
             sameBibles &&
             sameCaptionCfg &&
-            sameQuotes
+            sameQuotes &&
+            sameSuggestions
           ) {
             return prev;
           }
@@ -723,6 +739,10 @@ export default function App() {
     setLiveInterim({ text: clean, channel });
     pushStageCaption(clean, true);
     if (!runCueCheck) return;
+    // Self-heal if an earlier interim check hung past 5s so interim Bible detection can NEVER freeze permanently
+    if (interimInFlightRef.current && Date.now() - interimInFlightSinceRef.current > 5_000) {
+      interimInFlightRef.current = false;
+    }
     if (interimInFlightRef.current) {
       // Queue the latest spoken interim text so Bible callouts & verbatim readings are NEVER dropped while a previous check is in flight
       pendingInterimCueRef.current = { text: clean, channel };
@@ -730,10 +750,14 @@ export default function App() {
     }
 
     interimInFlightRef.current = true;
+    interimInFlightSinceRef.current = Date.now();
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 4_500);
     try {
       const resp = await fetch('/api/analyze/interim', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
         body: JSON.stringify({ text: clean, channel }),
       });
       if (!resp.ok) return;
@@ -745,14 +769,24 @@ export default function App() {
         lastAutoSlideTsRef.current = Date.now();
         setData((prev) => {
           if (!prev) return prev;
-          const next = { ...prev, serviceState: json.serviceState! };
+          const sanitizedSuggestions = pruneDismissedSuggestions(
+            json.serviceState!.queuedSuggestions || []
+          );
+          const next = {
+            ...prev,
+            serviceState: {
+              ...json.serviceState!,
+              queuedSuggestions: sanitizedSuggestions,
+            },
+          };
           broadcastStage({ serviceState: next.serviceState, themes: next.visualThemes });
           return next;
         });
       }
     } catch {
-      // ignore transient interim check failures
+      // ignore transient interim check timeouts / failures
     } finally {
+      clearTimeout(timeoutId);
       interimInFlightRef.current = false;
       const queued = pendingInterimCueRef.current;
       if (queued && queued.text !== clean) {
@@ -926,23 +960,28 @@ export default function App() {
     refinementId?: string,
     meta?: TranscriptSegmentMeta
   ) {
+    const analysisSeq = ++instantAnalysisSeqRef.current;
     setLiveInterim(null);
     if (text.trim()) {
       pushStageCaption(text.trim(), false);
     }
     setIsAnalyzing(true);
     setErrorBanner(null);
+    const instantController = new AbortController();
+    const instantTimeout = setTimeout(() => instantController.abort(), 10_000);
     try {
       // 1. Instant local/deterministic match (<50ms): queues or projects verses, hymns, lyrics, and commands immediately
       const instantResp = await fetch('/api/analyze/instant', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: instantController.signal,
         body: JSON.stringify({
           text,
           channel,
           ...(meta || {}),
         }),
       });
+      clearTimeout(instantTimeout);
       const instantJson = (await instantResp.json()) as {
         error?: string;
         entry?: DirectorBootstrapPayload['transcripts'][0];
@@ -970,7 +1009,11 @@ export default function App() {
       }
       setData((prev) => {
         if (!prev) return prev;
-        const nextState = instantJson.serviceState || prev.serviceState;
+        const rawNext = instantJson.serviceState || prev.serviceState;
+        const nextState: ServiceState = {
+          ...rawNext,
+          queuedSuggestions: pruneDismissedSuggestions(rawNext.queuedSuggestions || []),
+        };
         if (nextState.liveSlide.id !== prev.serviceState.liveSlide.id) {
           lastAutoSlideTsRef.current = Date.now();
         }
@@ -988,10 +1031,13 @@ export default function App() {
       });
       setIsAnalyzing(false);
 
-      // 2. Non-blocking background Deep Intelligence (Gemini when online, Ollama / Offline Summarizer when offline)
+      // 2. Non-blocking background Deep Intelligence (Gemini -> OpenAI -> Vault -> Deterministic Rolling Safety Net)
+      const deepController = new AbortController();
+      const deepTimeout = setTimeout(() => deepController.abort(), 18_000);
       void fetch('/api/analyze/deep', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: deepController.signal,
         body: JSON.stringify({
           text,
           channel,
@@ -1000,6 +1046,7 @@ export default function App() {
         }),
       })
         .then(async (deepResp) => {
+          clearTimeout(deepTimeout);
           if (!deepResp.ok) return;
           const deepJson = (await deepResp.json()) as {
             entry?: DirectorBootstrapPayload['transcripts'][0];
@@ -1012,7 +1059,34 @@ export default function App() {
           if (!deepJson.aiSummaryApplied) return;
           setData((prev) => {
             if (!prev) return prev;
-            const nextState = deepJson.serviceState || prev.serviceState;
+            const incoming = deepJson.serviceState;
+            let nextState = prev.serviceState;
+            if (incoming) {
+              const prevSlideTs = Date.parse(prev.serviceState.liveSlide.timestamp || '') || 0;
+              const incSlideTs = Date.parse(incoming.liveSlide.timestamp || '') || 0;
+              const isStaleDeep = analysisSeq < instantAnalysisSeqRef.current;
+              const keepCurrentLive =
+                Date.now() - manualActionTsRef.current < 1800 ||
+                (prevSlideTs > 0 && incSlideTs > 0 && prevSlideTs > incSlideTs) ||
+                (isStaleDeep &&
+                  prev.serviceState.liveSlide.id !== incoming.liveSlide.id &&
+                  prevSlideTs >= incSlideTs);
+              const sanitizedSuggestions = pruneDismissedSuggestions(
+                incoming.queuedSuggestions || []
+              );
+              nextState = {
+                ...incoming,
+                liveSlide: keepCurrentLive ? prev.serviceState.liveSlide : incoming.liveSlide,
+                previewSlide:
+                  isStaleDeep && prevSlideTs > incSlideTs
+                    ? prev.serviceState.previewSlide
+                    : incoming.previewSlide,
+                queuedSuggestions: sanitizedSuggestions,
+              };
+              if (!keepCurrentLive && incoming.liveSlide.id !== prev.serviceState.liveSlide.id) {
+                lastAutoSlideTsRef.current = Date.now();
+              }
+            }
             const updatedTranscripts = deepJson.entry
               ? prev.transcripts.map((t) => (t.id === deepJson.entry!.id ? deepJson.entry! : t))
               : prev.transcripts;
@@ -1029,9 +1103,11 @@ export default function App() {
           });
         })
         .catch(() => {
+          clearTimeout(deepTimeout);
           // Keep instant projection intact even if background reasoning fails
         });
     } catch (err) {
+      clearTimeout(instantTimeout);
       setErrorBanner(err instanceof Error ? err.message : 'Analysis request failed');
       setIsAnalyzing(false);
     }

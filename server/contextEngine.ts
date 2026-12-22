@@ -500,14 +500,23 @@ export class ServiceContextEngine {
     }
 
     if (s.autonomyMode === 'autonomous') {
-      // Structural guard: paraphrases may never auto-project unless Sermon Mode is active and similarity >= configured threshold
+      // Structural guard: paraphrases auto-project when similarity >= configured threshold
+      // and listening mode is not explicitly locked to worship/prayer/announcements.
       if (slide.type === 'scripture' && slide.scriptureMatchKind === 'paraphrase') {
         const sim = slide.similarityScore ?? slide.confidence ?? 0;
         const threshold =
           typeof s.paraphraseAutoThreshold === 'number' && Number.isFinite(s.paraphraseAutoThreshold)
             ? Math.max(0.65, Math.min(0.95, s.paraphraseAutoThreshold))
             : 0.8;
-        if (!computeSermonModeActive(s) || sim < threshold) {
+        const modeBlocked =
+          s.sermonModeManual === 'off' ||
+          s.activeListeningMode === 'song' ||
+          s.activeListeningMode === 'hymn' ||
+          s.activeListeningMode === 'prayer' ||
+          s.activeListeningMode === 'announcements';
+        const allowParaphraseLive =
+          (computeSermonModeActive(s) || !modeBlocked) && !isProtectedStage && sim >= threshold;
+        if (!allowParaphraseLive) {
           this.enqueueSuggestion(slide);
           this.persist();
           return { projectedLive: false };
@@ -539,6 +548,13 @@ export class ServiceContextEngine {
         return { projectedLive: false };
       }
       s.liveSlide = slide;
+      // Remove newly projected slide from queuedSuggestions so already-live passages don't clog the queue
+      if (slide.type === 'scripture' && slide.title) {
+        const liveTitleLower = slide.title.trim().toLowerCase();
+        s.queuedSuggestions = s.queuedSuggestions.filter(
+          (item) => !(item.type === 'scripture' && item.title.trim().toLowerCase() === liveTitleLower)
+        );
+      }
       this.recordLiveScripture(slide);
       this.lastSlideChangeMs = now;
       this.persist();
@@ -574,7 +590,13 @@ export class ServiceContextEngine {
                   item.body.trim().toLowerCase() === slide.body.trim().toLowerCase()
                 )
             )
-          : q.filter((item) => item.title !== slide.title);
+          : q.filter(
+              (item) =>
+                !(
+                  item.type === slide.type &&
+                  item.title.trim().toLowerCase() === slide.title.trim().toLowerCase()
+                )
+            );
 
     const combined = [slide, ...filtered];
     const scriptureBucket = combined.filter((item) => item.type === 'scripture').slice(0, 6);

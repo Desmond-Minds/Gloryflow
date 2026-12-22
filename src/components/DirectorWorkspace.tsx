@@ -1244,19 +1244,46 @@ export function DirectorWorkspace({
             </p>
           )}
 
-          {/* Direct Live Verse / Section Stepper */}
+          {/* Direct Live Verse / Stanza Stepper */}
           {(() => {
             const visibleSlide =
               serviceState.displayFrozen && serviceState.frozenSlide
                 ? serviceState.frozenSlide
                 : serviceState.liveSlide;
+            const isHymnOrLyricLive =
+              (visibleSlide.type === 'hymn' || visibleSlide.type === 'lyric') &&
+              Boolean(liveSyncedSong && liveSyncedSong.sections.length > 0);
+            const activeSongSections = isHymnOrLyricLive ? liveSyncedSong!.sections : [];
+            const currentSecIdx = isHymnOrLyricLive
+              ? Math.max(
+                  0,
+                  activeSongSections.findIndex(
+                    (sec) =>
+                      sec.id === serviceState.lyricSync.sectionId ||
+                      visibleSlide.subtitle?.startsWith(sec.label)
+                  )
+                )
+              : -1;
+            const stepHymnStanza = (delta: number) => {
+              if (!isHymnOrLyricLive || !liveSyncedSong) return;
+              const nextIdx = Math.min(
+                activeSongSections.length - 1,
+                Math.max(0, currentSecIdx + delta)
+              );
+              const nextSec = activeSongSections[nextIdx];
+              if (!nextSec) return;
+              const nextSlide = buildSongSlide(liveSyncedSong, nextIdx);
+              void onProjectSlide(nextSlide, 'live');
+            };
             const anchor = serviceState.activeScriptureAnchor;
             const anchorLabel = anchor ? `${anchor.book} ${anchor.chapter}:${anchor.verse}` : null;
-            const canStep =
-              visibleSlide.type === 'scripture' ||
-              serviceState.previewSlide.type === 'scripture' ||
-              Boolean(anchor);
+            const canStep = isHymnOrLyricLive
+              ? activeSongSections.length > 1
+              : visibleSlide.type === 'scripture' ||
+                serviceState.previewSlide.type === 'scripture' ||
+                Boolean(anchor);
             const showAnchorNote =
+              !isHymnOrLyricLive &&
               Boolean(anchorLabel) &&
               (visibleSlide.scriptureMatchKind === 'paraphrase' ||
                 visibleSlide.type !== 'scripture' ||
@@ -1265,9 +1292,11 @@ export function DirectorWorkspace({
               <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                 <div className="text-xs text-neutral-300 truncate max-w-[340px]">
                   <span className="font-semibold text-white">{visibleSlide.title}</span>
-                  {visibleSlide.verifiedSource && (
+                  {visibleSlide.metadataLine && isHymnOrLyricLive ? (
+                    <span className="text-[#D4A853]"> · {visibleSlide.metadataLine}</span>
+                  ) : visibleSlide.verifiedSource ? (
                     <span className="text-neutral-500"> · {visibleSlide.verifiedSource}</span>
-                  )}
+                  ) : null}
                   {showAnchorNote && (
                     <span className="text-[#D4A853]" title="Next/Prev Verse steps from the last explicit reference or direct quote">
                       {' '}
@@ -1278,29 +1307,37 @@ export function DirectorWorkspace({
                 <div className="flex items-center gap-1.5">
                   <button
                     type="button"
-                    disabled={!canStep}
+                    disabled={isHymnOrLyricLive ? currentSecIdx <= 0 : !canStep}
                     title={
-                      anchorLabel
+                      isHymnOrLyricLive
+                        ? 'Go to previous stanza of this hymn'
+                        : anchorLabel
                         ? `Go to previous verse from ${anchorLabel}`
                         : 'Go to literal previous verse of this Bible passage'
                     }
-                    onClick={() => stepScripture(-1)}
+                    onClick={() => (isHymnOrLyricLive ? stepHymnStanza(-1) : stepScripture(-1))}
                     className="px-2.5 py-1 rounded bg-[#0B0D11] hover:bg-white/10 active:scale-[0.98] border border-white/10 text-xs text-neutral-200 inline-flex items-center gap-1 disabled:opacity-40 disabled:cursor-not-allowed transition-transform"
                   >
-                    <ChevronLeft className="w-3.5 h-3.5" /> Prev Verse
+                    <ChevronLeft className="w-3.5 h-3.5" />{' '}
+                    {isHymnOrLyricLive ? 'Prev Stanza' : 'Prev Verse'}
                   </button>
                   <button
                     type="button"
-                    disabled={!canStep}
+                    disabled={
+                      isHymnOrLyricLive ? currentSecIdx >= activeSongSections.length - 1 : !canStep
+                    }
                     title={
-                      anchorLabel
+                      isHymnOrLyricLive
+                        ? 'Go to next stanza of this hymn'
+                        : anchorLabel
                         ? `Go to next verse from ${anchorLabel}`
                         : 'Go to literal next verse of this Bible passage'
                     }
-                    onClick={() => stepScripture(1)}
+                    onClick={() => (isHymnOrLyricLive ? stepHymnStanza(1) : stepScripture(1))}
                     className="px-2.5 py-1 rounded bg-[#0B0D11] hover:bg-white/10 active:scale-[0.98] border border-white/10 text-xs text-neutral-200 inline-flex items-center gap-1 disabled:opacity-40 disabled:cursor-not-allowed transition-transform"
                   >
-                    Next Verse <ChevronRight className="w-3.5 h-3.5" />
+                    {isHymnOrLyricLive ? 'Next Stanza' : 'Next Verse'}{' '}
+                    <ChevronRight className="w-3.5 h-3.5" />
                   </button>
                 </div>
               </div>

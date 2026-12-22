@@ -951,14 +951,19 @@ export class HotStandbyOrchestrator {
       return { accepted: false, deduped: false, trimmedText: '', overlapWordsRemoved: 0, reason: 'no_words' };
     }
 
-    // 1. Check near-duplicate against any recent finalized segment within 12 seconds
+    // 1. Check near-duplicate against recent finalized segments:
+    //    - Cross-provider replay window: 12s (deduplicates rolling audio replay during provider failover)
+    //    - Same-provider echo window: 3.5s (avoids dropping intentional repeated Bible refs or refrains)
+    const hasScriptureDigits = /\b\d{1,3}\s*[:\s]\s*\d{1,3}\b|\b(?:chapter|verse)\s+\w+/i.test(cleanText);
     for (let i = this.recentSegments.length - 1; i >= 0; i--) {
       const prev = this.recentSegments[i];
-      if (nowMs - prev.timestampMs > 12_000) continue;
+      const sameProvider = prev.providerId === input.providerId;
+      const windowMs = sameProvider ? (hasScriptureDigits ? 1_800 : 3_500) : 12_000;
+      if (nowMs - prev.timestampMs > windowMs) continue;
       const sim = jaccardSimilarity(prev.normalizedWords, incomingWords);
       const prevJoined = prev.normalizedWords.join(' ');
       const incJoined = incomingWords.join(' ');
-      if (sim >= 0.82 || prevJoined === incJoined || (incomingWords.length >= 4 && prevJoined.includes(incJoined))) {
+      if (sim >= 0.85 || prevJoined === incJoined || (!sameProvider && incomingWords.length >= 4 && prevJoined.includes(incJoined))) {
         this.dedupedSegmentsTotal += 1;
         return {
           accepted: false,

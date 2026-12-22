@@ -78,6 +78,9 @@ import {
   getProviderHealthSnapshot,
   isOfflineAllowed,
   isOfflineModelId,
+  markProviderFailure,
+  markProviderSuccess,
+  orderCandidatesWithHealth,
   summarizeSermonWithFailover,
   svgToSafeDataUrl,
   transcribeAudioWithFailover,
@@ -169,6 +172,9 @@ interface StructuredTranscriptAnalysis {
     verse: number;
     translation?: string;
     isImplicitQuote?: boolean;
+    matchCategory?: 'reference' | 'verbatim_quote' | 'paraphrase' | 'biblical_story';
+    confidence?: number;
+    reason?: string;
   } | null;
   suggestedScriptures?: Array<{
     book: string;
@@ -176,6 +182,7 @@ interface StructuredTranscriptAnalysis {
     verse: number;
     translation?: string;
     confidence?: number;
+    matchCategory?: 'reference' | 'verbatim_quote' | 'paraphrase' | 'biblical_story';
     reason?: string;
   }>;
   relativeScriptureNav?: 'next_verse' | 'prev_verse' | 'switch_translation' | 'show_both' | null;
@@ -241,8 +248,14 @@ function hasExplicitHymnalKeyword(text: string): boolean {
     .replace(/\bsongs?\s+of\s+songs\b/g, ' ')
     .replace(/\bdouble\s+s\s+(?:and\s+)?s\b/g, 'ss&s')
     .replace(/\bs\.?\s*s\.?\s*(?:&|and)\s*s\.?\b/g, 'ss&s')
-    .replace(/\bsss\b/g, 'ss&s');
-  return /\b(?:church\s+hymns?|hymn\s+(?:number|no\.?)|open\s+to\s+hymn|sing\s+(?:a\s+|the\s+)?hymn|hymns?|hymnals?|hymn\s*books?|sacred\s+songs?(?:\s*(?:&|and)\s*solos?)?|s\.?\s*s\.?\s*&\s*s|ss&s|sankey|ancient\s+and\s+modern|redemption\s+hymnal|redeemed\s+hymn|baptist\s+hymnal|methodist\s+hymnal|catholic\s+hymn(?:al)?|deeper\s+life\s+hymn(?:al)?|cac\s+hymn(?:al)?|ecwa\s+hymn(?:al)?|advent\s+hymnal|anglican\s+hymnal|gospel\s+hymns?|mhb|rch)\b/i.test(
+    .replace(/\bs\.?\s*(?:&|and)\s*s\.?\b/g, 'ss&s')
+    .replace(/\bsss\b/g, 'ss&s')
+    .replace(/\bsongs?\s+(?:and|on|&)\s+solos?'?s?\b/g, 'sacred songs and solos')
+    .replace(/\bhim[\s-]+books?\b/g, 'hymnbook')
+    .replace(/\bhimnal\b/g, 'hymnal')
+    .replace(/\bhim\s+(number|no\.?|#|titled|called|\d{1,4})\b/g, 'hymn $1')
+    .replace(/\b(open|turn|sing|take)\s+(?:to\s+)?him\b/g, '$1 hymn');
+  return /\b(?:church\s+hymns?|hymn\s+(?:number|no\.?)|open\s+to\s+hymn|sing\s+(?:a\s+|the\s+)?hymn|hymns?|hymnals?|hymn[\s-]*books?|sacred\s+songs?(?:\s*(?:&|and)\s*solos?)?|s\.?\s*s\.?\s*&\s*s|ss&s|sankey|ancient\s+and\s+modern|christ\s+in\s+song|chants?\s+joyeux|himnos|redemption\s+hymn(?:al|book)?|redeemed\s+hymn|baptist\s+hymn(?:al|\s*book)?|methodist\s+hymn(?:al|\s*book)?|catholic\s+hymn(?:al|\s*book)?|deeper\s+life\s+hymn(?:al|\s*book)?|cac\s+hymn(?:al|\s*book)?|ecwa\s+hymn(?:al|\s*book)?|advent\s+hymn(?:al|\s*book)?|anglican\s+hymn(?:al|\s*book)?|gospel\s+hymns?|favorite\s+hymns?|mhb|rch)\b/i.test(
     normalized
   );
 }
@@ -290,6 +303,10 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
   let rollingKeyPointInFlight = false;
   let transcriptAnalystInFlight = false;
   let lastTranscriptAnalystAtMs = 0;
+  let lastSpokenHymnalContext: { edition: string | null; atMs: number } = {
+    edition: null,
+    atMs: 0,
+  };
 
   // Bootstrap Saved Transcript Archive from any existing session lines on first startup
   transcriptArchiveStore.seedFromExistingTranscriptsIfEmpty(engine.getStore().transcripts, {
@@ -4086,6 +4103,16 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
     const refText = normalizedText;
     const lowerText = rawSpokenText.toLowerCase();
     const explicitHymnal = hasExplicitHymnalKeyword(rawSpokenText);
+    if (explicitHymnal) {
+      const detectedEdition = songStore.detectHymnalEdition(rawSpokenText);
+      lastSpokenHymnalContext = {
+        edition: detectedEdition || lastSpokenHymnalContext.edition,
+        atMs: Date.now(),
+      };
+    }
+    const hymnModeActive = store.serviceState.activeListeningMode === 'hymn';
+    const recentHymnalContext = Date.now() - lastSpokenHymnalContext.atMs <= 45_000;
+    const allowHymnalLookup = explicitHymnal || hymnModeActive || recentHymnalContext;
 
     // Pre-check Bible quotation/paraphrase signal on raw spoken text BEFORE custom cues run
     // so uploaded cues (e.g. BOOK_MARK, BOOK_ACTS, BOOK_JOB, church phrases) NEVER hijack spoken Bible verses!
@@ -4193,10 +4220,21 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
     const prevChannelEntry = channelTranscripts.length >= 2 ? channelTranscripts[channelTranscripts.length - 2] : null;
 
     const lowerTrimmed = lowerText.trim();
-    // Strictly gate hymnal lookup behind explicit hymnal keywords (hymn, hymnal, Sacred Songs and Solos, S.S & S, etc.)
-    const rawDirectHymn = explicitHymnal ? songStore.findHymnBySpokenInstruction(text) : null;
+    const preferredHymnalEdition =
+      songStore.detectHymnalEdition(text) ||
+      (recentHymnalContext ? lastSpokenHymnalContext.edition : null);
+    // Allow hymnal lookup when explicit hymnal keywords were spoken, Hymns listening mode is active,
+    // or a hymnal book was just announced in the previous turn.
+    const rawDirectHymn =
+      allowHymnalLookup && !directParsedRef
+        ? songStore.findHymnBySpokenInstruction(text, {
+            allowBareNumber: hymnModeActive || recentHymnalContext,
+            preferredEdition: preferredHymnalEdition,
+            hymnModeActive: hymnModeActive || recentHymnalContext,
+          })
+        : null;
     const directSpokenHymn =
-      rawDirectHymn && (explicitHymnal || rawDirectHymn.song.category !== 'hymn')
+      rawDirectHymn && (allowHymnalLookup || rawDirectHymn.song.category !== 'hymn')
         ? rawDirectHymn
         : null;
 
@@ -4212,16 +4250,18 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
     const isRelativeScriptureNav = false;
 
     let directQuoteMatches =
-      !directParsedRef && !isRelativeHymnNav && !isRelativeScriptureNav && !explicitHymnal
+      !directParsedRef && !isRelativeHymnNav && !isRelativeScriptureNav && !explicitHymnal && !directSpokenHymn
         ? preQuoteMatches
         : [];
     // Catch verbatim & paraphrased Bible quotations split across two consecutive speech chunks
     if (
       directQuoteMatches.length === 0 &&
       !directParsedRef &&
+      !directSpokenHymn &&
       !isRelativeHymnNav &&
       !isRelativeScriptureNav &&
       !explicitHymnal &&
+      !hymnModeActive &&
       !hasExplicitHymnalKeyword(lastTwoWindowText) &&
       lastTwoWindowText.length > rawSpokenText.trim().length + 4
     ) {
@@ -4239,48 +4279,52 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
       }
     }
 
-    // Only allow split-chunk hymnal cues (e.g. "Open SS&S" followed by "number 120")
+    // Allow split-chunk hymnal cues for BOTH numbers AND titles
+    // (e.g. "Open Sacred Songs and Solos" followed by "120" OR "Amazing Grace")
     const allowRollingHymn =
       !directSpokenHymn &&
       !directParsedRef &&
       !isRelativeHymnNav &&
       !isRelativeScriptureNav &&
       directQuoteMatches.length === 0 &&
-      hasExplicitHymnalKeyword(lastTwoWindowText) &&
-      /\b(?:\d{1,4}|number|one|two|three|four|five|six|seven|eight|nine|ten|hundred|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|stanza)\b/i.test(
-        text
-      ) &&
+      (hasExplicitHymnalKeyword(lastTwoWindowText) || hymnModeActive || recentHymnalContext) &&
       !/\bpoint\s+(?:number\s+)?/i.test(text);
     const rollingSpokenHymn = allowRollingHymn
-      ? songStore.findHymnBySpokenInstruction(lastTwoWindowText)
+      ? songStore.findHymnBySpokenInstruction(lastTwoWindowText, {
+          allowBareNumber: hymnModeActive || recentHymnalContext,
+          preferredEdition: preferredHymnalEdition,
+          hymnModeActive: true,
+        })
       : null;
 
-    // 1. Immediate Deterministic Hymnal Cue (ONLY when explicit hymnal keyword spoken) & Worship Lyric Sync
+    // 1. Immediate Deterministic Hymnal Cue & Worship Lyric Sync
     const spokenHymn =
       directSpokenHymn ||
       (rollingSpokenHymn &&
       (rollingSpokenHymn.matchReason === 'number' ||
-        rollingSpokenHymn.matchReason === 'hymnal_title')
+        rollingSpokenHymn.matchReason === 'hymnal_title' ||
+        rollingSpokenHymn.matchReason === 'title_cue' ||
+        rollingSpokenHymn.matchReason === 'title_exact')
         ? rollingSpokenHymn
         : null);
 
-    // Focus listening on sermons, Bible references & quotations; unlock non-hymn worship lyrics
-    // when on a worship channel, in Song listening mode, acoustic singing is heard, or a lyric slide is live.
+    // Focus listening on sermons, Bible references & quotations; unlock worship/hymn lyrics
+    // when in Song/Hymn listening mode, active acoustic singing is heard, or on a worship channel.
     const isExplicitWorshipSinging =
       store.serviceState.activeListeningMode === 'song' ||
+      hymnModeActive ||
       Boolean(store.serviceState.singingDetected) ||
       (['Worship leader', 'Choir'].includes(activeChannel) &&
-        ['High-energy praise', 'Slow worship', 'Choir ministration'].includes(
+        ['High-energy praise', 'Slow worship', 'Choir ministration', 'Congregational hymns'].includes(
           store.serviceState.currentStage
-        )) ||
-      store.serviceState.liveSlide.type === 'lyric';
+        ));
 
     const shouldSkipLyricAlign =
       isRelativeHymnNav ||
       isRelativeScriptureNav ||
       Boolean(directParsedRef) ||
       Boolean(spokenHymn) ||
-      (!explicitHymnal && !isExplicitWorshipSinging) ||
+      (!allowHymnalLookup && !isExplicitWorshipSinging) ||
       (directQuoteMatches.length > 0 && directQuoteMatches[0].score >= 0.58);
 
     const rawLyricSync = shouldSkipLyricAlign
@@ -4290,9 +4334,9 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
           store.serviceState.lyricSync.songId,
           store.serviceState.lyricSync.sectionId
         );
-    // Never quote, display, or suggest hymnal lyrics unless an explicit hymnal keyword was spoken
+    // Allow hymnal lyrics whenever explicit hymnal keywords, Hymns mode, or recent hymnal context are active
     const lyricSyncResult =
-      rawLyricSync && (explicitHymnal || rawLyricSync.song.category !== 'hymn')
+      rawLyricSync && (allowHymnalLookup || rawLyricSync.song.category !== 'hymn')
         ? rawLyricSync
         : null;
 
@@ -4305,6 +4349,7 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
       (spokenHymn!.matchReason === 'number' ||
         spokenHymn!.matchReason === 'hymnal_title' ||
         spokenHymn!.matchReason === 'title_cue' ||
+        (spokenHymn!.matchReason === 'title_exact' && allowHymnalLookup) ||
         spokenHymn!.requestedSectionIndex !== undefined ||
         !validLyricSync ||
         validLyricSync.confidence < 0.78);
@@ -4335,6 +4380,10 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
         ls.songHistoryIds.push(spokenHymn.song.id);
       }
 
+      if (store.serviceState.autoModeSwitchingEnabled !== false && spokenHymn.song.category === 'hymn') {
+        setListeningMode('hymn', `Hymn detected: ${spokenHymn.song.title}`, 'Congregational hymns', activeChannel);
+      }
+
       const shouldProject = store.serviceState.autonomyMode === 'autonomous';
       engine.applySlideToPreviewOrLive(slide, shouldProject);
       if (shouldProject && nextSection) {
@@ -4345,6 +4394,7 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
           nextSection.lines[1] || spokenHymn.song.sections[targetIdx + 2]?.lines[0] || null
         );
       }
+      liveTickVersion++;
       entry.detectedIntent = `Hymnal Cue: ${spokenHymn.song.title} (${targetSection.label})`;
       activeSongAction = {
         songTitle: spokenHymn.song.title,
@@ -4379,8 +4429,31 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
         lyricSyncResult.nextLineText
       );
       slide.confidence = lyricSyncResult.confidence;
-      engine.applySlideToPreviewOrLive(slide, false);
-      entry.detectedIntent = `Lyric Sync: ${lyricSyncResult.song.title} (${lyricSyncResult.section.label})`;
+      const autoProjectHymnLyric =
+        store.serviceState.autonomyMode === 'autonomous' &&
+        lyricSyncResult.song.category === 'hymn' &&
+        allowHymnalLookup &&
+        lyricSyncResult.confidence >= 0.72;
+      engine.applySlideToPreviewOrLive(slide, autoProjectHymnLyric);
+      if (autoProjectHymnLyric) {
+        const curSecIdx = lyricSyncResult.song.sections.findIndex(
+          (sec) => sec.id === lyricSyncResult.section.id
+        );
+        const nextSec = curSecIdx >= 0 ? lyricSyncResult.song.sections[curSecIdx + 1] || null : null;
+        if (nextSec) {
+          store.serviceState.previewSlide = buildSongSectionSlide(
+            lyricSyncResult.song,
+            nextSec,
+            0,
+            nextSec.lines[1] || null
+          );
+        }
+      }
+      liveTickVersion++;
+      entry.detectedIntent =
+        lyricSyncResult.song.category === 'hymn'
+          ? `Hymnal Cue: ${lyricSyncResult.song.title} (${lyricSyncResult.section.label})`
+          : `Lyric Sync: ${lyricSyncResult.song.title} (${lyricSyncResult.section.label})`;
       activeSongAction = {
         songTitle: lyricSyncResult.song.title,
         section: lyricSyncResult.section.label,
@@ -4638,23 +4711,54 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
       }
     }
 
-    // 3. Agent 2: Verbatim/Paraphrase/Story Detector + Strict 80% Auto-Broadcast Gate (<80% strictly Suggestions sorted descending)
+    // 3. Agent 2: Verbatim/Paraphrase/Story Detector + Strict 80% Auto-Broadcast Gate (<80% strictly Suggestions)
+    // Never let a casual non-hymnal lyric sync block Bible quote/paraphrase/story detection during preaching!
+    const blockedByHighConfWorship =
+      Boolean(spokenHymn) ||
+      (Boolean(activeSongAction) &&
+        Boolean(store.serviceState.singingDetected) &&
+        Number(activeSongAction?.confidence || 0) >= 0.88);
     let suggestedVerseCount = 0;
     if (
       !parsedRef &&
       !verifiedScriptureSlide &&
       !isRelativeScriptureNav &&
       !isRelativeHymnNav &&
-      (!activeSongAction || Number(activeSongAction.confidence || 0) < 0.85)
+      !blockedByHighConfWorship
     ) {
       const dualTrans = getDualTranslation();
-      const strongQuoteMatches = directQuoteMatches;
+      let strongQuoteMatches = directQuoteMatches;
+
+      // Also scan 3-sentence rolling window when a longer Bible quote/paraphrase spans multiple speech chunks
+      if (
+        strongQuoteMatches.length === 0 &&
+        !explicitHymnal &&
+        !hasExplicitHymnalKeyword(rollingWindowText) &&
+        rollingWindowText.length > lastTwoWindowText.length + 6
+      ) {
+        const windowMatches = bibleStore.findPossibleVersesFromQuote(
+          rollingWindowText,
+          getPrimaryTranslation(),
+          3,
+          { strictLiveMode: true }
+        );
+        if (windowMatches.length > 0 && windowMatches[0].score >= 0.72) {
+          const topRef = `${windowMatches[0].book} ${windowMatches[0].chapter}:${windowMatches[0].verse}`;
+          if (!prevChannelEntry?.detectedIntent?.includes(topRef)) {
+            strongQuoteMatches = windowMatches;
+          }
+        }
+      }
+
       const excludeRefs = new Set(
         strongQuoteMatches.map((m) => `${m.book}|${m.chapter}|${m.verse}`)
       );
 
-      // Check biblical story / parable cue (e.g. "story of the prodigal son", "valley of dry bones")
-      const storyCue = matchBiblicalStoryCue(lastTwoWindowText || rawSpokenText);
+      // Check biblical story / parable cue across rolling multi-sentence window (e.g. "prodigal son", "valley of dry bones")
+      const storyCue =
+        matchBiblicalStoryCue(rawSpokenText) ||
+        matchBiblicalStoryCue(lastTwoWindowText || rawSpokenText) ||
+        matchBiblicalStoryCue(rollingWindowText || rawSpokenText);
       const storySlideList: ProjectionSlide[] = [];
       if (storyCue && !excludeRefs.has(`${storyCue.book}|${storyCue.chapter}|${storyCue.verse}`)) {
         const storySlide = await buildScriptureSlideAsync(
@@ -4677,11 +4781,34 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
         }
       }
 
-      // Radar suggestions remain strictly < 80% so ONLY verified matches >= 80% ever auto-project live
+      // If strong scripture quote or biblical story was spoken, release any accidental auto-detected Song mode
+      if (
+        (strongQuoteMatches.length > 0 && strongQuoteMatches[0].score >= 0.72) ||
+        storySlideList.length > 0
+      ) {
+        if (
+          store.serviceState.activeListeningMode === 'song' &&
+          store.serviceState.autoModeReason === 'Melodic singing detected'
+        ) {
+          store.serviceState.singingDetected = false;
+          setListeningMode('sermon', 'Bible quote/story detected', 'Main sermon', activeChannel);
+        }
+      }
+
+      // Radar suggestions remain strictly < 80% so ONLY verified matches >= 80% ever auto-project live.
+      // Never spam low-confidence Bible Radar when the speaker is announcing a hymnal or actively in Hymns mode!
+      const suppressRadarForHymn =
+        explicitHymnal || (hymnModeActive && strongQuoteMatches.length === 0 && storySlideList.length === 0);
+      const radarSource =
+        !suppressRadarForHymn && rawSpokenText.trim().split(/\s+/).length >= 3
+          ? rawSpokenText
+          : !suppressRadarForHymn && lastTwoWindowText.trim().split(/\s+/).length >= 4
+          ? lastTwoWindowText
+          : '';
       const radarMatches =
-        strongQuoteMatches.length < 3 && rawSpokenText.trim().split(/\s+/).length >= 3
+        !suppressRadarForHymn && strongQuoteMatches.length < 3 && radarSource
           ? bibleStore.findScripturalRadarSuggestions(
-              rawSpokenText,
+              radarSource,
               getPrimaryTranslation(),
               Math.max(1, 3 - strongQuoteMatches.length),
               excludeRefs
@@ -4747,20 +4874,12 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
             (b.similarityScore ?? b.confidence ?? 0) - (a.similarityScore ?? a.confidence ?? 0)
         );
 
-        // Enqueue suggestions (keeping scripture suggestions sorted descending by score)
+        // Enqueue this utterance's candidates (sorted descending within this turn, newest turn ALWAYS at top)
+        // so stale 100% references from earlier in the sermon NEVER starve or bury fresh paraphrases/stories!
         for (let i = builtSlides.length - 1; i >= 0; i--) {
           const sugSlide = builtSlides[i];
-          store.serviceState.queuedSuggestions = store.serviceState.queuedSuggestions.filter(
-            (existing) => existing.title !== sugSlide.title
-          );
           engine.enqueueSuggestion(sugSlide);
         }
-        // Keep scripture suggestions sorted highest-score first within queuedSuggestions
-        const scriptureSug = store.serviceState.queuedSuggestions
-          .filter((s) => s.type === 'scripture')
-          .sort((a, b) => (b.similarityScore ?? b.confidence ?? 0) - (a.similarityScore ?? a.confidence ?? 0));
-        const otherSug = store.serviceState.queuedSuggestions.filter((s) => s.type !== 'scripture');
-        store.serviceState.queuedSuggestions = [...scriptureSug, ...otherSug].slice(0, 12);
 
         const topSlide = builtSlides[0];
         const topScore = topSlide ? (topSlide.similarityScore ?? topSlide.confidence ?? 0) : 0;
@@ -5032,7 +5151,17 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
     // 1. Apply Cue Manager phonetic normalizer (e.g. "josh wa" -> "Joshua") before parsing Bible refs in interim speech
     const interimNorm = cueManagerStore.normalizeSpokenTextWithCustomCues(clean);
     const effectiveClean = interimNorm.changed ? interimNorm.text : clean;
-    const parsedRef = bibleStore.parseSpokenReference(effectiveClean);
+    const prevChannelLine = store.transcripts
+      .filter((t) => t.channel === activeChannel)
+      .slice(-1)[0]?.text || '';
+    const looksLikeInterimRefContinuation =
+      /\b(?:chapter|verse|vs\.?|v\.?\s*\d|\d{1,3})\b/i.test(effectiveClean) &&
+      prevChannelLine.length > 0;
+    const parsedRef =
+      bibleStore.parseSpokenReference(effectiveClean) ||
+      (looksLikeInterimRefContinuation
+        ? bibleStore.parseSpokenReference(`${prevChannelLine} ${effectiveClean}`)
+        : null);
     if (parsedRef) {
       const customInterimTrans = cueManagerStore.resolveCustomTranslationInUtterance(clean);
       if (customInterimTrans) {
@@ -5061,9 +5190,12 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
         lastInterimSig = sig;
         lastInterimAt = Date.now();
         matchedTitle = slide.title;
-        const shouldAutoProject = store.serviceState.autonomyMode === 'autonomous';
+        const manualOverrideBlocking =
+          Boolean(store.serviceState.scriptureLocked) || Boolean(store.serviceState.autoScripturePaused);
+        const shouldAutoProject =
+          store.serviceState.autonomyMode === 'autonomous' && !manualOverrideBlocking;
         engine.applySlideToPreviewOrLive(slide, shouldAutoProject);
-        if (shouldAutoProject) {
+        if (manualOverrideBlocking) {
           engine.enqueueSuggestion(slide);
         }
         changed = true;
@@ -5071,6 +5203,20 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
     } else {
       // 1b. Pre-check Bible quotation signal so custom cues never hijack spoken Bible quotes in interim captions
       const explicitHymnal = hasExplicitHymnalKeyword(clean);
+      if (explicitHymnal) {
+        const ed = songStore.detectHymnalEdition(clean);
+        lastSpokenHymnalContext = {
+          edition: ed || lastSpokenHymnalContext.edition,
+          atMs: Date.now(),
+        };
+      }
+      const interimHymnMode = store.serviceState.activeListeningMode === 'hymn';
+      const interimRecentHymnal = Date.now() - lastSpokenHymnalContext.atMs <= 45_000;
+      const allowInterimHymnal =
+        explicitHymnal ||
+        interimHymnMode ||
+        interimRecentHymnal ||
+        hasExplicitHymnalKeyword(prevChannelLine);
       const interimQuotes = !explicitHymnal
         ? bibleStore.findPossibleVersesFromQuote(clean, getPrimaryTranslation(), 4, {
             strictLiveMode: true,
@@ -5094,40 +5240,90 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
         return;
       }
 
-      // 2. Spoken hymnal cue — strictly ONLY when explicit hymnal keywords are spoken
-      const rawSpokenHymn = explicitHymnal ? songStore.findHymnBySpokenInstruction(clean) : null;
+      // 2. Spoken hymnal cue — works on explicit hymnal keywords, Hymns mode, or rolling context
+      const isInterimRelativeHymnNav =
+        (store.serviceState.liveSlide.type === 'hymn' || store.serviceState.liveSlide.type === 'lyric') &&
+        Boolean(store.serviceState.lyricSync.songId) &&
+        /\b(?:next\s+(?:stanza|verse|slide)|previous\s+(?:stanza|verse|slide)|go\s+(?:back\s+)?to\s+(?:the\s+)?(?:chorus|refrain|bridge|stanza|verse)|(?:first|second|third|fourth|fifth|last|final)\s+(?:stanza|verse)|(?:stanza|verse)\s+(?:\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten)|^(?:the\s+)?(?:refrain|chorus|bridge)$)\b/i.test(
+          clean.trim()
+        );
+      const interimPrefEdition =
+        songStore.detectHymnalEdition(clean) ||
+        (interimRecentHymnal ? lastSpokenHymnalContext.edition : null);
+      const rawSpokenHymn =
+        allowInterimHymnal && !isInterimRelativeHymnNav
+          ? songStore.findHymnBySpokenInstruction(clean, {
+              allowBareNumber: interimHymnMode || interimRecentHymnal,
+              preferredEdition: interimPrefEdition,
+              hymnModeActive: interimHymnMode || interimRecentHymnal,
+            }) ||
+            (prevChannelLine
+              ? songStore.findHymnBySpokenInstruction(`${prevChannelLine} ${clean}`, {
+                  allowBareNumber: interimHymnMode || interimRecentHymnal,
+                  preferredEdition: interimPrefEdition,
+                  hymnModeActive: true,
+                })
+              : null)
+          : null;
       const spokenHymn =
-        rawSpokenHymn && (explicitHymnal || rawSpokenHymn.song.category !== 'hymn')
+        rawSpokenHymn && (allowInterimHymnal || rawSpokenHymn.song.category !== 'hymn')
           ? rawSpokenHymn
           : null;
 
       const isExplicitWorshipSinging =
+        store.serviceState.activeListeningMode === 'song' ||
+        interimHymnMode ||
+        Boolean(store.serviceState.singingDetected) ||
         (['Worship leader', 'Choir'].includes(activeChannel) &&
-          ['High-energy praise', 'Slow worship', 'Choir ministration'].includes(
+          ['High-energy praise', 'Slow worship', 'Choir ministration', 'Congregational hymns'].includes(
             store.serviceState.currentStage
-          )) ||
-        store.serviceState.liveSlide.type === 'lyric';
+          ));
 
       if (
         spokenHymn &&
         (spokenHymn.matchReason === 'number' ||
           spokenHymn.matchReason === 'hymnal_title' ||
-          spokenHymn.matchReason === 'title_cue')
+          spokenHymn.matchReason === 'title_cue' ||
+          (spokenHymn.matchReason === 'title_exact' && allowInterimHymnal))
       ) {
         const targetIdx = Math.min(
           spokenHymn.song.sections.length - 1,
           Math.max(0, spokenHymn.requestedSectionIndex ?? 0)
         );
         const sec = spokenHymn.song.sections[targetIdx];
+        const nextSec = spokenHymn.song.sections[targetIdx + 1] || null;
         const sig = `hymn:${spokenHymn.song.id}:${sec.id}`;
         if (sig !== lastInterimSig || Date.now() - lastInterimAt >= 2500) {
           lastInterimSig = sig;
           lastInterimAt = Date.now();
           matchedTitle = spokenHymn.song.title;
-          const nextLine = sec.lines[1] || spokenHymn.song.sections[targetIdx + 1]?.lines[0] || null;
+          const nextLine = sec.lines[1] || nextSec?.lines[0] || null;
           const slide = buildSongSectionSlide(spokenHymn.song, sec, 0, nextLine);
           slide.confidence = 0.95;
-          engine.applySlideToPreviewOrLive(slide, store.serviceState.autonomyMode === 'autonomous');
+          const ls = store.serviceState.lyricSync;
+          ls.songId = spokenHymn.song.id;
+          ls.songTitle = spokenHymn.song.title;
+          ls.sectionId = sec.id;
+          ls.sectionLabel = sec.label;
+          ls.lineIndex = 0;
+          ls.nextLineText = nextLine;
+          ls.confidence = 0.95;
+          if (!ls.songHistoryIds.includes(spokenHymn.song.id)) {
+            ls.songHistoryIds.push(spokenHymn.song.id);
+          }
+          if (store.serviceState.autoModeSwitchingEnabled !== false && spokenHymn.song.category === 'hymn') {
+            setListeningMode('hymn', `Hymn detected: ${spokenHymn.song.title}`, 'Congregational hymns', activeChannel);
+          }
+          const shouldProject = store.serviceState.autonomyMode === 'autonomous';
+          engine.applySlideToPreviewOrLive(slide, shouldProject);
+          if (shouldProject && nextSec) {
+            store.serviceState.previewSlide = buildSongSectionSlide(
+              spokenHymn.song,
+              nextSec,
+              0,
+              nextSec.lines[1] || spokenHymn.song.sections[targetIdx + 2]?.lines[0] || null
+            );
+          }
           changed = true;
         }
       } else if (!explicitHymnal) {
@@ -5177,12 +5373,17 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
               const sugSlide = builtSlides[i];
               engine.enqueueSuggestion(sugSlide);
             }
+            const manualOverrideBlocking =
+              Boolean(store.serviceState.scriptureLocked) || Boolean(store.serviceState.autoScripturePaused);
             if (builtSlides[0]) {
-              store.serviceState.previewSlide = builtSlides[0];
+              if (!manualOverrideBlocking) {
+                store.serviceState.previewSlide = builtSlides[0];
+              }
               const sermonModeActive = computeSermonModeActive(store.serviceState);
               store.serviceState.sermonModeActive = sermonModeActive;
               if (
                 store.serviceState.autonomyMode === 'autonomous' &&
+                !manualOverrideBlocking &&
                 shouldAutoProjectBibleQuote(quoteMatches, {
                   sermonModeActive,
                   threshold:
@@ -5196,27 +5397,74 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
             }
             changed = true;
           }
-        } else if (isExplicitWorshipSinging) {
-          const lyricMatch = songStore.alignLiveLyrics(
-            clean,
-            store.serviceState.lyricSync.songId,
-            store.serviceState.lyricSync.sectionId
-          );
-          if (lyricMatch && lyricMatch.song.category !== 'hymn' && lyricMatch.confidence >= 0.64) {
-            const sig = `lyric:${lyricMatch.song.id}:${lyricMatch.section.id}:${lyricMatch.lineIndex}`;
-            if (sig !== lastInterimSig || Date.now() - lastInterimAt >= 2000) {
-              lastInterimSig = sig;
-              lastInterimAt = Date.now();
-              matchedTitle = lyricMatch.song.title;
-              const slide = buildSongSectionSlide(
-                lyricMatch.song,
-                lyricMatch.section,
-                lyricMatch.lineIndex,
-                lyricMatch.nextLineText
+        } else {
+          // 3b. Check biblical story / parable cue even on interim speech so continuous streams still detect stories
+          const interimStory = matchBiblicalStoryCue(clean);
+          if (interimStory) {
+            const sig = `story:${interimStory.book}:${interimStory.chapter}:${interimStory.verse}`;
+            if (sig !== lastInterimSig || Date.now() - lastInterimAt >= 2800) {
+              const storySlide = await buildScriptureSlideAsync(
+                interimStory.book,
+                interimStory.chapter,
+                interimStory.verse,
+                getPrimaryTranslation(),
+                dualTrans
               );
-              slide.confidence = lyricMatch.confidence;
-              engine.applySlideToPreviewOrLive(slide, false);
-              changed = true;
+              if (storySlide) {
+                lastInterimSig = sig;
+                lastInterimAt = Date.now();
+                matchedTitle = storySlide.title;
+                const pct = Math.round(interimStory.score * 100);
+                storySlide.confidence = interimStory.score;
+                storySlide.similarityScore = interimStory.score;
+                storySlide.scriptureMatchKind = 'paraphrase';
+                storySlide.matchReason = interimStory.reason;
+                storySlide.subtitle = `${storySlide.subtitle || storySlide.title} · ${pct}% Story Match`;
+                storySlide.verifiedSource = `Story Match (${interimStory.storyTitle})`;
+                storySlide.timestamp = timestamp;
+                engine.enqueueSuggestion(storySlide);
+                changed = true;
+              }
+            }
+          } else if (isExplicitWorshipSinging || allowInterimHymnal) {
+            const lyricMatch = songStore.alignLiveLyrics(
+              clean,
+              store.serviceState.lyricSync.songId,
+              store.serviceState.lyricSync.sectionId
+            );
+            if (
+              lyricMatch &&
+              (allowInterimHymnal || lyricMatch.song.category !== 'hymn') &&
+              lyricMatch.confidence >= 0.64
+            ) {
+              const sig = `lyric:${lyricMatch.song.id}:${lyricMatch.section.id}:${lyricMatch.lineIndex}`;
+              if (sig !== lastInterimSig || Date.now() - lastInterimAt >= 2000) {
+                lastInterimSig = sig;
+                lastInterimAt = Date.now();
+                matchedTitle = lyricMatch.song.title;
+                const slide = buildSongSectionSlide(
+                  lyricMatch.song,
+                  lyricMatch.section,
+                  lyricMatch.lineIndex,
+                  lyricMatch.nextLineText
+                );
+                slide.confidence = lyricMatch.confidence;
+                const ls = store.serviceState.lyricSync;
+                ls.songId = lyricMatch.song.id;
+                ls.songTitle = lyricMatch.song.title;
+                ls.sectionId = lyricMatch.section.id;
+                ls.sectionLabel = lyricMatch.section.label;
+                ls.lineIndex = lyricMatch.lineIndex;
+                ls.nextLineText = lyricMatch.nextLineText;
+                ls.confidence = lyricMatch.confidence;
+                const autoProjectHymnLyric =
+                  store.serviceState.autonomyMode === 'autonomous' &&
+                  lyricMatch.song.category === 'hymn' &&
+                  allowInterimHymnal &&
+                  lyricMatch.confidence >= 0.72;
+                engine.applySlideToPreviewOrLive(slide, autoProjectHymnLyric);
+                changed = true;
+              }
             }
           }
         }
@@ -5224,6 +5472,7 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
     }
 
     if (changed) {
+      liveTickVersion++;
       engine.persist();
       notifyStageStateChanged();
     }
@@ -5272,15 +5521,186 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
       sermon: result.sermon,
       announcements: result.announcements,
       activeSongAction: result.activeSongAction,
-      instantMatched: Boolean(result.verifiedScriptureSlide || result.activeSongAction),
+      instantMatched: Boolean(
+        result.verifiedScriptureSlide || result.entry.detectedIntent?.startsWith('Hymnal ')
+      ),
       suggestedVerseCount: result.suggestedVerseCount,
       aiSummaryApplied: false,
     });
   });
 
+  let deepAnalysisInFlightCount = 0;
+
+  function parseLooseDeepJson(raw: string): StructuredTranscriptAnalysis | null {
+    const trimmed = (raw || '').trim();
+    if (!trimmed) return null;
+    try {
+      return JSON.parse(trimmed) as StructuredTranscriptAnalysis;
+    } catch {
+      const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
+      const candidate = fenced ? fenced[1].trim() : trimmed;
+      const firstBrace = candidate.indexOf('{');
+      const lastBrace = candidate.lastIndexOf('}');
+      if (firstBrace >= 0 && lastBrace > firstBrace) {
+        try {
+          return JSON.parse(candidate.slice(firstBrace, lastBrace + 1)) as StructuredTranscriptAnalysis;
+        } catch {
+          return null;
+        }
+      }
+      return null;
+    }
+  }
+
+  function isTrivialFillerUtterance(raw: string): boolean {
+    const clean = (raw || '').trim();
+    if (!clean) return true;
+    const words = clean.split(/\s+/).filter(Boolean);
+    if (words.length >= 4) return false;
+    if (/\d/.test(clean)) return false;
+    if (/\b(?:chapter|verse|bible|scripture|psalm|proverb|genesis|exodus|matthew|mark|luke|john|romans|acts|hebrews|revelation|david|goliath|moses|elijah|daniel|jonah|lazarus|prodigal|samaritan|jericho|abraham|isaac|jacob|esther|gideon|job|paul|peter)\b/i.test(clean)) {
+      return false;
+    }
+    return /^(?:amen|hallelujah|praise\s+(?:the\s+)?lord|praise\s+god|thank\s+you(?:\s+(?:jesus|lord))?|yes(?:\s+(?:lord|sir|amen))?|glory(?:\s+to\s+god)?|okay|ok|alright|right|yeah|uh|um|mm|hmm|church|hello|hi)[\s.!?,]*$/i.test(
+      clean
+    );
+  }
+
   /**
-   * Asynchronous Deep Intelligence Route (Gemini 4 Hydrogen):
-   * Runs non-blockingly in the background for sermon outline, quotes, stage detection, and announcements.
+   * Deterministic rolling-window scripture fallback when cloud AI is offline, cooling down,
+   * or skipped — guarantees Bible references, verbatim quotes, paraphrases, and stories keep
+   * working continuously whenever transcription is active.
+   */
+  async function runRollingDeterministicScriptureSafetyNet(params: {
+    store: ReturnType<ServiceContextEngine['getStore']>;
+    rollingWindow: string;
+    latestText: string;
+    timestamp: string;
+    entry?: TranscriptEntry;
+  }): Promise<boolean> {
+    const { store, rollingWindow, latestText, timestamp, entry } = params;
+    const primaryTrans = getPrimaryTranslation();
+    const dualTrans = getDualTranslation();
+    const manualOverrideBlocking =
+      Boolean(store.serviceState.scriptureLocked) || Boolean(store.serviceState.autoScripturePaused);
+
+    if (hasExplicitHymnalKeyword(latestText)) return false;
+
+    // 1. Check multi-sentence spoken reference (e.g. book spoken in previous chunk, chapter/verse in current)
+    const refInWindow = bibleStore.parseSpokenReference(rollingWindow);
+    if (refInWindow) {
+      const refTitle = `${refInWindow.book} ${refInWindow.chapter}:${refInWindow.verse}`;
+      const alreadyLive =
+        store.serviceState.liveSlide.type === 'scripture' &&
+        store.serviceState.liveSlide.title.toLowerCase() === refTitle.toLowerCase();
+      if (!alreadyLive) {
+        const slide = await buildScriptureSlideAsync(
+          refInWindow.book,
+          refInWindow.chapter,
+          refInWindow.verse,
+          refInWindow.translation || primaryTrans,
+          dualTrans
+        );
+        if (slide) {
+          slide.scriptureMatchKind = 'reference';
+          slide.similarityScore = 1.0;
+          slide.confidence = 0.96;
+          slide.matchReason = '100% Rolling Transcript Reference';
+          const shouldAuto = store.serviceState.autonomyMode === 'autonomous' && !manualOverrideBlocking;
+          engine.applySlideToPreviewOrLive(slide, shouldAuto);
+          if (manualOverrideBlocking) engine.enqueueSuggestion(slide);
+          if (entry && !entry.detectedIntent) entry.detectedIntent = `Scripture: ${slide.title}`;
+          return true;
+        }
+      }
+    }
+
+    // 2. Check biblical story / parable cue across rolling window
+    const storyCue = matchBiblicalStoryCue(rollingWindow);
+    if (storyCue) {
+      const storySlide = await buildScriptureSlideAsync(
+        storyCue.book,
+        storyCue.chapter,
+        storyCue.verse,
+        primaryTrans,
+        dualTrans
+      );
+      if (storySlide) {
+        const pct = Math.round(storyCue.score * 100);
+        storySlide.scriptureMatchKind = 'paraphrase';
+        storySlide.similarityScore = storyCue.score;
+        storySlide.confidence = storyCue.score;
+        storySlide.matchReason = storyCue.reason;
+        storySlide.subtitle = `${storySlide.subtitle || storySlide.title} · ${pct}% Story Match`;
+        storySlide.verifiedSource = `Story Match (${storyCue.storyTitle})`;
+        storySlide.timestamp = timestamp;
+        engine.enqueueSuggestion(storySlide);
+        if (!manualOverrideBlocking) {
+          store.serviceState.previewSlide = storySlide;
+        }
+        if (entry && !entry.detectedIntent) {
+          entry.detectedIntent = `Story Match: ${storySlide.title} (${pct}%)`;
+        }
+        return true;
+      }
+    }
+
+    // 3. Check rolling quote / paraphrase match
+    const quoteHits = bibleStore.findPossibleVersesFromQuote(rollingWindow, primaryTrans, 3, {
+      strictLiveMode: true,
+    });
+    if (quoteHits.length > 0) {
+      let updated = false;
+      for (let i = quoteHits.length - 1; i >= 0; i--) {
+        const qm = quoteHits[i];
+        const s = await buildScriptureSlideAsync(qm.book, qm.chapter, qm.verse, primaryTrans, dualTrans);
+        if (!s) continue;
+        const isVerbatim = qm.matchType === 'verbatim_quote';
+        const sim = qm.textualSimilarity ?? qm.score;
+        const pct = Math.round(sim * 100);
+        s.confidence = qm.score;
+        s.similarityScore = sim;
+        s.scriptureMatchKind = isVerbatim ? 'verbatim_quote' : 'paraphrase';
+        s.subtitle = `${s.subtitle || s.title} · ${pct}% ${isVerbatim ? 'Verbatim' : 'Paraphrase'}`;
+        s.verifiedSource = isVerbatim
+          ? `Direct Bible Quote (${primaryTrans})`
+          : `Bible Paraphrase (${primaryTrans})`;
+        s.timestamp = timestamp;
+        engine.enqueueSuggestion(s);
+        if (i === 0) {
+          if (!manualOverrideBlocking) store.serviceState.previewSlide = s;
+          const sermonModeActive = computeSermonModeActive(store.serviceState);
+          if (
+            store.serviceState.autonomyMode === 'autonomous' &&
+            !manualOverrideBlocking &&
+            shouldAutoProjectBibleQuote(quoteHits, {
+              sermonModeActive,
+              threshold:
+                typeof store.serviceState.paraphraseAutoThreshold === 'number'
+                  ? store.serviceState.paraphraseAutoThreshold
+                  : PARAPHRASE_AUTO_THRESHOLD,
+            })
+          ) {
+            engine.applySlideToPreviewOrLive(s, true);
+          }
+          if (entry && !entry.detectedIntent) {
+            entry.detectedIntent = `Scripture Match: ${s.title} (${pct}%)`;
+          }
+        }
+        updated = true;
+      }
+      return updated;
+    }
+
+    return false;
+  }
+
+  /**
+   * Asynchronous Deep Intelligence Route with Automatic Multi-Provider Failover:
+   * Runs non-blockingly in the background for Bible references, verbatim quotes, paraphrases,
+   * biblical stories, sermon outline, quotes, stage detection, and announcements.
+   * Automatically fails over across Gemini models -> OpenAI -> Universal AI Vault -> deterministic rolling engine
+   * so Bible auto-detection never stops working after extended live transcription.
    */
   router.post('/analyze/deep', async (req, res) => {
     const { text, channel, entryId, alreadyMatchedScripture } = req.body as {
@@ -5295,108 +5715,132 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
     }
 
     const store = engine.getStore();
+    const activeChannel = channel || store.serviceState.activeChannel;
+    const timestamp = new Date().toISOString();
     const selectedSermonModel = store.selectedProviders.sermon_intelligence;
     const allowOffline = isOfflineAllowed(store.serviceState.engineMode, selectedSermonModel);
+    const entry = entryId ? store.transcripts.find((t) => t.id === entryId) : undefined;
 
-    if (allowOffline || !isGeminiConfigured() || selectedSermonModel.startsWith('openai-') || selectedSermonModel === 'huggingface-open-source') {
-      if (allowOffline) {
-        const localRecap = buildOfflineExtractiveSummary(store.sermon, store.transcripts);
-        if (localRecap.centralMessage) store.sermon.liveSummary = localRecap.centralMessage;
-        if (localRecap.majorPoints.length > 0) {
-          const seen = new Set(store.sermon.keyTakeaways.map((k) => k.trim().toLowerCase()));
-          const merged = [...store.sermon.keyTakeaways];
-          for (const pt of localRecap.majorPoints) {
-            const norm = pt.trim().toLowerCase();
-            if (norm && !seen.has(norm)) {
-              seen.add(norm);
-              merged.push(pt.trim());
-            }
-          }
-          store.sermon.keyTakeaways = merged.slice(0, 20);
-        }
-        engine.persist();
-        maybeTriggerAutoTheme();
-        res.json({
-          serviceState: store.serviceState,
-          sermon: store.sermon,
-          announcements: store.announcements,
-          visualThemes: getAllVisualThemes(store),
-          aiSummaryApplied: true,
-          providerUsed: localRecap.providerUsed,
-        });
-        return;
-      }
+    const channelRecent = store.transcripts
+      .filter((t) => t.channel === activeChannel)
+      .slice(-4);
+    const recentTexts = channelRecent.map((t) => t.contextualCorrection || t.text);
+    if (!recentTexts.some((t) => t.trim() === text.trim())) {
+      recentTexts.push(text.trim());
+    }
+    const rollingDeepWindow = recentTexts.slice(-4).join(' ').trim();
 
-      // Strict online-only: try other configured online models (OpenAI/HF), NEVER silently drop to offline
-      if (isOpenAIConfigured() || isHuggingFaceConfigured()) {
-        const summary = await summarizeSermonWithFailover({
-          sermon: store.sermon,
-          transcripts: store.transcripts,
-          engineMode: store.serviceState.engineMode,
-          preferredModelId: selectedSermonModel,
-        });
-        if (summary.ok) {
-          store.sermon.liveSummary = summary.recap.centralMessage;
-          engine.persist();
-          maybeTriggerAutoTheme();
-          res.json({
-            serviceState: store.serviceState,
-            sermon: store.sermon,
-            announcements: store.announcements,
-            visualThemes: getAllVisualThemes(store),
-            aiSummaryApplied: true,
-            providerUsed: summary.recap.providerUsed,
-          });
-          return;
-        }
-      }
-
+    // Save cloud RPM quota on trivial 1–2 word filler interjections ("Amen", "Hallelujah")
+    if (isTrivialFillerUtterance(text)) {
       res.json({
+        entry,
         serviceState: store.serviceState,
         sermon: store.sermon,
         announcements: store.announcements,
         aiSummaryApplied: false,
-        onlineUnavailable: true,
+        skippedFiller: true,
       });
       return;
     }
 
-    const activeChannel = channel || store.serviceState.activeChannel;
-    const timestamp = new Date().toISOString();
-    const model = resolveModelForTask(
-      store.serviceState.engineMode,
-      'sermon_intelligence',
-      store.selectedProviders
-    );
-    const geminiDeepModel =
-      model === 'gemini-3.5-flash-lite' || model === 'gemini-4-hydrogen'
-        ? model
-        : 'gemini-4-hydrogen';
+    if (allowOffline) {
+      let changedOffline = false;
+      if (!alreadyMatchedScripture) {
+        changedOffline = await runRollingDeterministicScriptureSafetyNet({
+          store,
+          rollingWindow: rollingDeepWindow,
+          latestText: text.trim(),
+          timestamp,
+          entry,
+        });
+      }
+      const localRecap = buildOfflineExtractiveSummary(store.sermon, store.transcripts);
+      if (localRecap.centralMessage) store.sermon.liveSummary = localRecap.centralMessage;
+      if (localRecap.majorPoints.length > 0) {
+        const seen = new Set(store.sermon.keyTakeaways.map((k) => k.trim().toLowerCase()));
+        const merged = [...store.sermon.keyTakeaways];
+        for (const pt of localRecap.majorPoints) {
+          const norm = pt.trim().toLowerCase();
+          if (norm && !seen.has(norm)) {
+            seen.add(norm);
+            merged.push(pt.trim());
+          }
+        }
+        store.sermon.keyTakeaways = merged.slice(0, 20);
+      }
+      if (changedOffline) {
+        liveTickVersion++;
+        notifyStageStateChanged();
+      }
+      engine.persist();
+      maybeTriggerAutoTheme();
+      res.json({
+        entry,
+        serviceState: store.serviceState,
+        sermon: store.sermon,
+        announcements: store.announcements,
+        visualThemes: getAllVisualThemes(store),
+        aiSummaryApplied: true,
+        providerUsed: localRecap.providerUsed,
+      });
+      return;
+    }
+
+    // Prevent concurrent LLM burst pile-up during rapid speech (which causes 429 rate limits after a few minutes)
+    if (deepAnalysisInFlightCount >= 2) {
+      const localFound = !alreadyMatchedScripture
+        ? await runRollingDeterministicScriptureSafetyNet({
+            store,
+            rollingWindow: rollingDeepWindow,
+            latestText: text.trim(),
+            timestamp,
+            entry,
+          })
+        : false;
+      if (localFound) {
+        liveTickVersion++;
+        engine.persist();
+        notifyStageStateChanged();
+      }
+      res.json({
+        entry,
+        serviceState: store.serviceState,
+        sermon: store.sermon,
+        announcements: store.announcements,
+        visualThemes: getAllVisualThemes(store),
+        aiSummaryApplied: localFound,
+        throttled: !localFound,
+      });
+      return;
+    }
+
     const recentTranscripts = store.transcripts
       .slice(-6)
-      .map((t) => `[${t.channel}] ${t.text}`)
+      .map((t) => `[${t.channel}] ${t.contextualCorrection || t.text}`)
       .join('\n');
     const dictionaryList = store.dictionary.map((d) => d.term).join(', ');
     const customCuePromptBlock = cueManagerStore.buildDetectionSystemInstructionBlock(
       bibleStore.getTranslations()
     );
 
-    try {
-      const interaction = await withTimeout(
-        ai.interactions.create(
-        {
-          model: geminiDeepModel,
-          system_instruction: `You are GLORYFLOW AI, an expert sermon-focused church media director.
-Analyze the latest church service transcript chunk in context.
-PRIMARY FOCUS: Sermons, Bible references, verbatim or near-verbatim Bible quotations (with or without references), and concise live sermon key points / takeaways.
+    const systemInstruction = `You are GLORYFLOW AI, an expert sermon-focused church media director.
+Analyze the latest church service transcript chunk together with the recent transcript context.
+PRIMARY FOCUS: Accurate auto-detection of Bible passages from the transcript — including:
+  (a) Explicit Bible references (including ASR-misheard book names, chapters, or verses split across sentences),
+  (b) Verbatim or near-verbatim Bible quotations (even without any reference spoken),
+  (c) Conceptual or modern paraphrases of Bible verses (e.g. "don't worry about tomorrow, God feeds the birds" -> Matthew 6:26 / 6:34),
+  (d) Biblical stories, parables, characters, or events recounted during preaching (e.g. Prodigal Son -> Luke 15:11, David & Goliath -> 1 Samuel 17:45, Daniel in the lions' den -> Daniel 6:16, Three Hebrew boys / fiery furnace -> Daniel 3:17, Woman with the issue of blood -> Mark 5:25, Lazarus -> John 11:43, Valley of dry bones -> Ezekiel 37:3, Good Samaritan -> Luke 10:30, Walls of Jericho -> Joshua 6:20, Red Sea -> Exodus 14:13, Feeding the 5,000 -> John 6:9, Jonah -> Jonah 1:17, Abraham & Isaac -> Genesis 22:7, Esther -> Esther 4:14, Blind Bartimaeus -> Mark 10:46, Zacchaeus -> Luke 19:2, etc.).
+
 CRITICAL POLICIES:
-1. NEVER invent or fabricate Bible verse text or song lyrics. Only output book/chapter/verse references or song identifiers.
+1. NEVER invent or fabricate Bible verse text or song lyrics. Only output canonical book/chapter/verse references (e.g. "Psalms", "1 Corinthians", "John") or song identifiers.
 2. STRICT HYMNAL GUARD: NEVER suggest, quote, or return songOrHymnCue for ANY hymn or hymnal wording UNLESS the speaker explicitly says a hymnal keyword such as "hymn", "hymnal", "hymnbook", "Sacred Songs and Solos", or "S.S & S" ("SS&S"). Even if a spoken phrase also appears in a hymn (e.g. "The Lord is my shepherd", "Holy holy holy", "Great is thy faithfulness", "Amazing grace"), focus strictly on Bible passages and sermon key points — omit songOrHymnCue.
-3. HIGHEST-PROBABILITY BIBLE QUOTES (VERBATIM & NEAR-VERBATIM): Whenever the speaker quotes, nearly quotes, paraphrases, or alludes to ANY Bible verse WITHOUT stating the book/chapter/verse, return up to 3 candidate references in suggestedScriptures sorted strictly from highest to lowest probability (with calibrated confidence 0.0–1.0), and put the #1 highest-probability canonical verse in scriptureReference with isImplicitQuote=true.
-4. LIVE SERMON KEY POINTS, PUNCHLINES & GRAMMAR POLICY: Whenever the preacher shares a clear teaching point, numbered point, memorable punchline, or takeaway, paraphrase or polish it into ONE grammatically complete, meaningful, stand-alone declarative sentence (8–24 words, proper punctuation, zero fillers like "um/you know", zero dangling fragments or stage directions) in sermonPoint.takeaway / sermonPoint.outlineTitle and/or sermonPoint.verbatimQuote. Only set quoteType='verbatim' if verbatimQuote matches the speaker's actual words; otherwise set quoteType='punchline' (memorable rhetorical line), 'key_point', or 'ai_summary'.
+3. HIGHEST-PROBABILITY BIBLE DETECTION (REFERENCES, VERBATIM, PARAPHRASES & STORIES): Whenever the speaker cites, quotes, paraphrases, or retells a biblical story/event across the latest utterance or rolling transcript context, return up to 3 candidate references in suggestedScriptures sorted strictly from highest to lowest probability (with calibrated confidence 0.0–1.0 and matchCategory), AND put the #1 highest-probability canonical verse in scriptureReference (with isImplicitQuote=true unless an explicit book+chapter+verse was stated, plus matchCategory and calibrated confidence 0.0–1.0).
+4. LIVE SERMON KEY POINTS, PUNCHLINES & GRAMMAR POLICY: Whenever the preacher shares a clear teaching point, numbered point, memorable punchline, or takeaway, paraphrase or polish it into ONE grammatically complete, meaningful, stand-alone declarative sentence (8–24 words, proper punctuation, zero fillers like "um/you know", zero dangling fragments or stage directions) in sermonPoint.takeaway / sermonPoint.outlineTitle and/or sermonPoint.verbatimQuote. Only set quoteType='verbatim' if verbatimQuote matches the speaker's actual words; otherwise set quoteType='punchline', 'key_point', or 'ai_summary'.
 5. SPEAKER & CHURCH DETECTION: If the speaker introduces themselves or is introduced by name (e.g. "My name is Pastor..."), set detectedSpeakerName. If a church/ministry name is explicitly announced, set detectedChurchName. Otherwise omit them.
-6. Recognize West African / Nigerian / International church expressions, accents, code-switching, and local names. Vocabulary hints: ${dictionaryList}.${customCuePromptBlock}`,
-          input: `Current Service State:
+6. Recognize West African / Nigerian / International church expressions, accents, code-switching, and local names. Vocabulary hints: ${dictionaryList}.${customCuePromptBlock}
+Return ONLY valid JSON matching the requested structure.`;
+
+    const userInput = `Current Service State:
 - Stage: ${store.serviceState.currentStage}
 - Active Channel: ${activeChannel}
 - Current Live Slide: ${store.serviceState.liveSlide.type} — ${store.serviceState.liveSlide.title}
@@ -5407,122 +5851,295 @@ Recent Transcript Context:
 ${recentTranscripts}
 
 Latest Utterance (${activeChannel}):
-"${text.trim()}"`,
-          generation_config: { thinking_level: 'low' },
-          store: false,
-          response_format: {
-            type: 'text',
-            mime_type: 'application/json',
-            schema: {
-              type: 'object',
-              properties: {
-                detectedStage: { type: 'string' },
-                stageConfidence: { type: 'number' },
-                ambiguityNote: { type: 'string' },
-                scriptureReference: {
-                  type: 'object',
-                  properties: {
-                    book: { type: 'string' },
-                    chapter: { type: 'integer' },
-                    verse: { type: 'integer' },
-                    translation: { type: 'string' },
-                    isImplicitQuote: { type: 'boolean' },
-                  },
-                  required: ['book', 'chapter', 'verse'],
-                },
-                suggestedScriptures: {
-                  type: 'array',
-                  items: {
-                    type: 'object',
-                    properties: {
-                      book: { type: 'string' },
-                      chapter: { type: 'integer' },
-                      verse: { type: 'integer' },
-                      translation: { type: 'string' },
-                      confidence: { type: 'number' },
-                      reason: { type: 'string' },
-                    },
-                    required: ['book', 'chapter', 'verse'],
-                  },
-                },
-                songOrHymnCue: {
-                  type: 'object',
-                  properties: {
-                    titleOrNumber: { type: 'string' },
-                    hymnalEdition: { type: 'string' },
-                    requestedStanzaNumbers: {
-                      type: 'array',
-                      items: { type: 'integer' },
-                    },
-                    repeatRefrain: { type: 'boolean' },
-                  },
-                },
-                sermonPoint: {
-                  type: 'object',
-                  properties: {
-                    outlineTitle: { type: 'string' },
-                    subpoint: { type: 'string' },
-                    takeaway: { type: 'string' },
-                    actionPoint: { type: 'string' },
-                    pastorPrayerPoint: { type: 'string' },
-                    aiSuggestedPrayer: { type: 'string' },
-                    verbatimQuote: { type: 'string' },
-                    quoteType: { type: 'string', enum: ['verbatim', 'key_point', 'punchline', 'ai_summary'] },
-                    quoteConfidence: { type: 'number' },
-                    sermonThemeUpdate: { type: 'string' },
-                  },
-                },
-                detectedSpeakerName: { type: 'string' },
-                detectedChurchName: { type: 'string' },
-                announcements: {
-                  type: 'array',
-                  items: {
-                    type: 'object',
-                    properties: {
-                      title: { type: 'string' },
-                      dateText: { type: 'string' },
-                      timeText: { type: 'string' },
-                      venue: { type: 'string' },
-                      organizer: { type: 'string' },
-                      targetGroup: { type: 'string' },
-                      registrationDeadline: { type: 'string' },
-                      summary: { type: 'string' },
-                    },
-                    required: ['title', 'summary'],
-                  },
-                },
-                matchedCustomCue: {
-                  type: 'object',
-                  properties: {
-                    cue: { type: 'string' },
-                    rawAction: { type: 'string' },
-                    nativeActionType: { type: 'string' },
-                    translationCode: { type: 'string' },
-                    book: { type: 'string' },
-                    chapter: { type: 'integer' },
-                    verse: { type: 'integer' },
-                    listeningMode: { type: 'string' },
-                    serviceStage: { type: 'string' },
-                    autonomyMode: { type: 'string' },
-                    hymnQuery: { type: 'string' },
-                    bannerTitle: { type: 'string' },
-                    bannerBody: { type: 'string' },
-                  },
-                  required: ['cue'],
-                },
-                liveSummaryUpdate: { type: 'string' },
-              },
+"${text.trim()}"`;
+
+    const deepResponseSchema = {
+      type: 'object',
+      properties: {
+        detectedStage: { type: 'string' },
+        stageConfidence: { type: 'number' },
+        ambiguityNote: { type: 'string' },
+        scriptureReference: {
+          type: 'object',
+          properties: {
+            book: { type: 'string' },
+            chapter: { type: 'integer' },
+            verse: { type: 'integer' },
+            translation: { type: 'string' },
+            isImplicitQuote: { type: 'boolean' },
+            matchCategory: {
+              type: 'string',
+              enum: ['reference', 'verbatim_quote', 'paraphrase', 'biblical_story'],
             },
+            confidence: { type: 'number' },
+            reason: { type: 'string' },
+          },
+          required: ['book', 'chapter', 'verse'],
+        },
+        suggestedScriptures: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              book: { type: 'string' },
+              chapter: { type: 'integer' },
+              verse: { type: 'integer' },
+              translation: { type: 'string' },
+              confidence: { type: 'number' },
+              matchCategory: {
+                type: 'string',
+                enum: ['reference', 'verbatim_quote', 'paraphrase', 'biblical_story'],
+              },
+              reason: { type: 'string' },
+            },
+            required: ['book', 'chapter', 'verse'],
           },
         },
-        { timeout: 12_000 }
-      ),
-      15_000,
-      'Deep sermon analysis'
-      );
+        songOrHymnCue: {
+          type: 'object',
+          properties: {
+            titleOrNumber: { type: 'string' },
+            hymnalEdition: { type: 'string' },
+            requestedStanzaNumbers: {
+              type: 'array',
+              items: { type: 'integer' },
+            },
+            repeatRefrain: { type: 'boolean' },
+          },
+        },
+        sermonPoint: {
+          type: 'object',
+          properties: {
+            outlineTitle: { type: 'string' },
+            subpoint: { type: 'string' },
+            takeaway: { type: 'string' },
+            actionPoint: { type: 'string' },
+            pastorPrayerPoint: { type: 'string' },
+            aiSuggestedPrayer: { type: 'string' },
+            verbatimQuote: { type: 'string' },
+            quoteType: { type: 'string', enum: ['verbatim', 'key_point', 'punchline', 'ai_summary'] },
+            quoteConfidence: { type: 'number' },
+            sermonThemeUpdate: { type: 'string' },
+          },
+        },
+        detectedSpeakerName: { type: 'string' },
+        detectedChurchName: { type: 'string' },
+        announcements: {
+          type: 'array',
+          items: {
+            type: 'object',
+            properties: {
+              title: { type: 'string' },
+              dateText: { type: 'string' },
+              timeText: { type: 'string' },
+              venue: { type: 'string' },
+              organizer: { type: 'string' },
+              targetGroup: { type: 'string' },
+              registrationDeadline: { type: 'string' },
+              summary: { type: 'string' },
+            },
+            required: ['title', 'summary'],
+          },
+        },
+        matchedCustomCue: {
+          type: 'object',
+          properties: {
+            cue: { type: 'string' },
+            rawAction: { type: 'string' },
+            nativeActionType: { type: 'string' },
+            translationCode: { type: 'string' },
+            book: { type: 'string' },
+            chapter: { type: 'integer' },
+            verse: { type: 'integer' },
+            listeningMode: { type: 'string' },
+            serviceStage: { type: 'string' },
+            autonomyMode: { type: 'string' },
+            hymnQuery: { type: 'string' },
+            bannerTitle: { type: 'string' },
+            bannerBody: { type: 'string' },
+          },
+          required: ['cue'],
+        },
+        liveSummaryUpdate: { type: 'string' },
+      },
+    };
 
-      const analysis = JSON.parse(interaction.output_text || '{}') as StructuredTranscriptAnalysis;
-      const entry = entryId ? store.transcripts.find((t) => t.id === entryId) : undefined;
+    // Build health-aware failover candidate list across all configured online LLM providers
+    const resolvedModel = resolveModelForTask(
+      store.serviceState.engineMode,
+      'sermon_intelligence',
+      store.selectedProviders
+    );
+    const rawCandidates: string[] = [];
+    if (isGeminiConfigured()) {
+      const prefGemini =
+        resolvedModel === 'gemini-3.5-flash-lite' ||
+        resolvedModel === 'gemini-4-hydrogen' ||
+        resolvedModel === 'gemini-helium'
+          ? resolvedModel
+          : 'gemini-4-hydrogen';
+      rawCandidates.push(prefGemini, 'gemini-3.5-flash-lite', 'gemini-4-hydrogen', 'gemini-helium');
+    }
+    if (isOpenAIConfigured()) {
+      if (selectedSermonModel.startsWith('openai-')) {
+        rawCandidates.unshift('openai-gpt-4o-mini');
+      } else {
+        rawCandidates.push('openai-gpt-4o-mini');
+      }
+    }
+    const hasVaultProvider =
+      universalAiVault.getEligibleProvidersForFunction('bible_matching').length > 0 ||
+      universalAiVault.getEligibleProvidersForFunction('sermon_analysis').length > 0;
+    if (hasVaultProvider) {
+      rawCandidates.push('universal-vault');
+    }
+
+    const candidates = orderCandidatesWithHealth(rawCandidates);
+
+    deepAnalysisInFlightCount++;
+    try {
+      let analysis: StructuredTranscriptAnalysis | null = null;
+      let providerUsed = '';
+      let lastError: unknown = null;
+
+      for (const candId of candidates) {
+        try {
+          if (
+            candId === 'gemini-4-hydrogen' ||
+            candId === 'gemini-3.5-flash-lite' ||
+            candId === 'gemini-helium'
+          ) {
+            const interaction = await withTimeout(
+              ai.interactions.create(
+                {
+                  model: candId,
+                  system_instruction: systemInstruction,
+                  input: userInput,
+                  generation_config: { thinking_level: 'low' },
+                  store: false,
+                  response_format: {
+                    type: 'text',
+                    mime_type: 'application/json',
+                    schema: deepResponseSchema,
+                  },
+                },
+                { timeout: 11_000 }
+              ),
+              13_000,
+              `Deep analysis (${candId})`
+            );
+            const parsed = parseLooseDeepJson(interaction.output_text || '');
+            if (!parsed) throw new Error(`${candId} returned empty or invalid JSON`);
+            analysis = parsed;
+            providerUsed = candId;
+            markProviderSuccess(candId);
+            break;
+          } else if (candId === 'openai-gpt-4o-mini') {
+            const apiKey = process.env.OPENAI_API_KEY?.trim();
+            if (!apiKey) throw new Error('OPENAI_API_KEY missing');
+            const resp = await fetch('https://api.openai.com/v1/chat/completions', {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${apiKey}`,
+                'Content-Type': 'application/json',
+              },
+              signal: AbortSignal.timeout(12_000),
+              body: JSON.stringify({
+                model: 'gpt-4o-mini',
+                response_format: { type: 'json_object' },
+                max_tokens: 700,
+                messages: [
+                  {
+                    role: 'system',
+                    content: `${systemInstruction}\nOutput JSON with optional keys: detectedStage, stageConfidence, scriptureReference { book, chapter, verse, translation, isImplicitQuote, matchCategory, confidence, reason }, suggestedScriptures [{ book, chapter, verse, translation, confidence, matchCategory, reason }], sermonPoint { outlineTitle, takeaway, verbatimQuote, quoteType, quoteConfidence, sermonThemeUpdate }, detectedSpeakerName, detectedChurchName, announcements, liveSummaryUpdate.`,
+                  },
+                  { role: 'user', content: userInput },
+                ],
+              }),
+            });
+            if (!resp.ok) throw new Error(`OpenAI HTTP ${resp.status}`);
+            const data = (await resp.json()) as {
+              choices?: Array<{ message?: { content?: string } }>;
+            };
+            const parsed = parseLooseDeepJson(data.choices?.[0]?.message?.content || '');
+            if (!parsed) throw new Error('OpenAI returned invalid JSON');
+            analysis = parsed;
+            providerUsed = 'openai-gpt-4o-mini';
+            markProviderSuccess(candId);
+            break;
+          } else if (candId === 'universal-vault') {
+            const vaultFn =
+              universalAiVault.getEligibleProvidersForFunction('bible_matching').length > 0
+                ? 'bible_matching'
+                : 'sermon_analysis';
+            const vaultRes = await invokeUniversalText({
+              fn: vaultFn,
+              systemPrompt: `${systemInstruction}\nOutput JSON with optional keys: detectedStage, stageConfidence, scriptureReference { book, chapter, verse, translation, isImplicitQuote, matchCategory, confidence, reason }, suggestedScriptures [{ book, chapter, verse, translation, confidence, matchCategory, reason }], sermonPoint { outlineTitle, takeaway, verbatimQuote, quoteType, quoteConfidence, sermonThemeUpdate }, detectedSpeakerName, detectedChurchName, announcements, liveSummaryUpdate.`,
+              userPrompt: userInput,
+              jsonMode: true,
+              maxTokens: 750,
+            });
+            if (!vaultRes.ok) throw new Error(vaultRes.error || 'Universal AI Vault call failed');
+            const parsed = parseLooseDeepJson(vaultRes.text);
+            if (!parsed) throw new Error('Universal AI Vault returned invalid JSON');
+            analysis = parsed;
+            providerUsed = vaultRes.keyLabel || vaultRes.providerId || 'universal-vault';
+            markProviderSuccess(candId);
+            break;
+          }
+        } catch (err) {
+          lastError = err;
+          markProviderFailure(candId, err instanceof Error ? err.message : String(err));
+        }
+      }
+
+      // If all cloud LLM candidates failed or none are configured, run our deterministic rolling-window safety net
+      // so Bible detection NEVER stops working while transcription is running!
+      if (!analysis) {
+        let safetyChanged = false;
+        if (!alreadyMatchedScripture) {
+          safetyChanged = await runRollingDeterministicScriptureSafetyNet({
+            store,
+            rollingWindow: rollingDeepWindow,
+            latestText: text.trim(),
+            timestamp,
+            entry,
+          });
+        }
+        if (safetyChanged) {
+          liveTickVersion++;
+          engine.persist();
+          notifyStageStateChanged();
+          res.json({
+            entry,
+            serviceState: store.serviceState,
+            sermon: store.sermon,
+            announcements: store.announcements,
+            visualThemes: getAllVisualThemes(store),
+            aiSummaryApplied: true,
+            providerUsed: 'deterministic-rolling-fallback',
+          });
+          return;
+        }
+        if (lastError) {
+          const mapped = extractGeminiErrorMessage(lastError);
+          engine.persist();
+          res.status(mapped.status).json({
+            error: mapped.message,
+            serviceState: store.serviceState,
+          });
+          return;
+        }
+        res.json({
+          entry,
+          serviceState: store.serviceState,
+          sermon: store.sermon,
+          announcements: store.announcements,
+          aiSummaryApplied: false,
+          onlineUnavailable: true,
+        });
+        return;
+      }
 
       if (analysis.matchedCustomCue?.cue) {
         const aiCueRes = await executeAiMatchedCustomCue(
@@ -5546,6 +6163,10 @@ Latest Utterance (${activeChannel}):
         );
       }
 
+      const manualOverrideBlocking =
+        Boolean(store.serviceState.scriptureLocked) || Boolean(store.serviceState.autoScripturePaused);
+      let stateMutated = false;
+
       if (analysis.scriptureReference && !alreadyMatchedScripture) {
         const ref = analysis.scriptureReference;
         const targetTrans = ref.translation || getPrimaryTranslation();
@@ -5557,25 +6178,85 @@ Latest Utterance (${activeChannel}):
           getDualTranslation()
         );
         if (slide) {
-          if (ref.isImplicitQuote) {
-            const sim = bibleStore.computeVerseSimilarity(text, ref.book, ref.chapter, ref.verse, targetTrans);
-            slide.scriptureMatchKind = 'paraphrase';
-            slide.similarityScore = sim;
-            slide.confidence = sim;
-            slide.subtitle = `${slide.subtitle || `${slide.title} · ${targetTrans}`} · ${Math.round(
-              sim * 100
-            )}% Paraphrase`;
-            slide.verifiedSource = `AI Bible Paraphrase (${targetTrans})`;
+          const isStory = ref.matchCategory === 'biblical_story';
+          const isVerbatim = ref.matchCategory === 'verbatim_quote';
+          const isImplicit = Boolean(ref.isImplicitQuote) || isStory || ref.matchCategory === 'paraphrase';
+
+          if (isImplicit) {
+            const lexicalSim = Math.max(
+              bibleStore.computeVerseSimilarity(text, ref.book, ref.chapter, ref.verse, targetTrans),
+              bibleStore.computeVerseSimilarity(rollingDeepWindow, ref.book, ref.chapter, ref.verse, targetTrans)
+            );
+            const rawAiConf =
+              typeof ref.confidence === 'number' && Number.isFinite(ref.confidence)
+                ? Math.max(0.4, Math.min(0.98, ref.confidence))
+                : isStory
+                ? 0.84
+                : 0.78;
+            // Combine lexical overlap with calibrated semantic confidence so conceptual paraphrases
+            // and biblical stories aren't crushed to 15% and dropped!
+            const effectiveScore = Number(
+              Math.min(
+                0.96,
+                Math.max(
+                  lexicalSim,
+                  isStory
+                    ? rawAiConf * 0.92
+                    : isVerbatim
+                    ? rawAiConf * 0.94
+                    : rawAiConf >= 0.86
+                    ? rawAiConf * 0.91
+                    : rawAiConf * 0.84
+                )
+              ).toFixed(2)
+            );
+            const pct = Math.round(effectiveScore * 100);
+            slide.scriptureMatchKind = isVerbatim ? 'verbatim_quote' : 'paraphrase';
+            slide.similarityScore = effectiveScore;
+            slide.confidence = effectiveScore;
+            const kindBadge = isStory ? 'Story Match' : isVerbatim ? 'Verbatim' : 'Paraphrase';
+            slide.subtitle = `${slide.subtitle || `${slide.title} · ${targetTrans}`} · ${pct}% ${kindBadge}`;
+            slide.matchReason = ref.reason || `${pct}% AI ${kindBadge} (${targetTrans})`;
+            slide.verifiedSource = isStory
+              ? `AI Story Match (${targetTrans})`
+              : isVerbatim
+              ? `AI Verbatim Match (${targetTrans})`
+              : `AI Bible Paraphrase (${targetTrans})`;
+
+            const threshold = Math.max(
+              0.8,
+              typeof store.serviceState.paraphraseAutoThreshold === 'number'
+                ? store.serviceState.paraphraseAutoThreshold
+                : PARAPHRASE_AUTO_THRESHOLD
+            );
+            const canAutoLive =
+              store.serviceState.autonomyMode === 'autonomous' &&
+              !manualOverrideBlocking &&
+              effectiveScore >= threshold;
+
+            if (canAutoLive) {
+              engine.applySlideToPreviewOrLive(slide, true);
+              lastLiveScriptureAtMs = Date.now();
+            } else {
+              engine.enqueueSuggestion(slide);
+              if (!manualOverrideBlocking) {
+                store.serviceState.previewSlide = slide;
+              }
+            }
           } else {
             slide.scriptureMatchKind = 'reference';
             slide.similarityScore = 1.0;
             slide.confidence = 0.96;
+            slide.matchReason = '100% Explicit Scripture Reference (AI Verified)';
+            const shouldAutoProject =
+              store.serviceState.autonomyMode === 'autonomous' && !manualOverrideBlocking;
+            engine.applySlideToPreviewOrLive(slide, shouldAutoProject);
+            if (manualOverrideBlocking) {
+              engine.enqueueSuggestion(slide);
+            } else if (shouldAutoProject) {
+              lastLiveScriptureAtMs = Date.now();
+            }
           }
-          // For implicit quotes, forceLive=false lets applySlideToPreviewOrLive enforce Sermon Mode + >=80% similarity.
-          engine.applySlideToPreviewOrLive(
-            slide,
-            !ref.isImplicitQuote && store.serviceState.autonomyMode === 'autonomous'
-          );
           store.sermon.scriptureIndex.unshift({
             reference: slide.title,
             translation: targetTrans,
@@ -5583,10 +6264,12 @@ Latest Utterance (${activeChannel}):
             timestamp,
           });
           if (entry && !entry.detectedIntent) entry.detectedIntent = `Scripture: ${slide.title}`;
+          stateMutated = true;
         }
       }
 
       if (analysis.suggestedScriptures?.length && !alreadyMatchedScripture) {
+        const liveTitleLower = store.serviceState.liveSlide.title.trim().toLowerCase();
         const rankedSuggestions = [...analysis.suggestedScriptures]
           .sort((a, b) => (b.confidence ?? 0.7) - (a.confidence ?? 0.7))
           .slice(0, 3);
@@ -5600,21 +6283,35 @@ Latest Utterance (${activeChannel}):
             getDualTranslation()
           );
           if (sugSlide) {
-            const conf = sug.confidence ?? 0.72;
-            const sim = bibleStore.computeVerseSimilarity(text, sug.book, sug.chapter, sug.verse, targetTrans);
-            sugSlide.scriptureMatchKind = 'paraphrase';
-            sugSlide.similarityScore = sim;
-            sugSlide.confidence = Math.min(conf, Math.max(sim, 0.5));
-            sugSlide.subtitle = `${sugSlide.subtitle || `${sugSlide.title} · ${targetTrans}`} · ${Math.round(
-              sugSlide.similarityScore * 100
-            )}% Paraphrase`;
+            if (sugSlide.title.trim().toLowerCase() === liveTitleLower) continue;
+            const isStory = sug.matchCategory === 'biblical_story';
+            const isVerbatim = sug.matchCategory === 'verbatim_quote';
+            const rawConf =
+              typeof sug.confidence === 'number' && Number.isFinite(sug.confidence)
+                ? Math.max(0.35, Math.min(0.95, sug.confidence))
+                : 0.72;
+            const lexicalSim = Math.max(
+              bibleStore.computeVerseSimilarity(text, sug.book, sug.chapter, sug.verse, targetTrans),
+              bibleStore.computeVerseSimilarity(rollingDeepWindow, sug.book, sug.chapter, sug.verse, targetTrans)
+            );
+            const effectiveScore = Number(
+              Math.min(0.94, Math.max(lexicalSim, rawConf * (isStory ? 0.9 : 0.85))).toFixed(2)
+            );
+            const pct = Math.round(effectiveScore * 100);
+            const kindBadge = isStory ? 'Story Match' : isVerbatim ? 'Verbatim' : 'Paraphrase';
+            sugSlide.scriptureMatchKind = isVerbatim ? 'verbatim_quote' : 'paraphrase';
+            sugSlide.similarityScore = effectiveScore;
+            sugSlide.confidence = effectiveScore;
+            sugSlide.matchReason = sug.reason || `${pct}% AI ${kindBadge}`;
+            sugSlide.subtitle = `${sugSlide.subtitle || `${sugSlide.title} · ${targetTrans}`} · ${pct}% ${kindBadge}`;
             sugSlide.verifiedSource = sug.reason
               ? `AI Possible Verse: ${sug.reason}`
-              : `AI Bible Paraphrase (${targetTrans})`;
+              : `AI ${kindBadge} (${targetTrans})`;
             engine.enqueueSuggestion(sugSlide);
-            if (!analysis.scriptureReference) {
+            if (!analysis.scriptureReference && !manualOverrideBlocking) {
               store.serviceState.previewSlide = sugSlide;
             }
+            stateMutated = true;
           }
         }
         if (entry && !entry.detectedIntent) {
@@ -5624,9 +6321,13 @@ Latest Utterance (${activeChannel}):
         }
       }
 
+      const deepAllowHymnal =
+        hasExplicitHymnalKeyword(text) ||
+        store.serviceState.activeListeningMode === 'hymn' ||
+        Date.now() - lastSpokenHymnalContext.atMs <= 45_000;
       if (
         analysis.songOrHymnCue &&
-        hasExplicitHymnalKeyword(text) &&
+        deepAllowHymnal &&
         !alreadyMatchedScripture &&
         !entry?.detectedIntent
       ) {
@@ -5640,7 +6341,11 @@ Latest Utterance (${activeChannel}):
           .filter(Boolean)
           .join(' ');
         const matchedHymn =
-          songStore.findHymnBySpokenInstruction(cueStr) ||
+          songStore.findHymnBySpokenInstruction(cueStr, {
+            allowBareNumber: true,
+            preferredEdition: lastSpokenHymnalContext.edition,
+            hymnModeActive: true,
+          }) ||
           (() => {
             const s = songStore.searchSongs(
               cue.titleOrNumber || '',
@@ -5656,14 +6361,30 @@ Latest Utterance (${activeChannel}):
             Math.max(0, matchedHymn.requestedSectionIndex ?? 0)
           );
           const sec = matchedHymn.song.sections[secIdx];
-          const slide = buildSongSectionSlide(matchedHymn.song, sec, 0, sec.lines[1] || null);
+          const nextSec = matchedHymn.song.sections[secIdx + 1] || null;
+          const slide = buildSongSectionSlide(
+            matchedHymn.song,
+            sec,
+            0,
+            sec.lines[1] || nextSec?.lines[0] || null
+          );
           slide.confidence = 0.9;
           store.serviceState.lyricSync.songId = matchedHymn.song.id;
           store.serviceState.lyricSync.songTitle = matchedHymn.song.title;
           store.serviceState.lyricSync.sectionId = sec.id;
           store.serviceState.lyricSync.sectionLabel = sec.label;
-          engine.applySlideToPreviewOrLive(slide, store.serviceState.autonomyMode === 'autonomous');
+          const shouldProject = store.serviceState.autonomyMode === 'autonomous';
+          engine.applySlideToPreviewOrLive(slide, shouldProject);
+          if (shouldProject && nextSec) {
+            store.serviceState.previewSlide = buildSongSectionSlide(
+              matchedHymn.song,
+              nextSec,
+              0,
+              nextSec.lines[1] || null
+            );
+          }
           if (entry) entry.detectedIntent = `Hymnal Cue: ${matchedHymn.song.title} (${sec.label})`;
+          stateMutated = true;
         }
       }
 
@@ -5704,7 +6425,7 @@ Latest Utterance (${activeChannel}):
         }
         const rawPointBody = (sp.verbatimQuote || sp.takeaway || sp.outlineTitle || '').trim();
         const qType = sp.verbatimQuote ? sp.quoteType || 'key_point' : sp.quoteType === 'punchline' ? 'punchline' : 'key_point';
-        const pointBody = qType === 'verbatim' ? polishGrammaticalSentence(rawPointBody) : polishGrammaticalSentence(rawPointBody);
+        const pointBody = polishGrammaticalSentence(rawPointBody);
         const grammarOk = pointBody.length >= 20 && (qType === 'verbatim' || isGrammaticallyCompleteSentence(pointBody));
         const isDuplicatePoint =
           pointBody.length > 0 &&
@@ -5750,6 +6471,7 @@ Latest Utterance (${activeChannel}):
           if (entry && !entry.detectedIntent) {
             entry.detectedIntent = `Sermon ${qType}: ${pointBody.slice(0, 48)}…`;
           }
+          stateMutated = true;
         }
       }
 
@@ -5790,6 +6512,7 @@ Latest Utterance (${activeChannel}):
               confidence: 0.9,
               timestamp,
             });
+            stateMutated = true;
           }
         }
         if (entry && !entry.detectedIntent) {
@@ -5797,6 +6520,10 @@ Latest Utterance (${activeChannel}):
         }
       }
 
+      if (stateMutated) {
+        liveTickVersion++;
+        notifyStageStateChanged();
+      }
       engine.persist();
       maybeTriggerAutoTheme();
       res.json({
@@ -5806,6 +6533,7 @@ Latest Utterance (${activeChannel}):
         announcements: store.announcements,
         visualThemes: getAllVisualThemes(store),
         aiSummaryApplied: true,
+        providerUsed,
       });
     } catch (err) {
       const mapped = extractGeminiErrorMessage(err);
@@ -5814,6 +6542,8 @@ Latest Utterance (${activeChannel}):
         error: mapped.message,
         serviceState: store.serviceState,
       });
+    } finally {
+      deepAnalysisInFlightCount = Math.max(0, deepAnalysisInFlightCount - 1);
     }
   });
 

@@ -821,12 +821,19 @@ export function StageCanvas({
                   </div>
                 )}
 
-                {(slide.type === 'quotation' || slide.type === 'scripture' || (slide.type === 'key_point' && slide.subtitle)) && (
+                {(slide.type === 'quotation' ||
+                  slide.type === 'scripture' ||
+                  (slide.type === 'key_point' && slide.subtitle) ||
+                  (slide.type === 'hymn' && !typo.showTopHeader)) && (
                   <p
                     className="font-extrabold tracking-wide shrink-0"
                     style={{
                       marginTop: `${Math.max(6, Math.round(28 * scale))}px`,
-                      fontSize: `${slide.type === 'key_point' ? Math.max(8, Math.round(34 * scale * refScale)) : refFooterPx}px`,
+                      fontSize: `${
+                        slide.type === 'key_point' || slide.type === 'hymn'
+                          ? Math.max(8, Math.round(34 * scale * refScale))
+                          : refFooterPx
+                      }px`,
                       color: accentColorResolved,
                       textShadow: shadowValue,
                     }}
@@ -835,6 +842,8 @@ export function StageCanvas({
                       ? `— ${slide.title}`
                       : slide.type === 'key_point'
                       ? `— ${slide.subtitle}`
+                      : slide.type === 'hymn'
+                      ? `${slide.subtitle || slide.title}${slide.metadataLine ? ` · ${slide.metadataLine}` : ''}`
                       : slide.title}
                   </p>
                 )}

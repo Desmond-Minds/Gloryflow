@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -210,10 +210,19 @@ export function PreviewSongHymnDeck({
   const [savingPaste, setSavingPaste] = useState(false);
   const [pasteStatus, setPasteStatus] = useState<string | null>(null);
 
-  // Keep selectedSong initialized if songs load asynchronously
+  const lastSyncedSongIdRef = useRef<string | null>(liveSyncedSong?.id || null);
+
+  // Auto-sync the stanza deck whenever AI detects or projects a new hymn/song,
+  // while still letting the operator manually pick any other hymn from the dropdown.
   useEffect(() => {
     if (!selectedSong && (liveSyncedSong || songs[0])) {
       setSelectedSong(liveSyncedSong || songs[0] || null);
+      lastSyncedSongIdRef.current = liveSyncedSong?.id || null;
+      return;
+    }
+    if (liveSyncedSong && liveSyncedSong.id !== lastSyncedSongIdRef.current) {
+      lastSyncedSongIdRef.current = liveSyncedSong.id;
+      setSelectedSong(liveSyncedSong);
     }
   }, [liveSyncedSong, songs, selectedSong]);
 

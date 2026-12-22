@@ -234,8 +234,17 @@ export const BIBLE_TRANSLATION_CATALOG: Array<{
   language: string;
   publicDomainApiSlug?: string;
 }> = [
-  // Core pre-installed offline English translations (Public Domain & CC-BY-SA 4.0)
+  // Core pre-installed offline English translations
   { code: 'KJV', name: 'King James Version (Full 66-Book Offline)', language: 'English', publicDomainApiSlug: 'kjv' },
+  { code: 'NIV', name: 'New International Version — UK (Full 66-Book Offline)', language: 'English' },
+  { code: 'NKJV', name: 'New King James Version (Full 66-Book Offline)', language: 'English' },
+  { code: 'NLT', name: 'New Living Translation (Full 66-Book Offline)', language: 'English' },
+  { code: 'ESV', name: 'English Standard Version (Full 66-Book Offline)', language: 'English' },
+  { code: 'AMP', name: 'Amplified Bible (Full 66-Book Offline)', language: 'English' },
+  { code: 'MSG', name: 'The Message Bible 2002 (Full 66-Book Offline)', language: 'English' },
+  { code: 'GNT', name: 'Good News Translation (Full 66-Book Offline)', language: 'English' },
+  { code: 'NRSV', name: 'New Revised Standard Version 1989 (Full 66-Book Offline)', language: 'English' },
+  { code: 'RSV', name: 'Revised Standard Version (Full 66-Book Offline)', language: 'English' },
   { code: 'BSB', name: 'Berean Standard Bible (Full 66-Book Offline)', language: 'English' },
   { code: 'WEB', name: 'World English Bible (Full 66-Book Offline)', language: 'English', publicDomainApiSlug: 'web' },
   { code: 'WEBBE', name: 'World English Bible — British (Full 66-Book Offline)', language: 'English', publicDomainApiSlug: 'webbe' },
@@ -3207,7 +3216,14 @@ export class VerifiedBibleStore {
     ) => {
       const chapter = Number(chRaw);
       const verse = Number(vRaw);
-      const text = typeof textRaw === 'string' ? textRaw.replace(/<[^>]+>/g, '').trim() : '';
+      const text =
+        typeof textRaw === 'string'
+          ? textRaw
+              .replace(/<[^>]+>/g, '')
+              .replace(/^[⁰¹²³⁴⁵⁶⁷⁸⁹]+\s*/, '')
+              .replace(/\s+/g, ' ')
+              .trim()
+          : '';
       const bookName =
         typeof bookRaw === 'number'
           ? this.resolveBookByNumberOrName(null, bookRaw)
@@ -3392,16 +3408,33 @@ export class VerifiedBibleStore {
       // Direct book map at this level
       if (parseBookMap(root) > 0) return;
 
-      // Known container wrappers: { data: ... }, { bible: ... }, { translation: ... }, { content: ... }, { books: { ... } }
-      for (const wrapKey of ['books', 'data', 'bible', 'translation', 'content', 'scripture', 'old_testament', 'new_testament']) {
-        if (root[wrapKey] && typeof root[wrapKey] === 'object') {
-          parseNode(root[wrapKey], depth + 1);
-          if (imported.length > 0 && wrapKey !== 'old_testament' && wrapKey !== 'new_testament') return;
+      // Known container wrappers: { data: ... }, { bible: ... }, { "Old Testament": ..., "New Testament": ... }
+      const multiPartKeys = new Set([
+        'old_testament',
+        'new_testament',
+        'old testament',
+        'new testament',
+        'ot',
+        'nt',
+      ]);
+      for (const [rawKey, val] of Object.entries(root)) {
+        if (!val || typeof val !== 'object') continue;
+        const lowerKey = rawKey.toLowerCase().trim();
+        if (multiPartKeys.has(lowerKey)) {
+          parseNode(val, depth + 1);
         }
       }
       if (imported.length > 0) return;
 
-      // Single-key translation wrapper: { "NIV": { "Genesis": { "1": { "1": "..." } } } } or { "NKJV": [...] }
+      for (const wrapKey of ['books', 'data', 'bible', 'translation', 'content', 'scripture']) {
+        if (root[wrapKey] && typeof root[wrapKey] === 'object') {
+          parseNode(root[wrapKey], depth + 1);
+          if (imported.length > 0) return;
+        }
+      }
+      if (imported.length > 0) return;
+
+      // Single-key or small container wrapper: { "NIV": { "Genesis": { "1": { "1": "..." } } } }
       const objKeys = Object.keys(root).filter(
         (k) => root[k] && typeof root[k] === 'object'
       );
@@ -3410,7 +3443,6 @@ export class VerifiedBibleStore {
           const val = root[k];
           if (val && typeof val === 'object') {
             parseNode(val, depth + 1);
-            if (imported.length > 0) return;
           }
         }
       }

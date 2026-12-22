@@ -542,6 +542,8 @@ export function AudioCapturePanel({
   const lastDispatchedRef = useRef<{ text: string; at: number }>({ text: '', at: 0 });
   const lastInterimSentRef = useRef<{ text: string; at: number }>({ text: '', at: 0 });
   const interimThrottleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const interimCommitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastInterimCommittedRef = useRef<string>('');
   const latestInterimRef = useRef<string>('');
   const rollingBufferRef = useRef<RollingAudioBuffer>(
     new RollingAudioBuffer({ sampleRate: SAMPLE_RATE, maxRetentionMs: 30_000, targetChunkMs: 2000 })
@@ -732,7 +734,9 @@ export function AudioCapturePanel({
     }
     const raw = finalBufferRef.current.trim();
     finalBufferRef.current = '';
-    const text = deduplicateOverlapText(lastTailWordsRef.current, raw);
+    const hasExplicitScriptureCue = /\b(?:\d{1,3}\s*[:\s]\s*\d{1,3}|chapter\s+\w+\s*,?\s*(?:from\s+)?verse\s+\w+)\b/i.test(raw);
+    const dedupedRaw = deduplicateOverlapText(lastTailWordsRef.current, raw);
+    const text = dedupedRaw || (hasExplicitScriptureCue ? raw : '');
     if (text && !isDuplicateRecent(text)) {
       lastDispatchedRef.current = { text, at: Date.now() };
       lastTailWordsRef.current = `${lastTailWordsRef.current} ${text}`.trim().split(/\s+/).slice(-24).join(' ');
@@ -794,7 +798,7 @@ export function AudioCapturePanel({
       /[.?!]$/.test(clean) ||
       /\b\d{1,3}[:\s]+\d{1,3}\b/.test(finalBufferRef.current) ||
       /\bchapter\s+\w+\s*,?\s*(?:from\s+)?verse\s+\w+/i.test(finalBufferRef.current) ||
-      /\b(?:next\s+(?:verse|stanza)|previous\s+(?:verse|stanza)|stanza\s+\w+|refrain|chorus|hymn(?:book|al)?\s+(?:number\s+)?\w+|ss&s\s+\w+|s\.?\s*s\.?\s*(?:&|and)\s*s\.?\s+\w+|sacred\s+songs\s+(?:and\s+)?solos?\s+\w+|baptist\s+(?:hymnal\s+)?\w+|methodist\s+(?:hymnal\s+)?\w+|advent\s+(?:hymnal\s+)?\w+)\b/i.test(
+      /\b(?:next\s+(?:verse|stanza)|previous\s+(?:verse|stanza)|stanza\s+\w+|refrain|chorus|hymn(?:[\s-]*book|al)?\s+(?:number\s+)?\w+|ss&s\s+\w+|s\.?\s*s\.?\s*(?:&|and)\s*s\.?\s+\w+|s\.?\s*(?:&|and)\s*s\.?\s+\w+|(?:sacred\s+)?songs?\s+(?:and|on|&)\s+solos?'?s?\s*\w*|baptist\s+(?:hymn(?:al|\s*book)?\s+)?\w+|methodist\s+(?:hymn(?:al|\s*book)?\s+)?\w+|advent\s+(?:hymn(?:al|\s*book)?\s+)?\w+|redemption\s+(?:hymn(?:al|\s*book)?\s+)?\w+|anglican\s+(?:hymn(?:al|\s*book)?\s+)?\w+|sankey\s+\w+|christ\s+in\s+song\s+\w+)\b/i.test(
         finalBufferRef.current
       ) ||
       finalBufferRef.current.split(/\s+/).length >= 7;
@@ -806,18 +810,55 @@ export function AudioCapturePanel({
     }
   }
 
+  function commitUnfinalizedInterimIfNeeded() {
+    if (interimCommitTimerRef.current) {
+      clearTimeout(interimCommitTimerRef.current);
+      interimCommitTimerRef.current = null;
+    }
+    const latest = latestInterimRef.current.trim();
+    if (!latest || latest.split(/\s+/).length < 4) return;
+    const prevCommitted = lastInterimCommittedRef.current;
+    const delta = prevCommitted
+      ? deduplicateOverlapText(prevCommitted, latest)
+      : latest;
+    if (delta && delta.split(/\s+/).length >= 3) {
+      lastInterimCommittedRef.current = latest;
+      queueFinalFragment(delta, undefined, { engineId: activeEngineRef.current });
+    }
+  }
+
   function emitLiveInterim(interim: string) {
     const clean = interim.trim();
     latestInterimRef.current = clean;
     if (!clean) {
+      if (interimCommitTimerRef.current) {
+        clearTimeout(interimCommitTimerRef.current);
+        interimCommitTimerRef.current = null;
+      }
+      lastInterimCommittedRef.current = '';
       onInterimRef.current?.('', activeChannelRef.current, false);
       return;
     }
     activeSpeechMsRef.current = 0;
 
+    // Continuous-speech safety net: if an STT engine streams long stretches of interim text
+    // without emitting a `final` boundary (common during rapid preaching), auto-commit completed
+    // segments into the full instant + deep Bible detection pipeline every ~3.2s or every 16+ new words!
+    const uncommittedDelta = lastInterimCommittedRef.current
+      ? deduplicateOverlapText(lastInterimCommittedRef.current, clean)
+      : clean;
+    const uncommittedWords = uncommittedDelta ? uncommittedDelta.split(/\s+/).filter(Boolean).length : 0;
+    if (uncommittedWords >= 16) {
+      commitUnfinalizedInterimIfNeeded();
+    } else if (uncommittedWords >= 4 && !interimCommitTimerRef.current) {
+      interimCommitTimerRef.current = setTimeout(() => {
+        commitUnfinalizedInterimIfNeeded();
+      }, 3_200);
+    }
+
     const now = Date.now();
     const isUrgentCue =
-      /\b(?:\d+:\d+|chapter\s+\w+|verse\s+\w+|next\s+(?:verse|stanza)|previous\s+(?:verse|stanza)|stanza\s+\w+|ss&s|sacred\s+songs|blackout|unblank)\b/i.test(
+      /\b(?:\d+:\d+|chapter\s+\w+|verse\s+\w+|next\s+(?:verse|stanza)|previous\s+(?:verse|stanza)|stanza\s+\w+|hymn(?:[\s-]*book|al)?|ss&s|s\.?\s*(?:&|and)\s*s|sacred\s+songs|songs?\s+(?:and|on|&)\s+solos?|baptist\s+hymn|methodist\s+hymn|advent\s+hymn|redemption\s+hymn|sankey|christ\s+in\s+song|blackout|unblank)\b/i.test(
         clean
       );
     const elapsed = now - lastInterimSentRef.current.at;
@@ -3136,6 +3177,9 @@ export function AudioCapturePanel({
     flushTranscriptBuffer();
     if (interimThrottleTimerRef.current) clearTimeout(interimThrottleTimerRef.current);
     interimThrottleTimerRef.current = null;
+    if (interimCommitTimerRef.current) clearTimeout(interimCommitTimerRef.current);
+    interimCommitTimerRef.current = null;
+    lastInterimCommittedRef.current = '';
     if (watchdogTimerRef.current) clearInterval(watchdogTimerRef.current);
     watchdogTimerRef.current = null;
     if (lagWatchdogTimerRef.current) clearInterval(lagWatchdogTimerRef.current);
