@@ -4,7 +4,9 @@ import zlib from 'zlib';
 import type { BibleVerseRecord } from '../../shared/types.ts';
 import {
   CANONICAL_BIBLE_BOOKS,
+  extractEmbeddedBibleReference,
   normalizeBibleBookName,
+  normalizeSttBiblicalTerms,
   parseFlexibleBibleReference,
 } from '../../shared/bibleReferenceParser.ts';
 import { parseSpokenTranslationInContext } from '../voiceCueEngine.ts';
@@ -1559,7 +1561,7 @@ export class VerifiedBibleStore {
   }
 
   private normalizeSpokenNumbers(input: string): string {
-    let out = input
+    let out = normalizeSttBiblicalTerms(input)
       .toLowerCase()
       .replace(/\b1st\b/g, '1')
       .replace(/\b2nd\b/g, '2')
@@ -1603,7 +1605,7 @@ export class VerifiedBibleStore {
       }
     }
 
-    // Fast path for direct / natural user-typed references (e.g. "Jon 3:16", "Psal 23 verse 3", "john 3 16")
+    // Fast path 1: direct / natural / STT-garbled references (e.g. "effecient choetr 3 veses 4", "Jon 3:16", "Psal 23 verse 3")
     const directFlexible = parseFlexibleBibleReference(query, CANONICAL_BOOKS, allCodes);
     if (directFlexible && directFlexible.isValidInCanon) {
       return {
@@ -1612,6 +1614,18 @@ export class VerifiedBibleStore {
         verse: directFlexible.verseStart,
         verseEnd: directFlexible.verseEnd > directFlexible.verseStart ? directFlexible.verseEnd : undefined,
         translation: translation || directFlexible.translationHint,
+      };
+    }
+
+    // Fast path 2: sentence-embedded fuzzy/phonetic STT references (e.g. "please open to effecient choetr 3 veses 4")
+    const embeddedFlexible = extractEmbeddedBibleReference(query, CANONICAL_BOOKS, allCodes);
+    if (embeddedFlexible && embeddedFlexible.isValidInCanon) {
+      return {
+        book: embeddedFlexible.book,
+        chapter: embeddedFlexible.chapter,
+        verse: embeddedFlexible.verseStart,
+        verseEnd: embeddedFlexible.verseEnd > embeddedFlexible.verseStart ? embeddedFlexible.verseEnd : undefined,
+        translation: translation || embeddedFlexible.translationHint,
       };
     }
 
@@ -2063,14 +2077,14 @@ export class VerifiedBibleStore {
     this.quotePhoneticPostings.clear();
     this.quoteDf.clear();
 
-    // Keep the inverted index strictly to a clean, fast canonical triad (KJV + BSB + WEB).
-    // Merging 10+ paraphrase/amplified packs (e.g. AMP/MSG) into one bag-of-words caused
-    // 30-second startup freezes, DF explosions, and false-positive noise on everyday speech.
-    // The user's active primaryTranslation (NIV, NKJV, AMP, NLT, RSV, etc.) is checked directly
-    // during final candidate verification & similarity scoring.
+    // Index a balanced multi-translation core spanning traditional, formal, and modern phrasing
+    // (KJV, BSB, WEB, NLT, NIV, ESV, NKJV when installed) so verbatim quotes and paraphrases
+    // match rapidly across translations without DF bloat from ultra-expanded paraphrases (AMP/MSG),
+    // which are verified directly during final candidate scoring.
     const kjvPack = this.getOfflinePack('KJV');
     const bsbPack = this.getOfflinePack('BSB');
     const webPack = this.getOfflinePack('WEB');
+    const extraIndexedCodes = ['NLT', 'NIV', 'ESV', 'NKJV'] as const;
     const entryMap = new Map<string, QuoteIndexEntry>();
 
     const ingestVerse = (book: string, chapter: number, verse: number, text: string, slot: 'kjv' | 'bsb' | 'other') => {
@@ -2116,10 +2130,17 @@ export class VerifiedBibleStore {
     ingestPack(kjvPack, 'kjv');
     ingestPack(bsbPack, 'bsb');
     ingestPack(webPack, 'other');
+    for (const code of extraIndexedCodes) {
+      const extraPack = this.getOfflinePack(code);
+      if (extraPack) {
+        ingestPack(extraPack, 'other');
+      }
+    }
 
-    // Include lightweight custom/seeded verses (KJV/BSB/WEB)
+    const indexedSeedSet = new Set(['KJV', 'BSB', 'WEB', 'NLT', 'NIV', 'ESV', 'NKJV']);
+    // Include lightweight custom/seeded verses across indexed translations
     for (const v of this.verses) {
-      if (v.translation === 'KJV' || v.translation === 'BSB' || v.translation === 'WEB') {
+      if (indexedSeedSet.has(v.translation.toUpperCase())) {
         ingestVerse(
           v.book,
           v.chapter,
@@ -2662,7 +2683,12 @@ export class VerifiedBibleStore {
     }
 
     const prefUpper = (preferredTranslation || 'KJV').toUpperCase();
-    const isCustomPreferred = !['KJV', 'BSB', 'WEB'].includes(prefUpper);
+    const installedTranslations = this.getTranslations();
+    const extraVerificationTranslations = installedTranslations.filter(
+      (code) =>
+        code.toUpperCase() === prefUpper ||
+        ['AMP', 'MSG', 'NASB', 'RSV', 'CSB', 'NLT', 'NIV', 'ESV', 'NKJV'].includes(code.toUpperCase())
+    );
 
     for (const item of scored) {
       if (results.length >= limit) break;
@@ -2675,19 +2701,20 @@ export class VerifiedBibleStore {
       if (rec) {
         let finalScore = item.score;
         let finalVerbatim = item.verbatim;
-        // If user's active Bible is a modern/custom pack (e.g. NIV, NLT, NKJV, AMP, RSV),
-        // boost similarity when the spoken quote closely matches THAT translation's wording too!
-        if (isCustomPreferred && rec.translation.toUpperCase() === prefUpper) {
-          const prefSim = this.computeVerseSimilarity(
+        // Verify candidate wording across the active translation and all installed modern/amplified
+        // translations (NIV, NLT, NKJV, ESV, AMP, MSG, NASB, RSV, etc.) so quotes spoken from
+        // any translation receive full similarity credit!
+        for (const transCode of extraVerificationTranslations) {
+          const altSim = this.computeVerseSimilarity(
             rawQuery,
             rec.book,
             rec.chapter,
             rec.verse,
-            preferredTranslation
+            transCode
           );
-          if (prefSim > finalScore) {
-            finalScore = prefSim;
-            if (prefSim >= 0.78) finalVerbatim = true;
+          if (altSim > finalScore) {
+            finalScore = altSim;
+            if (altSim >= 0.78) finalVerbatim = true;
           }
         }
         seenRefs.add(refKey);

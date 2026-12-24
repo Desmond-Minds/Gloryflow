@@ -789,6 +789,8 @@ export function SettingsView({
           <div className="divide-y divide-white/8 pt-2">
             {CATEGORIES.map((cat) => {
               const compatible = providers.filter((p) => p.categories.includes(cat.key));
+              const onlineOpts = compatible.filter((opt) => opt.requiresOnline);
+              const offlineOpts = compatible.filter((opt) => !opt.requiresOnline);
               return (
                 <div
                   key={cat.key}
@@ -797,11 +799,18 @@ export function SettingsView({
                   <span className="text-xs font-medium text-neutral-200">{cat.label}</span>
                   <select
                     value={selectedProviders[cat.key]}
-                    onChange={(e) =>
-                      onUpdateSettings({
-                        selectedProviders: { [cat.key]: e.target.value },
-                      })
-                    }
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      if (cat.key === 'live_audio' || cat.key === 'transcription') {
+                        void onUpdateSettings({
+                          selectedProviders: { live_audio: next, transcription: next },
+                        });
+                      } else {
+                        void onUpdateSettings({
+                          selectedProviders: { [cat.key]: next },
+                        });
+                      }
+                    }}
                     className="sm:w-72 bg-[#0B0D11] border border-white/10 rounded px-2.5 py-1.5 text-xs text-white"
                   >
                     {serviceState.engineMode !== 'offline' &&
@@ -811,12 +820,25 @@ export function SettingsView({
                         cat.key === 'visual_composition') && (
                         <option value="auto">Auto Online Failover</option>
                       )}
-                    {compatible.map((opt) => (
-                      <option key={opt.id} value={opt.id}>
-                        {opt.provider} · {opt.modelId}
-                        {!opt.configured && opt.requiresOnline ? ' (Key not set)' : ''}
-                      </option>
-                    ))}
+                    {onlineOpts.length > 0 && (
+                      <optgroup label="Cloud Models">
+                        {onlineOpts.map((opt) => (
+                          <option key={opt.id} value={opt.id}>
+                            {opt.provider} · {opt.modelId}
+                            {!opt.configured ? ' (Key not set)' : ''}
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                    {offlineOpts.length > 0 && (
+                      <optgroup label="Built-In Offline Models (Free · Local)">
+                        {offlineOpts.map((opt) => (
+                          <option key={opt.id} value={opt.id}>
+                            {opt.label || `${opt.provider} · ${opt.modelId}`}
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
                   </select>
                 </div>
               );

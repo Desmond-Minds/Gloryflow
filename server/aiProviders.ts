@@ -62,6 +62,8 @@ export const OFFLINE_MODEL_IDS = new Set([
   'local-offline-svg',
   'local-offline-extractive',
   'local-phonetic-dtw',
+  'builtin-whisper-tiny-en',
+  'builtin-whisper-base-en',
 ]);
 
 export function isOfflineModelId(modelId?: string | null): boolean {
@@ -164,6 +166,10 @@ function providerLabel(id: string): string {
       return 'Gemini 4 Hydrogen';
     case 'gemini-3.5-flash-lite':
       return 'Gemini 3.5 Flash Lite';
+    case 'gemini-helium':
+      return 'Gemini Flash (Helium)';
+    case 'gemini-4-live-translate':
+      return 'Gemini 4 Live Translate';
     case 'gemini-3.5-transcribe':
       return 'Gemini 3.5 Transcribe';
     case 'openai-gpt-4o-mini':
@@ -190,6 +196,10 @@ function providerLabel(id: string): string {
       return 'Mistral Voxtral';
     case 'azure-ai-speech':
       return 'Azure AI Speech';
+    case 'builtin-whisper-tiny-en':
+      return 'OpenAI Whisper Tiny EN (Offline)';
+    case 'builtin-whisper-base-en':
+      return 'OpenAI Whisper Base EN (Offline)';
     case 'local-offline-extractive':
       return 'Lightweight Offline Extractive Summarizer';
     case 'local-offline-svg':
@@ -1390,19 +1400,30 @@ export async function transcribeAudioWithFailover(params: {
     };
   }
 
-  // Respect user's prioritized cloud STT order from sttProviderManager
+  // Respect user's prioritized cloud STT order from sttProviderManager, while always including any explicitly configured provider
   const sttPriority = sttProviderManager.getOrderedEnabledSttProviders();
   const mappedPriority: string[] = [];
   for (const pid of sttPriority) {
-    if (pid === 'gemini-live' && isGeminiConfigured()) mappedPriority.push('gemini-3.5-transcribe');
-    else if (pid === 'deepgram-nova3' && isDeepgramConfigured()) mappedPriority.push('deepgram-nova');
+    if (pid === 'gemini-live' && isGeminiConfigured()) {
+      mappedPriority.push('gemini-3.5-transcribe', 'gemini-helium', 'gemini-3.5-flash-lite');
+    } else if (pid === 'deepgram-nova3' && isDeepgramConfigured()) mappedPriority.push('deepgram-nova');
     else if (pid === 'assemblyai-universal' && isAssemblyAIConfigured()) mappedPriority.push('assemblyai-streaming');
     else if (pid === 'groq-whisper' && isGroqConfigured()) mappedPriority.push('groq-whisper');
     else if (pid === 'cloudflare-whisper' && isCloudflareConfigured()) mappedPriority.push('cloudflare-whisper');
     else if (pid === 'mistral-voxtral' && isMistralConfigured()) mappedPriority.push('mistral-voxtral');
   }
+  if (isDeepgramConfigured() && !mappedPriority.includes('deepgram-nova')) mappedPriority.push('deepgram-nova');
+  if (isGroqConfigured() && !mappedPriority.includes('groq-whisper')) mappedPriority.push('groq-whisper');
+  if (isCloudflareConfigured() && !mappedPriority.includes('cloudflare-whisper')) mappedPriority.push('cloudflare-whisper');
+  if (isMistralConfigured() && !mappedPriority.includes('mistral-voxtral')) mappedPriority.push('mistral-voxtral');
+  if (isAssemblyAIConfigured() && !mappedPriority.includes('assemblyai-streaming')) mappedPriority.push('assemblyai-streaming');
   if (isOpenAIConfigured() && !mappedPriority.includes('openai-whisper')) mappedPriority.push('openai-whisper');
   if (isAzureConfigured() && !mappedPriority.includes('azure-ai-speech')) mappedPriority.push('azure-ai-speech');
+  if (isGeminiConfigured()) {
+    if (!mappedPriority.includes('gemini-3.5-transcribe')) mappedPriority.push('gemini-3.5-transcribe');
+    if (!mappedPriority.includes('gemini-helium')) mappedPriority.push('gemini-helium');
+    if (!mappedPriority.includes('gemini-3.5-flash-lite')) mappedPriority.push('gemini-3.5-flash-lite');
+  }
 
   const configured = Array.from(new Set(mappedPriority));
 
@@ -1421,6 +1442,7 @@ export async function transcribeAudioWithFailover(params: {
   const normalizedPref =
     preferredModelId === 'gemini-3.5-transcribe-live' ||
     preferredModelId === 'gemini-4-live' ||
+    preferredModelId === 'gemini-4-live-translate' ||
     preferredModelId === 'gemini-live'
       ? 'gemini-3.5-transcribe'
       : preferredModelId === 'deepgram-nova3'
@@ -1431,7 +1453,13 @@ export async function transcribeAudioWithFailover(params: {
       ? 'openai-whisper'
       : preferredModelId;
 
-  const order = orderCandidatesWithHealth(configured, normalizedPref);
+  // When the user explicitly selects a specific provider, ALWAYS try it first (don't silently skip it for prior cooldown)
+  const baseOrder = orderCandidatesWithHealth(configured, normalizedPref);
+  const order =
+    normalizedPref && normalizedPref !== 'auto' && configured.includes(normalizedPref)
+      ? [normalizedPref, ...baseOrder.filter((id) => id !== normalizedPref)]
+      : baseOrder;
+
   const audioBuf = Buffer.from(audioBase64, 'base64');
   const triedProviders: string[] = [];
   const triedProviderIds: string[] = [];
@@ -1459,6 +1487,26 @@ export async function transcribeAudioWithFailover(params: {
           }),
           16_000,
           'Gemini 3.5 Transcribe'
+        );
+        transcript = (interaction.output_text || '').trim();
+      } else if (id === 'gemini-helium' || id === 'gemini-3.5-flash-lite') {
+        const interaction = await withTimeout(
+          ai.interactions.create({
+            model: id,
+            input: [
+              { type: 'audio', data: audioBase64, mime_type: mimeType || 'audio/wav' },
+              {
+                type: 'text',
+                text: `Transcribe this live church audio verbatim. Active audio channel: ${channel || 'Master sound mixer'}. Language context: ${languageHint || 'English / Nigerian English / Pidgin / Yoruba / Igbo / Hausa code-switching'}. Vocabulary hints: ${dictionaryHints || ''}. Ignore background clapping/chatter and prioritize the lead speaker. Output ONLY the spoken transcript with no commentary or labels.`,
+              },
+            ],
+            generation_config: {
+              thinking_level: 'minimal',
+            },
+            store: false,
+          }),
+          14_000,
+          id === 'gemini-helium' ? 'Gemini Flash (Helium) Audio' : 'Gemini 3.5 Flash Lite Audio'
         );
         transcript = (interaction.output_text || '').trim();
       } else if (id === 'deepgram-nova') {
@@ -1501,8 +1549,9 @@ export async function transcribeAudioWithFailover(params: {
         }
       }
       const didFailover = id !== firstCandidate && configured.includes(firstCandidate);
+      const firstErr = errors[0] ? ` — ${errors[0]}` : '';
       const failoverNote = didFailover
-        ? `Switched from ${providerLabel(firstCandidate)} to ${providerLabel(id)} (${latencyMs} ms).`
+        ? `Switched from ${providerLabel(firstCandidate)} to ${providerLabel(id)} (${latencyMs} ms${firstErr}).`
         : undefined;
       return {
         ok: true,

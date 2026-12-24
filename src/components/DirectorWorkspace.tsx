@@ -1590,7 +1590,9 @@ export function DirectorWorkspace({
                   providers={providers}
                   selectedLiveModel={selectedProviders.live_audio}
                   onSelectLiveModel={(id) =>
-                    void onUpdateSettings({ selectedProviders: { live_audio: id } })
+                    void onUpdateSettings({
+                      selectedProviders: { live_audio: id, transcription: id },
+                    })
                   }
                   onSwitchToOffline={onSwitchToOffline}
                   onChannelChange={(channel) => onUpdateSettings({ activeChannel: channel })}

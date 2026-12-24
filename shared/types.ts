@@ -62,6 +62,7 @@ export interface ProviderModelOption {
     | 'Azure AI Speech'
     | 'Open-Source Local (Ollama)'
     | 'Open-Source Local (SD / SVG)'
+    | 'OpenAI Whisper (Offline)'
     | 'Lightweight Offline Fallback'
     | 'Local Fallback';
   modelId: string;

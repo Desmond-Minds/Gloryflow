@@ -8,21 +8,32 @@ import type { ContextualCorrectionResult } from '../shared/types.ts';
 const THEOLOGICAL_REPLACEMENTS: Array<{ pattern: RegExp; replacement: string; reason: string }> = [
   { pattern: /\bsam(?:s)?\s+(\d)/gi, replacement: 'Psalms $1', reason: 'Homophone: "Sam/Sams" → "Psalms" before chapter number' },
   { pattern: /\bpalm(?:s)?\s+(\d)/gi, replacement: 'Psalms $1', reason: 'Homophone: "Palm/Palms" → "Psalms" before chapter number' },
+  { pattern: /\b(?:choet(?:er|re|r)?|chptr|chater|chapta|chaptr|chepter|shapter|chaper)\s+(?=\d|\b(?:one|two|three|four|five|six|seven|eight|nine|ten)\b)/gi, replacement: 'chapter ', reason: 'ASR typo correction: garbled "chapter" token' },
+  { pattern: /\b(?:veses?|vesses?|vases?|vass(?:es)?|vrs|verces?|vurs(?:es)?)\s+(?=\d|\b(?:one|two|three|four|five|six|seven|eight|nine|ten)\b)/gi, replacement: 'verse ', reason: 'ASR typo correction: garbled "verse" token' },
+  { pattern: /\b(?:effecients?|efishians|efesians|efeshans|epheshians|ephisians|ephesans|affecient|ofesians)\b/gi, replacement: 'Ephesians', reason: 'ASR homophone: → "Ephesians"' },
+  { pattern: /\befficients?\s+(?=(?:chapter\s+)?\d)/gi, replacement: 'Ephesians ', reason: 'ASR homophone: "efficient" → "Ephesians" before reference' },
   { pattern: /\b(?:core|cur)inthians\b/gi, replacement: 'Corinthians', reason: 'Biblical book spelling normalization' },
+  { pattern: /\bcorintians?\b/gi, replacement: 'Corinthians', reason: 'Biblical book spelling normalization' },
   { pattern: /\btes+alonians\b/gi, replacement: 'Thessalonians', reason: 'Biblical book spelling normalization' },
-  { pattern: /\bphil?ip+ians\b/gi, replacement: 'Philippians', reason: 'Biblical book spelling normalization' },
-  { pattern: /\bcol+os+ians\b/gi, replacement: 'Colossians', reason: 'Biblical book spelling normalization' },
+  { pattern: /\b(?:phil?ip+ians|fil+ip+ians)\b/gi, replacement: 'Philippians', reason: 'Biblical book spelling normalization' },
+  { pattern: /\b(?:col+os+ians|col+as+ians|col+oshans)\b/gi, replacement: 'Colossians', reason: 'Biblical book spelling normalization' },
+  { pattern: /\bcollisions?\s+(?=(?:chapter\s+)?\d)/gi, replacement: 'Colossians ', reason: 'ASR homophone: "collisions" → "Colossians" before reference' },
   { pattern: /\b(?:ef|ep)esians\b/gi, replacement: 'Ephesians', reason: 'Biblical book spelling normalization' },
-  { pattern: /\bgalat(?:i)?ans\b/gi, replacement: 'Galatians', reason: 'Biblical book spelling normalization' },
-  { pattern: /\bdeut(?:e)?ronomy\b/gi, replacement: 'Deuteronomy', reason: 'Biblical book spelling normalization' },
-  { pattern: /\bleviticus\b/gi, replacement: 'Leviticus', reason: 'Biblical book spelling normalization' },
-  { pattern: /\beclesi(?:a)?stes\b/gi, replacement: 'Ecclesiastes', reason: 'Biblical book spelling normalization' },
-  { pattern: /\bhabak+uk\b/gi, replacement: 'Habakkuk', reason: 'Biblical book spelling normalization' },
-  { pattern: /\bzephan(?:i)?ah\b/gi, replacement: 'Zephaniah', reason: 'Biblical book spelling normalization' },
-  { pattern: /\bzech(?:a)?riah\b/gi, replacement: 'Zechariah', reason: 'Biblical book spelling normalization' },
+  { pattern: /\b(?:galat(?:i)?ans|galations|galashians|galashans)\b/gi, replacement: 'Galatians', reason: 'Biblical book spelling normalization' },
+  { pattern: /\bromance\s+(?=(?:chapter\s+)?\d)/gi, replacement: 'Romans ', reason: 'ASR homophone: "romance" → "Romans" before reference' },
+  { pattern: /\baxe\s+(?=(?:chapter\s+)?\d)/gi, replacement: 'Acts ', reason: 'ASR homophone: "axe" → "Acts" before reference' },
+  { pattern: /\bhebruise\b/gi, replacement: 'Hebrews', reason: 'ASR homophone: "hebruise" → "Hebrews"' },
+  { pattern: /\b(?:filemon|phylemon|filimon)\b/gi, replacement: 'Philemon', reason: 'ASR homophone: → "Philemon"' },
+  { pattern: /\b(?:deut(?:e)?ronomy|duteronomy|deutronomy)\b/gi, replacement: 'Deuteronomy', reason: 'Biblical book spelling normalization' },
+  { pattern: /\b(?:leviticus|leveticus|liviticus)\b/gi, replacement: 'Leviticus', reason: 'Biblical book spelling normalization' },
+  { pattern: /\b(?:eclesi(?:a)?stes|ecclesiastics|eclesiastics)\b/gi, replacement: 'Ecclesiastes', reason: 'Biblical book spelling normalization' },
+  { pattern: /\b(?:habak+uk|habakook|haveacook)\b/gi, replacement: 'Habakkuk', reason: 'Biblical book spelling normalization' },
+  { pattern: /\b(?:zephan(?:i)?ah|zefaniah|zephanaya)\b/gi, replacement: 'Zephaniah', reason: 'Biblical book spelling normalization' },
+  { pattern: /\b(?:zech(?:a)?riah|zekariah|zecharaya)\b/gi, replacement: 'Zechariah', reason: 'Biblical book spelling normalization' },
+  { pattern: /\b(?:malakai|malaki|malachai)\b/gi, replacement: 'Malachi', reason: 'Biblical book spelling normalization' },
   { pattern: /\bnehe?m(?:a)?yah\b/gi, replacement: 'Nehemiah', reason: 'Biblical book spelling normalization' },
   { pattern: /\bjerem(?:a)?yah\b/gi, replacement: 'Jeremiah', reason: 'Biblical book spelling normalization' },
-  { pattern: /\bisa(?:a)?yah\b/gi, replacement: 'Isaiah', reason: 'Biblical book spelling normalization' },
+  { pattern: /\b(?:isa(?:a)?yah|isaya|izaya)\b/gi, replacement: 'Isaiah', reason: 'Biblical book spelling normalization' },
   { pattern: /\bchronicle\s+(\d)/gi, replacement: 'Chronicles $1', reason: 'Biblical book pluralization before chapter' },
   { pattern: /\bfast\s+chronicles\b/gi, replacement: '1 Chronicles', reason: 'Accent homophone: "fast" → "1st" Chronicles' },
   { pattern: /\bfast\s+corinthians\b/gi, replacement: '1 Corinthians', reason: 'Accent homophone: "fast" → "1st" Corinthians' },
@@ -50,7 +61,7 @@ const THEOLOGICAL_REPLACEMENTS: Array<{ pattern: RegExp; replacement: string; re
 ];
 
 const REFERENCE_CUE_RE =
-  /\b(?:genesis|exodus|leviticus|numbers|deuteronomy|joshua|judges|ruth|samuel|kings|chronicles|ezra|nehemiah|esther|job|psalms?|proverbs|ecclesiastes|isaiah|jeremiah|lamentations|ezekiel|daniel|hosea|joel|amos|obadiah|jonah|micah|nahum|habakkuk|zephaniah|haggai|zechariah|malachi|matthew|mark|luke|john|acts|romans|corinthians|galatians|ephesians|philippians|colossians|thessalonians|timothy|titus|philemon|hebrews|james|peter|jude|revelation)\s+\d+(?:[:\s]+(?:verse\s+)?\d+)?\b/i;
+  /\b(?:genesis|exodus|leviticus|numbers|deuteronomy|joshua|judges|ruth|samuel|kings|chronicles|ezra|nehemiah|esther|job|psalms?|proverbs|ecclesiastes|isaiah|jeremiah|lamentations|ezekiel|daniel|hosea|joel|amos|obadiah|jonah|micah|nahum|habakkuk|zephaniah|haggai|zechariah|malachi|matthew|mark|luke|john|acts|romans|corinthians|galatians|ephesians|philippians|colossians|thessalonians|timothy|titus|philemon|hebrews|james|peter|jude|revelation)\s+(?:chapter\s+)?\d+(?:[:\s]+(?:verse\s+)?\d+)?\b/i;
 
 const QUOTE_INTRO_RE =
   /\b(?:the\s+bible\s+says|scripture\s+says|the\s+word\s+of\s+god\s+says|it\s+is\s+written|paul\s+wrote|david\s+said|jesus\s+said|as\s+it\s+is\s+written|god\s+declared)\b/i;

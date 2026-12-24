@@ -222,6 +222,17 @@ export class TranscriptManager {
       recentEvents: this.failoverEvents.slice(0, 10),
     };
   }
+
+  resetSession() {
+    this.failoverEvents = [];
+    this.failoverCount = 0;
+    this.bufferDurationSec = 0;
+    this.bufferChunkCount = 0;
+    this.lastConfirmedAudioMs = 0;
+    this.latencySamples = [];
+    this.lastFailoverAt = null;
+    this.lastFailoverReason = null;
+  }
 }
 
 export const transcriptManager = new TranscriptManager();

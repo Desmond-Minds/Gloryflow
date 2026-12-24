@@ -29,6 +29,13 @@ import type {
   ProviderModelOption,
 } from '../../shared/types.ts';
 import { deduplicateOverlapText, RollingAudioBuffer } from '../audio/rollingAudioBuffer.ts';
+import {
+  getBuiltinOfflineWhisperLabel,
+  isBuiltinOfflineWhisperId,
+  offlineWhisperManager,
+  type BuiltinWhisperModelKey,
+  type OfflineWhisperStatusSnapshot,
+} from '../audio/offlineWhisperClient.ts';
 import type { DesktopAudioSource } from '../desktopBridge.ts';
 
 export interface TranscriptSegmentMeta {
@@ -43,7 +50,10 @@ export type VoiceEngineType =
   | 'auto_online'
   | 'gemini-3.5-transcribe-live'
   | 'gemini-4-live'
+  | 'gemini-4-live-translate'
   | 'gemini-3.5-transcribe'
+  | 'gemini-helium'
+  | 'gemini-3.5-flash-lite'
   | 'deepgram-nova'
   | 'assemblyai-streaming'
   | 'groq-whisper'
@@ -52,15 +62,19 @@ export type VoiceEngineType =
   | 'openai-whisper'
   | 'azure-ai-speech'
   | 'instant_local'
+  | 'offline_whisper_wasm'
   | 'local_whisper';
 
 const ONLINE_STREAM_ENGINES = new Set<VoiceEngineType>([
   'gemini-3.5-transcribe-live',
   'gemini-4-live',
+  'gemini-4-live-translate',
 ]);
 
 const ONLINE_CHUNK_ENGINES = new Set<VoiceEngineType>([
   'gemini-3.5-transcribe',
+  'gemini-helium',
+  'gemini-3.5-flash-lite',
   'deepgram-nova',
   'assemblyai-streaming',
   'groq-whisper',
@@ -72,21 +86,27 @@ const ONLINE_CHUNK_ENGINES = new Set<VoiceEngineType>([
 
 const ONLINE_FAILOVER_ORDER: VoiceEngineType[] = [
   'gemini-3.5-transcribe-live',
-  'gemini-4-live',
   'deepgram-nova',
-  'assemblyai-streaming',
+  'gemini-4-live',
+  'gemini-4-live-translate',
   'groq-whisper',
   'cloudflare-whisper',
   'mistral-voxtral',
+  'assemblyai-streaming',
+  'gemini-3.5-transcribe',
+  'gemini-helium',
+  'gemini-3.5-flash-lite',
   'openai-whisper',
   'azure-ai-speech',
-  'gemini-3.5-transcribe',
 ];
 
 const ONLINE_MODEL_IDS = new Set<string>([
   'gemini-3.5-transcribe-live',
   'gemini-4-live',
+  'gemini-4-live-translate',
   'gemini-3.5-transcribe',
+  'gemini-helium',
+  'gemini-3.5-flash-lite',
   'deepgram-nova',
   'assemblyai-streaming',
   'groq-whisper',
@@ -98,9 +118,12 @@ const ONLINE_MODEL_IDS = new Set<string>([
 
 const ENGINE_LABELS: Record<VoiceEngineType, string> = {
   auto_online: 'Cloud STT Auto-Failover',
-  'gemini-3.5-transcribe-live': 'Gemini Live STT',
+  'gemini-3.5-transcribe-live': 'Gemini 3.5 Live STT',
   'gemini-4-live': 'Gemini 4 Live',
+  'gemini-4-live-translate': 'Gemini 4 Live Translate',
   'gemini-3.5-transcribe': 'Gemini 3.5 Transcribe',
+  'gemini-helium': 'Gemini Flash (Helium)',
+  'gemini-3.5-flash-lite': 'Gemini 3.5 Flash Lite',
   'deepgram-nova': 'Deepgram Nova-3',
   'assemblyai-streaming': 'AssemblyAI Universal',
   'groq-whisper': 'Groq Whisper V3 Turbo',
@@ -109,6 +132,7 @@ const ENGINE_LABELS: Record<VoiceEngineType, string> = {
   'openai-whisper': 'OpenAI Whisper',
   'azure-ai-speech': 'Azure AI Speech',
   instant_local: 'Lightweight Offline Fallback',
+  offline_whisper_wasm: 'OpenAI Whisper (Offline)',
   local_whisper: 'Lightweight Offline Fallback',
 };
 
@@ -164,14 +188,18 @@ const CHANNELS: AudioChannelRole[] = [
 ];
 
 const SAMPLE_RATE = 16000;
-const VAD_SPEECH_RMS = 0.011;
-const VAD_STALL_RMS = 0.022;
+const VAD_SPEECH_RMS = 0.0045;
+const VAD_STALL_RMS = 0.018;
 const VAD_SILENCE_MS = 550;
-const VAD_MAX_CHUNK_SAMPLES = SAMPLE_RATE * 5;
-const VAD_MIN_CHUNK_SAMPLES = Math.floor(SAMPLE_RATE * 0.45);
+const VAD_MAX_CHUNK_SAMPLES = Math.floor(SAMPLE_RATE * 3.2);
+const WHISPER_LOCAL_SILENCE_MS = 260;
+const WHISPER_LOCAL_MAX_CHUNK_SAMPLES = Math.floor(SAMPLE_RATE * 1.4);
+const WHISPER_LOCAL_MAX_QUEUE_SAMPLES = Math.floor(SAMPLE_RATE * 2.8);
+const VAD_MIN_CHUNK_SAMPLES = Math.floor(SAMPLE_RATE * 0.35);
 const WS_MAX_BUFFERED_BYTES = 512 * 1024;
 const ONLINE_LAG_TAKEOVER_MS = 3_000;
-const SPEECH_STALL_FAILOVER_MS = 18_000;
+const CHUNK_LAG_TAKEOVER_MS = 9_000;
+const SPEECH_STALL_FAILOVER_MS = 22_000;
 
 interface AudioCapturePanelProps {
   activeChannel: AudioChannelRole;
@@ -210,11 +238,14 @@ function mapSelectedModelToEngine(
   engineMode: AIEngineMode,
   selectedLiveModel?: string
 ): VoiceEngineType {
-  // Lightweight offline emergency fallback only (no heavy local Whisper sidecars)
-  if (engineMode === 'offline') return 'instant_local';
+  if (engineMode === 'offline') return 'offline_whisper_wasm';
   if (!selectedLiveModel || selectedLiveModel === 'auto') return 'auto_online';
-  if (selectedLiveModel === 'local-phonetic-dtw' || selectedLiveModel === 'local_whisper') {
-    return 'instant_local';
+  if (
+    isBuiltinOfflineWhisperId(selectedLiveModel) ||
+    selectedLiveModel === 'local-phonetic-dtw' ||
+    selectedLiveModel === 'local_whisper'
+  ) {
+    return 'offline_whisper_wasm';
   }
   if (
     ONLINE_STREAM_ENGINES.has(selectedLiveModel as VoiceEngineType) ||
@@ -364,6 +395,9 @@ export function AudioCapturePanel({
   );
   const [offlineSttModels, setOfflineSttModels] = useState<OfflineModelRegistryEntry[]>([]);
   const [selectedOfflineModelId, setSelectedOfflineModelId] = useState<string>(() => {
+    if (selectedLiveModel && isBuiltinOfflineWhisperId(selectedLiveModel)) {
+      return selectedLiveModel;
+    }
     try {
       const saved = localStorage.getItem('gloryflow.selectedOfflineSttModelId') || '';
       return /^faster-whisper-base$/i.test(saved) ? '' : saved;
@@ -418,6 +452,33 @@ export function AudioCapturePanel({
   const [showOfflineOffer, setShowOfflineOffer] = useState(false);
   const [failoverNote, setFailoverNote] = useState<string | null>(null);
   const [manualCue, setManualCue] = useState('');
+  const [builtinWhisperStatus, setBuiltinWhisperStatus] = useState<OfflineWhisperStatusSnapshot>(() =>
+    offlineWhisperManager.getState()
+  );
+
+  useEffect(() => {
+    // If the user previously selected a built-in offline Whisper model, warm it from browser cache on load
+    if (isBuiltinOfflineWhisperId(selectedOfflineModelIdRef.current)) {
+      offlineWhisperManager.preload(selectedOfflineModelIdRef.current);
+    }
+    return offlineWhisperManager.subscribe((snap) => {
+      setBuiltinWhisperStatus(snap);
+      // As soon as local Whisper finishes warming up while listening, promote it to primary
+      // while keeping the OS/Browser speech bridge silently feeding sub-150ms live interims for instant scripture cues!
+      if (
+        snap.status === 'ready' &&
+        isStreamingRef.current &&
+        activeEngineRef.current === 'offline_whisper_wasm'
+      ) {
+        const accelTag =
+          snap.device === 'native' ? 'Local Native' : snap.device === 'webgpu' ? 'WebGPU' : 'WASM';
+        const instantTag = offlineShieldActiveRef.current ? ' · Instant Cue' : '';
+        setActiveEngineLabel(`${getBuiltinOfflineWhisperLabel(snap.modelKey)} · ${accelTag}${instantTag}`);
+        setHybridStatus('offline_only');
+        setFailoverNote(null);
+      }
+    });
+  }, []);
 
   const hasDesktopWindowPicker = Boolean(
     typeof window !== 'undefined' && window.gloryflowDesktop?.getDesktopAudioSources
@@ -524,7 +585,8 @@ export function AudioCapturePanel({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const trackRecoveringRef = useRef(false);
 
-  // VAD-chunked online HTTP STT state
+  // VAD-chunked online HTTP & local offline Whisper STT state
+  const vadPreRollRef = useRef<Int16Array[]>([]);
   const vadChunksRef = useRef<Int16Array[]>([]);
   const vadSamplesRef = useRef(0);
   const vadSpeakingRef = useRef(false);
@@ -568,7 +630,9 @@ export function AudioCapturePanel({
     if (prevEngineModeRef.current !== engineMode) {
       prevEngineModeRef.current = engineMode;
       const next: VoiceEngineType =
-        engineMode === 'offline' ? 'local_whisper' : mapSelectedModelToEngine(engineMode, selectedLiveModel);
+        engineMode === 'offline'
+          ? 'offline_whisper_wasm'
+          : mapSelectedModelToEngine(engineMode, selectedLiveModel);
       setVoiceEngine(next);
       setErrorMsg(null);
       setShowOfflineOffer(false);
@@ -581,13 +645,28 @@ export function AudioCapturePanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [engineMode]);
 
-  // Sync voice engine if Live Audio Intelligence model is changed in Settings
+  // Sync voice engine if Live Audio Intelligence / A1 Transcription model is changed in Settings or 3-Agent Bar
   useEffect(() => {
     if (prevSelectedLiveModelRef.current !== selectedLiveModel) {
       prevSelectedLiveModelRef.current = selectedLiveModel;
+      let offlineVariantChanged = false;
+      if (selectedLiveModel && isBuiltinOfflineWhisperId(selectedLiveModel)) {
+        if (selectedOfflineModelIdRef.current !== selectedLiveModel) {
+          offlineVariantChanged = true;
+        }
+        setSelectedOfflineModelId(selectedLiveModel);
+        selectedOfflineModelIdRef.current = selectedLiveModel;
+        try {
+          localStorage.setItem('gloryflow.selectedOfflineSttModelId', selectedLiveModel);
+        } catch {
+          // ignore storage errors
+        }
+        offlineWhisperManager.preload(selectedLiveModel);
+      }
       const mapped = mapSelectedModelToEngine(engineModeRef.current, selectedLiveModel);
-      if (mapped !== voiceEngineRef.current) {
+      if (mapped !== voiceEngineRef.current || offlineVariantChanged) {
         setVoiceEngine(mapped);
+        voiceEngineRef.current = mapped;
         setErrorMsg(null);
         setShowOfflineOffer(false);
         if (isStreamingRef.current) {
@@ -670,7 +749,14 @@ export function AudioCapturePanel({
   }, []);
 
   function isEngineConfigured(eng: VoiceEngineType): boolean {
-    if (eng === 'auto_online' || eng === 'instant_local' || eng === 'local_whisper') return true;
+    if (
+      eng === 'auto_online' ||
+      eng === 'instant_local' ||
+      eng === 'offline_whisper_wasm' ||
+      eng === 'local_whisper'
+    ) {
+      return true;
+    }
     return Boolean(configuredMapRef.current.get(eng));
   }
 
@@ -815,6 +901,14 @@ export function AudioCapturePanel({
       clearTimeout(interimCommitTimerRef.current);
       interimCommitTimerRef.current = null;
     }
+    // When local OpenAI Whisper is ready, let Whisper commit final transcript lines (every ~1.4s)
+    // so Turbo Instant Cue interims never create duplicate final entries.
+    if (
+      activeEngineRef.current === 'offline_whisper_wasm' &&
+      offlineWhisperManager.getState().status === 'ready'
+    ) {
+      return;
+    }
     const latest = latestInterimRef.current.trim();
     if (!latest || latest.split(/\s+/).length < 4) return;
     const prevCommitted = lastInterimCommittedRef.current;
@@ -858,13 +952,13 @@ export function AudioCapturePanel({
 
     const now = Date.now();
     const isUrgentCue =
-      /\b(?:\d+:\d+|chapter\s+\w+|verse\s+\w+|next\s+(?:verse|stanza)|previous\s+(?:verse|stanza)|stanza\s+\w+|hymn(?:[\s-]*book|al)?|ss&s|s\.?\s*(?:&|and)\s*s|sacred\s+songs|songs?\s+(?:and|on|&)\s+solos?|baptist\s+hymn|methodist\s+hymn|advent\s+hymn|redemption\s+hymn|sankey|christ\s+in\s+song|blackout|unblank)\b/i.test(
+      /\b(?:\d+:\d+|chapter\s+\w+|verse\s+\w+|next\s+(?:verse|stanza)|previous\s+(?:verse|stanza)|stanza\s+\w+|genesis|exodus|leviticus|numbers|deuteronomy|joshua|judges|samuel|kings|chronicles|psalms?|proverbs?|isaiah|jeremiah|ezekiel|daniel|matthew|mark|luke|john|acts|romans|corinthians|galatians|ephesians|philippians|colossians|thessalonians|timothy|hebrews|james|peter|revelation|hymn(?:[\s-]*book|al)?|ss&s|s\.?\s*(?:&|and)\s*s|sacred\s+songs|songs?\s+(?:and|on|&)\s+solos?|baptist\s+hymn|methodist\s+hymn|advent\s+hymn|redemption\s+hymn|sankey|christ\s+in\s+song|blackout|unblank)\b/i.test(
         clean
       );
     const elapsed = now - lastInterimSentRef.current.at;
     const isDifferent = clean !== lastInterimSentRef.current.text;
 
-    if (clean.length >= 4 && isDifferent && (isUrgentCue || elapsed >= 140)) {
+    if (clean.length >= 4 && isDifferent && (isUrgentCue || elapsed >= 80)) {
       if (interimThrottleTimerRef.current) {
         clearTimeout(interimThrottleTimerRef.current);
         interimThrottleTimerRef.current = null;
@@ -876,7 +970,7 @@ export function AudioCapturePanel({
 
     onInterimRef.current?.(clean, activeChannelRef.current, false);
     if (clean.length >= 4 && isDifferent && !interimThrottleTimerRef.current) {
-      const waitMs = Math.max(25, 140 - elapsed);
+      const waitMs = Math.max(20, 80 - elapsed);
       interimThrottleTimerRef.current = setTimeout(() => {
         interimThrottleTimerRef.current = null;
         const latest = latestInterimRef.current;
@@ -970,6 +1064,7 @@ export function AudioCapturePanel({
     }
     chunkAbortRef.current?.abort();
     chunkAbortRef.current = null;
+    vadPreRollRef.current = [];
     vadChunksRef.current = [];
     vadSamplesRef.current = 0;
     vadSpeakingRef.current = false;
@@ -1035,8 +1130,9 @@ export function AudioCapturePanel({
     const interim = text.trim();
     if (!interim) return;
     shadowOfflineLastInterimRef.current = { text: interim, atMs: Date.now() };
-    // While Online Primary is healthy, keep Offline Shadow silent in the background (not displayed)
-    if (onlinePrimaryReadyRef.current) return;
+    // In Offline Whisper mode, ALWAYS forward sub-150ms live interims so scripture cues project before the sentence ends!
+    const isLocalWhisperTurbo = activeEngineRef.current === 'offline_whisper_wasm';
+    if (onlinePrimaryReadyRef.current && !isLocalWhisperTurbo) return;
     setInterimText(interim);
     emitLiveInterim(interim);
   }
@@ -1046,6 +1142,15 @@ export function AudioCapturePanel({
     if (!clean) return;
     const now = Date.now();
     shadowOfflineLastInterimRef.current = { text: '', atMs: 0 };
+    // Once local OpenAI Whisper is ready, let Whisper emit the accurate final transcript (avoid duplicate lines)
+    // while still running an instant scripture cue check on this completed phrase.
+    if (
+      activeEngineRef.current === 'offline_whisper_wasm' &&
+      offlineWhisperManager.getState().status === 'ready'
+    ) {
+      emitLiveInterim(clean);
+      return;
+    }
     if (onlinePrimaryReadyRef.current) {
       // Buffer silently for instant zero-gap flush if Online glitches/lags within the next few seconds
       shadowOfflineBufferRef.current.push({ text: clean, atMs: now, engineId });
@@ -1379,16 +1484,90 @@ export function AudioCapturePanel({
   async function dispatchVadChunk(samples: Int16Array, token: number, isReplay = false) {
     if (!isStreamingRef.current || token !== sessionTokenRef.current) return;
     if (vadInFlightRef.current) {
-      if (!isReplay) vadQueuedRef.current = samples;
+      if (!isReplay) {
+        const prev = vadQueuedRef.current;
+        const maxQueued =
+          activeEngineRef.current === 'offline_whisper_wasm'
+            ? WHISPER_LOCAL_MAX_QUEUE_SAMPLES
+            : SAMPLE_RATE * 6;
+        if (prev && prev.length > 0) {
+          const totalLen = Math.min(maxQueued, prev.length + samples.length);
+          const merged = new Int16Array(totalLen);
+          const prevKeep = Math.max(0, totalLen - samples.length);
+          if (prevKeep > 0) merged.set(prev.subarray(prev.length - prevKeep), 0);
+          merged.set(samples.subarray(0, totalLen - prevKeep), prevKeep);
+          vadQueuedRef.current = merged;
+        } else {
+          vadQueuedRef.current =
+            samples.length > maxQueued ? samples.subarray(samples.length - maxQueued) : samples;
+        }
+      }
       return;
     }
     const engine = activeEngineRef.current;
-    if (!ONLINE_CHUNK_ENGINES.has(engine)) return;
+    const isLocalWhisperWasm = engine === 'offline_whisper_wasm';
+    if (!ONLINE_CHUNK_ENGINES.has(engine) && !isLocalWhisperWasm) return;
 
     vadInFlightRef.current = true;
     const reqStartedAt = Date.now();
-    onlineReqStartedMsRef.current = reqStartedAt;
+    if (!isLocalWhisperWasm) {
+      onlineReqStartedMsRef.current = reqStartedAt;
+    }
     const chunkEndMs = rollingBufferRef.current.getStats().lastAudioMs;
+
+    if (isLocalWhisperWasm) {
+      const modelKey: BuiltinWhisperModelKey = isBuiltinOfflineWhisperId(selectedOfflineModelIdRef.current)
+        ? selectedOfflineModelIdRef.current
+        : 'builtin-whisper-tiny-en';
+      // While Whisper is still downloading/compiling on first run, let the instant OS Speech bridge handle live speech
+      const curState = offlineWhisperManager.getState();
+      if (curState.status !== 'ready' || curState.modelKey !== modelKey) {
+        vadInFlightRef.current = false;
+        return;
+      }
+      try {
+        const result = await offlineWhisperManager.transcribePcm16(
+          samples,
+          modelKey,
+          (partialText) => {
+            if (!isStreamingRef.current || token !== sessionTokenRef.current) return;
+            setInterimText(partialText);
+            emitLiveInterim(partialText);
+          }
+        );
+        if (!isStreamingRef.current || token !== sessionTokenRef.current) return;
+        setWsConnected(true);
+        setErrorMsg(null);
+        activeSpeechMsRef.current = 0;
+        const accelTag =
+          result.device === 'native' ? 'Local Native' : result.device === 'webgpu' ? 'WebGPU' : 'WASM';
+        const instantTag = offlineShieldActiveRef.current ? ' · Instant Cue' : '';
+        setActiveEngineLabel(`${getBuiltinOfflineWhisperLabel(modelKey)} · ${accelTag}${instantTag}`);
+        if (result.text && result.text.trim()) {
+          setInterimText('');
+          emitLiveInterim('');
+          queueFinalFragment(result.text.trim(), undefined, {
+            engineId: modelKey,
+            endMs: chunkEndMs || undefined,
+            latencyMs: result.latencyMs,
+          });
+        }
+      } catch (err) {
+        if (!isStreamingRef.current || token !== sessionTokenRef.current) return;
+        setErrorMsg(
+          `Offline OpenAI Whisper error: ${err instanceof Error ? err.message : 'Unable to transcribe locally.'}`
+        );
+      } finally {
+        vadInFlightRef.current = false;
+        const queued = vadQueuedRef.current;
+        vadQueuedRef.current = null;
+        if (queued && isStreamingRef.current && token === sessionTokenRef.current) {
+          void dispatchVadChunk(queued, token);
+        }
+      }
+      return;
+    }
+
     const controller = new AbortController();
     chunkAbortRef.current = controller;
     const timer = setTimeout(() => controller.abort(), 16_000);
@@ -1429,7 +1608,7 @@ export function AudioCapturePanel({
       if (!resp.ok) {
         if (data.allOnlineFailed) {
           // Server already tried all configured HTTP STT models; try Gemini Live WS if configured and ready
-          const wsAlt = (['gemini-3.5-transcribe-live', 'gemini-4-live'] as VoiceEngineType[]).find(
+          const wsAlt = (['gemini-3.5-transcribe-live', 'gemini-4-live', 'gemini-4-live-translate'] as VoiceEngineType[]).find(
             (e) =>
               isEngineConfigured(e) &&
               (onlineCooldownRef.current.get(e) || 0) <= Date.now()
@@ -1484,17 +1663,14 @@ export function AudioCapturePanel({
 
       setWsConnected(true);
       setErrorMsg(null);
+      activeSpeechMsRef.current = 0;
       onlineSpeechPendingSinceRef.current = 0;
       onlineReqStartedMsRef.current = 0;
       if (data.providerUsed) {
         setActiveEngineLabel(data.providerUsed);
       }
-      // Auto-switch from offline warm-up or offline takeover to online as soon as online responds crisply (< 3s)!
-      if (latencyMs < ONLINE_LAG_TAKEOVER_MS) {
-        promoteOnlineReady(engine, data.providerUsed || ENGINE_LABELS[engine]);
-      } else if (!onlinePrimaryReadyRef.current) {
-        // Online responded, albeit slowly (>3s): still accept the refined text, keep offline ready on lag watch
-      }
+      // Promote chunked online engine as active on any healthy HTTP 200 response so it never sticks in Offline Warm-Up
+      promoteOnlineReady(engine, data.providerUsed || ENGINE_LABELS[engine]);
       if (data.failoverNote) {
         setFailoverNote(data.failoverNote);
       }
@@ -1764,8 +1940,47 @@ export function AudioCapturePanel({
               }
             }
           }
+        } else if (msg.type === 'session_expiring') {
+          // Server detected approaching session limit (goAway or 8-min mark) — warm standby models early
+          const msgExp = msg as { secondsRemaining?: number; model?: string; reason?: string };
+          const secs = typeof msgExp.secondsRemaining === 'number' ? msgExp.secondsRemaining : 60;
+          setFailoverNote(
+            `Session limit approaching (~${secs}s left) — warming fresh ${ENGINE_LABELS[engine] || engine} & backup models in background…`
+          );
+          void fetch('/api/stt/standby/prewarm', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ activeProviderId: 'gemini-live' }),
+          }).catch(() => {});
+        } else if (msg.type === 'session_rolled_over') {
+          // Zero-gap double-buffered rollover succeeded on server — reset timers and keep listening seamlessly
+          const msgRoll = msg as { model?: string; previousModel?: string; latencyMs?: number };
+          wsConnectedAtRef.current = Date.now();
+          onlineDisconnectedSinceRef.current = 0;
+          const rolledModel = msgRoll.model as VoiceEngineType | undefined;
+          if (rolledModel && ENGINE_LABELS[rolledModel]) {
+            setActiveEngineLabel(ENGINE_LABELS[rolledModel]);
+          }
+          setFailoverNote(
+            `Seamless zero-gap rollover to ${
+              (rolledModel && ENGINE_LABELS[rolledModel]) || msgRoll.model || ENGINE_LABELS[engine]
+            } complete${typeof msgRoll.latencyMs === 'number' ? ` (${msgRoll.latencyMs} ms)` : ''}.`
+          );
+        } else if (msg.type === 'session_expiring_failover') {
+          // Replacement Gemini Live stream couldn't warm in time — switch cleanly BEFORE current stream drops
+          switchedAway = true;
+          try {
+            ws.close(1000, 'proactive_failover');
+          } catch {
+            // ignore
+          }
+          failoverToAnotherOnline(
+            engine,
+            msg.message || 'session nearing timeout — switched early to backup model',
+            60_000
+          );
         } else if (msg.type === 'reconnect') {
-          // Proactive 9-min Gemini Live session refresh or clean upstream recycle
+          // Proactive Gemini Live session refresh or clean upstream recycle
           intentionalReconnect = true;
           if (ONLINE_STREAM_ENGINES.has(engine)) {
             const replayWin = rollingBufferRef.current.getReplayWindow(
@@ -1832,9 +2047,13 @@ export function AudioCapturePanel({
             const isQuota = /429|quota|exhausted|rate/i.test(msg.message);
             switchedAway = true;
             if (isKey) {
-              // Both Gemini live endpoints share GEMINI_API_KEY
+              // All Gemini endpoints share GEMINI_API_KEY
               markEngineCooldown('gemini-3.5-transcribe-live', 300_000);
               markEngineCooldown('gemini-4-live', 300_000);
+              markEngineCooldown('gemini-4-live-translate', 300_000);
+              markEngineCooldown('gemini-3.5-transcribe', 300_000);
+              markEngineCooldown('gemini-helium', 300_000);
+              markEngineCooldown('gemini-3.5-flash-lite', 300_000);
             }
             failoverToAnotherOnline(engine, msg.message, isKey ? 300_000 : isQuota ? 180_000 : 90_000);
           } else if (engine === 'local_whisper' && msg.code === 'NO_LOCAL_WHISPER_MODEL') {
@@ -2101,6 +2320,45 @@ export function AudioCapturePanel({
 
     if (resolvedEngine === 'instant_local') {
       startBrowserSpeech(token);
+      return;
+    }
+
+    if (resolvedEngine === 'offline_whisper_wasm') {
+      const modelKey: BuiltinWhisperModelKey = isBuiltinOfflineWhisperId(selectedOfflineModelIdRef.current)
+        ? selectedOfflineModelIdRef.current
+        : 'builtin-whisper-tiny-en';
+      vadPreRollRef.current = [];
+      vadChunksRef.current = [];
+      vadSamplesRef.current = 0;
+      vadSpeakingRef.current = false;
+      setWsConnected(true);
+      setErrorMsg(null);
+      onlinePrimaryReadyRef.current = false;
+      // Always start the instant OS/Browser Speech bridge alongside Whisper when mic is active:
+      // • While Whisper loads: handles live interims + finals with 0ms startup wait.
+      // • Once Whisper is ready: feeds <150ms live interims for instant scripture detection while Whisper produces accurate finals!
+      const bridged = startOfflineShield(token);
+      const st = offlineWhisperManager.getState();
+      if (st.status === 'ready' && st.modelKey === modelKey) {
+        const accelTag =
+          st.device === 'native' ? 'Local Native' : st.device === 'webgpu' ? 'WebGPU' : 'WASM';
+        const instantTag = bridged ? ' · Instant Cue' : '';
+        setActiveEngineLabel(`${getBuiltinOfflineWhisperLabel(modelKey)} · ${accelTag}${instantTag}`);
+        setHybridStatus('offline_only');
+      } else {
+        setActiveEngineLabel(
+          bridged
+            ? `Instant Speech → ${getBuiltinOfflineWhisperLabel(modelKey)}`
+            : getBuiltinOfflineWhisperLabel(modelKey)
+        );
+        if (bridged) {
+          setHybridStatus('offline_warmup');
+          setFailoverNote(
+            `Transcribing instantly with OS Speech while ${getBuiltinOfflineWhisperLabel(modelKey)} finishes warming up…`
+          );
+        }
+        offlineWhisperManager.preload(modelKey);
+      }
       return;
     }
 
@@ -2582,7 +2840,8 @@ export function AudioCapturePanel({
       }
 
       if (rms >= VAD_STALL_RMS && (ONLINE_STREAM_ENGINES.has(eng) || ONLINE_CHUNK_ENGINES.has(eng))) {
-        if (onlinePrimaryReadyRef.current && !onlineSpeechPendingSinceRef.current) {
+        // For streaming engines, start response-lag clock on speech; for chunked engines, lag is measured once HTTP request fires
+        if (ONLINE_STREAM_ENGINES.has(eng) && onlinePrimaryReadyRef.current && !onlineSpeechPendingSinceRef.current) {
           onlineSpeechPendingSinceRef.current = Date.now();
         }
         activeSpeechMsRef.current += frameMs;
@@ -2613,9 +2872,20 @@ export function AudioCapturePanel({
         }
       }
 
-      if (ONLINE_CHUNK_ENGINES.has(eng)) {
+      if (ONLINE_CHUNK_ENGINES.has(eng) || eng === 'offline_whisper_wasm') {
         const now = Date.now();
+        const isLocalWasm = eng === 'offline_whisper_wasm';
+        const maxChunk = isLocalWasm ? WHISPER_LOCAL_MAX_CHUNK_SAMPLES : VAD_MAX_CHUNK_SAMPLES;
+        const silenceGap = isLocalWasm ? WHISPER_LOCAL_SILENCE_MS : VAD_SILENCE_MS;
         if (rms >= VAD_SPEECH_RMS) {
+          if (!vadSpeakingRef.current && vadPreRollRef.current.length > 0) {
+            // Prepend ~160ms pre-roll so the opening syllable of Bible books ("John", "Psalm") is never clipped
+            for (const pre of vadPreRollRef.current) {
+              vadChunksRef.current.push(pre);
+              vadSamplesRef.current += pre.length;
+            }
+            vadPreRollRef.current = [];
+          }
           vadSpeakingRef.current = true;
           vadLastSpeechAtRef.current = now;
         }
@@ -2623,10 +2893,16 @@ export function AudioCapturePanel({
           vadChunksRef.current.push(pcmAll);
           vadSamplesRef.current += pcmAll.length;
           if (
-            vadSamplesRef.current >= VAD_MAX_CHUNK_SAMPLES ||
-            now - vadLastSpeechAtRef.current >= VAD_SILENCE_MS
+            vadSamplesRef.current >= maxChunk ||
+            now - vadLastSpeechAtRef.current >= silenceGap
           ) {
             flushVadBuffer(token);
+          }
+        } else {
+          // Maintain a 2-frame (~160ms) pre-roll ring buffer while waiting for speech onset
+          vadPreRollRef.current.push(pcmAll);
+          if (vadPreRollRef.current.length > 2) {
+            vadPreRollRef.current.shift();
           }
         }
         return;
@@ -2655,8 +2931,9 @@ export function AudioCapturePanel({
       if (configured.length > 0) {
         return pickNextOnlineEngine() || configured[0];
       }
-      return 'local_whisper';
+      return 'offline_whisper_wasm';
     }
+    if (requested === 'offline_whisper_wasm') return 'offline_whisper_wasm';
     if (requested === 'local_whisper') return 'local_whisper';
     if (requested === 'instant_local') return 'instant_local';
     if (requested === 'auto_online') {
@@ -2805,24 +3082,25 @@ export function AudioCapturePanel({
         }).catch(() => {});
       }
 
-      // 3. Fast 400ms Lag Watchdog: if online lags >= 3 seconds, offline takes over automatically!
+      // 3. Fast 400ms Lag Watchdog: offline takes over automatically if online stream stalls >= 3s (or chunk API >= 9s)
       if (lagWatchdogTimerRef.current) clearInterval(lagWatchdogTimerRef.current);
       if (isOnlineTarget) {
         lagWatchdogTimerRef.current = setInterval(() => {
           if (!isStreamingRef.current || token !== sessionTokenRef.current) return;
           if (!onlinePrimaryReadyRef.current) return;
           const now = Date.now();
+          const isChunkMode = ONLINE_CHUNK_ENGINES.has(activeEngineRef.current);
           const reqLag = onlineReqStartedMsRef.current > 0 ? now - onlineReqStartedMsRef.current : 0;
           const speechLag =
             onlineSpeechPendingSinceRef.current > 0 ? now - onlineSpeechPendingSinceRef.current : 0;
           const discLag =
             onlineDisconnectedSinceRef.current > 0 ? now - onlineDisconnectedSinceRef.current : 0;
 
-          if (reqLag >= ONLINE_LAG_TAKEOVER_MS) {
-            triggerOfflineLagTakeover(token, '3s API lag');
+          if (reqLag >= (isChunkMode ? CHUNK_LAG_TAKEOVER_MS : ONLINE_LAG_TAKEOVER_MS)) {
+            triggerOfflineLagTakeover(token, isChunkMode ? '9s chunk API lag' : '3s API lag');
           } else if (discLag >= ONLINE_LAG_TAKEOVER_MS) {
             triggerOfflineLagTakeover(token, '3s disconnect');
-          } else if (speechLag >= ONLINE_LAG_TAKEOVER_MS) {
+          } else if (!isChunkMode && speechLag >= ONLINE_LAG_TAKEOVER_MS) {
             triggerOfflineLagTakeover(token, '3s response lag');
           }
         }, 400);
@@ -3296,6 +3574,9 @@ export function AudioCapturePanel({
       }
       if (offlineId === 'windows-os-speech') {
         nextEng = 'instant_local';
+      } else if (isBuiltinOfflineWhisperId(offlineId)) {
+        nextEng = 'offline_whisper_wasm';
+        offlineWhisperManager.preload(offlineId);
       } else {
         nextEng = 'local_whisper';
         whisperFailoverActiveRef.current = false;
@@ -3315,12 +3596,23 @@ export function AudioCapturePanel({
       nextEng = rawValue as VoiceEngineType;
     }
 
+    voiceEngineRef.current = nextEng;
+    onlineCooldownRef.current.delete(nextEng);
     setVoiceEngine(nextEng);
 
     if (onSelectLiveModel) {
-      if (nextEng === 'auto_online') onSelectLiveModel('auto');
-      else if (nextEng === 'local_whisper') onSelectLiveModel('local-phonetic-dtw');
-      else if (nextEng !== 'instant_local') onSelectLiveModel(nextEng);
+      if (nextEng === 'auto_online') {
+        onSelectLiveModel('auto');
+      } else if (nextEng === 'offline_whisper_wasm') {
+        const chosenBuiltin = isBuiltinOfflineWhisperId(selectedOfflineModelIdRef.current)
+          ? selectedOfflineModelIdRef.current
+          : 'builtin-whisper-tiny-en';
+        onSelectLiveModel(chosenBuiltin);
+      } else if (nextEng === 'local_whisper' || nextEng === 'instant_local') {
+        onSelectLiveModel('local-phonetic-dtw');
+      } else {
+        onSelectLiveModel(nextEng);
+      }
     }
 
     if (isStreamingRef.current) {
@@ -3617,12 +3909,18 @@ export function AudioCapturePanel({
   const isDesktopApp = typeof window !== 'undefined' && Boolean(window.gloryflowDesktop?.isDesktop);
   const onlineEngineOptions: Array<{ value: VoiceEngineType; label: string; requiresOnline?: boolean }> = [
     { value: 'auto_online', label: 'Auto Online Failover (Recommended)' },
-    { value: 'gemini-3.5-transcribe-live', label: 'Gemini 3.5 Live Transcribe (Streaming)', requiresOnline: true },
-    { value: 'gemini-4-live', label: 'Gemini 4 Live (Multimodal Native Audio)', requiresOnline: true },
-    { value: 'gemini-3.5-transcribe', label: 'Gemini 3.5 Transcribe (Chunked)', requiresOnline: true },
-    { value: 'openai-whisper', label: 'OpenAI Whisper (whisper-1)', requiresOnline: true },
+    { value: 'gemini-3.5-transcribe-live', label: 'Gemini 3.5 Live Transcribe (Streaming · Free Tier)', requiresOnline: true },
+    { value: 'gemini-4-live', label: 'Gemini 4 Live (Native Audio · Free Tier)', requiresOnline: true },
+    { value: 'gemini-4-live-translate', label: 'Gemini 4 Live Translate (Streaming + English · Free Tier)', requiresOnline: true },
+    { value: 'gemini-3.5-transcribe', label: 'Gemini 3.5 Transcribe (Chunked · Free Tier)', requiresOnline: true },
+    { value: 'gemini-helium', label: 'Gemini Flash / Helium (Audio · Free Tier)', requiresOnline: true },
+    { value: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash Lite (Ultra-Fast Audio · Free Tier)', requiresOnline: true },
+    { value: 'cloudflare-whisper', label: 'Cloudflare Workers AI (Whisper)', requiresOnline: true },
+    { value: 'groq-whisper', label: 'Groq Whisper V3 Turbo', requiresOnline: true },
     { value: 'deepgram-nova', label: 'Deepgram Nova-3', requiresOnline: true },
     { value: 'assemblyai-streaming', label: 'AssemblyAI Universal', requiresOnline: true },
+    { value: 'mistral-voxtral', label: 'Mistral Voxtral', requiresOnline: true },
+    { value: 'openai-whisper', label: 'OpenAI Whisper (whisper-1)', requiresOnline: true },
     { value: 'azure-ai-speech', label: 'Azure AI Speech', requiresOnline: true },
   ];
 
@@ -3637,7 +3935,32 @@ export function AudioCapturePanel({
   }, [offlineSttModels]);
 
   const localEngineOptions: Array<{ value: string; label: string }> = useMemo(() => {
+    const tinyStatus =
+      builtinWhisperStatus.modelKey === 'builtin-whisper-tiny-en'
+        ? builtinWhisperStatus.status === 'ready'
+          ? 'Cached Offline · Ready'
+          : builtinWhisperStatus.status === 'loading'
+          ? `Caching ${builtinWhisperStatus.progressPercent}%…`
+          : 'Built-In Offline · Fast ~40 MB'
+        : 'Built-In Offline · Fast ~40 MB';
+    const baseStatus =
+      builtinWhisperStatus.modelKey === 'builtin-whisper-base-en'
+        ? builtinWhisperStatus.status === 'ready'
+          ? 'Cached Offline · Ready'
+          : builtinWhisperStatus.status === 'loading'
+          ? `Caching ${builtinWhisperStatus.progressPercent}%…`
+          : 'Built-In Offline · Higher Accuracy ~75 MB'
+        : 'Built-In Offline · Higher Accuracy ~75 MB';
+
     const opts: Array<{ value: string; label: string }> = [
+      {
+        value: 'offline:builtin-whisper-tiny-en',
+        label: `OpenAI Whisper Tiny EN (${tinyStatus})`,
+      },
+      {
+        value: 'offline:builtin-whisper-base-en',
+        label: `OpenAI Whisper Base EN (${baseStatus})`,
+      },
       {
         value: 'offline:windows-os-speech',
         label: isDesktopApp
@@ -3665,10 +3988,15 @@ export function AudioCapturePanel({
       label: '+ Upload Any Offline Speech Model (Whisper, Vosk, ZIP, Folder)…',
     });
     return opts;
-  }, [installedOfflineSttModels, isDesktopApp]);
+  }, [installedOfflineSttModels, isDesktopApp, builtinWhisperStatus]);
 
   const dropdownSelectValue = useMemo(() => {
     if (voiceEngine === 'instant_local') return 'offline:windows-os-speech';
+    if (voiceEngine === 'offline_whisper_wasm') {
+      return isBuiltinOfflineWhisperId(selectedOfflineModelId)
+        ? `offline:${selectedOfflineModelId}`
+        : 'offline:builtin-whisper-tiny-en';
+    }
     if (voiceEngine === 'local_whisper') {
       const hasSelected = installedOfflineSttModels.some((m) => m.id === selectedOfflineModelId);
       if (hasSelected) return `offline:${selectedOfflineModelId}`;
@@ -4107,6 +4435,35 @@ export function AudioCapturePanel({
           </div>
         </div>
       </div>
+
+      {/* First-time one-off offline OpenAI Whisper caching progress (cached permanently in browser/app storage afterwards) */}
+      {voiceEngine === 'offline_whisper_wasm' &&
+        (builtinWhisperStatus.status === 'loading' || builtinWhisperStatus.status === 'error') && (
+          <div
+            className={`rounded-md px-3 py-2 text-[11px] border ${
+              builtinWhisperStatus.status === 'error'
+                ? 'bg-red-950/30 border-red-500/35 text-red-200'
+                : 'bg-[#0B0D11] border-[#D4A853]/35 text-neutral-200'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="truncate">{builtinWhisperStatus.detail || 'Preparing OpenAI Whisper for offline use…'}</span>
+              {builtinWhisperStatus.status === 'loading' && (
+                <span className="font-mono text-[#D4A853] shrink-0">
+                  {builtinWhisperStatus.progressPercent}%
+                </span>
+              )}
+            </div>
+            {builtinWhisperStatus.status === 'loading' && (
+              <div className="mt-1.5 h-1.5 w-full rounded bg-white/10 overflow-hidden">
+                <div
+                  className="h-full bg-[#D4A853] transition-all duration-200"
+                  style={{ width: `${Math.max(4, builtinWhisperStatus.progressPercent)}%` }}
+                />
+              </div>
+            )}
+          </div>
+        )}
 
       {/* Direct Inline Multi-Model Offline Speech-to-Text Upload Slot (Whisper, Vosk, Whisper.cpp, ONNX, ZIP, or Folder) */}
       {showOfflineUploadDrawer && (

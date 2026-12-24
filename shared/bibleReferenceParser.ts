@@ -111,140 +111,224 @@ export const SINGLE_CHAPTER_BOOKS = new Set<string>([
  */
 const BOOK_ALIAS_CANDIDATES: Record<string, string[]> = {
   // Genesis
-  gen: ['Genesis'], ge: ['Genesis'], gn: ['Genesis'], genesis: ['Genesis'], genes: ['Genesis'],
+  gen: ['Genesis'], ge: ['Genesis'], gn: ['Genesis'], genesis: ['Genesis'], genes: ['Genesis'], genisis: ['Genesis'], jenesis: ['Genesis'], genesys: ['Genesis'],
   // Exodus
-  ex: ['Exodus'], exo: ['Exodus'], exod: ['Exodus'], exodus: ['Exodus'],
+  ex: ['Exodus'], exo: ['Exodus'], exod: ['Exodus'], exodus: ['Exodus'], exodos: ['Exodus'], exodous: ['Exodus'],
   // Leviticus
-  lev: ['Leviticus'], le: ['Leviticus'], lv: ['Leviticus'], levit: ['Leviticus'], leviticus: ['Leviticus'],
+  lev: ['Leviticus'], le: ['Leviticus'], lv: ['Leviticus'], levit: ['Leviticus'], leviticus: ['Leviticus'], leveticus: ['Leviticus'], liviticus: ['Leviticus'], levitcus: ['Leviticus'],
   // Numbers
   num: ['Numbers'], nu: ['Numbers'], nm: ['Numbers'], nb: ['Numbers'], numb: ['Numbers'], number: ['Numbers'], numbers: ['Numbers'],
   // Deuteronomy
-  deut: ['Deuteronomy'], deu: ['Deuteronomy'], dt: ['Deuteronomy'], de: ['Deuteronomy'], deuteronomy: ['Deuteronomy'],
+  deut: ['Deuteronomy'], deu: ['Deuteronomy'], dt: ['Deuteronomy'], de: ['Deuteronomy'], deuteronomy: ['Deuteronomy'], deutronomy: ['Deuteronomy'], duteronomy: ['Deuteronomy'], deuternomy: ['Deuteronomy'], dutronomy: ['Deuteronomy'],
   // Joshua
-  josh: ['Joshua'], jos: ['Joshua'], jsh: ['Joshua'], joshua: ['Joshua'],
+  josh: ['Joshua'], jos: ['Joshua'], jsh: ['Joshua'], joshua: ['Joshua'], joshwa: ['Joshua'],
   // Judges
   judg: ['Judges'], jdg: ['Judges'], jg: ['Judges'], jdgs: ['Judges'], judge: ['Judges'], judges: ['Judges'],
   // Ruth
   ru: ['Ruth'], rth: ['Ruth'], rut: ['Ruth'], ruth: ['Ruth'],
   // 1 Samuel
-  '1sam': ['1 Samuel'], '1sa': ['1 Samuel'], '1sm': ['1 Samuel'], '1samuel': ['1 Samuel'],
+  '1sam': ['1 Samuel'], '1sa': ['1 Samuel'], '1sm': ['1 Samuel'], '1samuel': ['1 Samuel'], '1samwel': ['1 Samuel'],
   // 2 Samuel
-  '2sam': ['2 Samuel'], '2sa': ['2 Samuel'], '2sm': ['2 Samuel'], '2samuel': ['2 Samuel'],
+  '2sam': ['2 Samuel'], '2sa': ['2 Samuel'], '2sm': ['2 Samuel'], '2samuel': ['2 Samuel'], '2samwel': ['2 Samuel'],
   // 1 Kings
   '1kgs': ['1 Kings'], '1ki': ['1 Kings'], '1kg': ['1 Kings'], '1k': ['1 Kings'], '1kin': ['1 Kings'], '1king': ['1 Kings'], '1kings': ['1 Kings'],
   // 2 Kings
   '2kgs': ['2 Kings'], '2ki': ['2 Kings'], '2kg': ['2 Kings'], '2k': ['2 Kings'], '2kin': ['2 Kings'], '2king': ['2 Kings'], '2kings': ['2 Kings'],
   // 1 Chronicles
-  '1chr': ['1 Chronicles'], '1ch': ['1 Chronicles'], '1chron': ['1 Chronicles'], '1chronicle': ['1 Chronicles'], '1chronicles': ['1 Chronicles'],
+  '1chr': ['1 Chronicles'], '1ch': ['1 Chronicles'], '1chron': ['1 Chronicles'], '1chronicle': ['1 Chronicles'], '1chronicles': ['1 Chronicles'], '1cronicles': ['1 Chronicles'], '1chronical': ['1 Chronicles'],
   // 2 Chronicles
-  '2chr': ['2 Chronicles'], '2ch': ['2 Chronicles'], '2chron': ['2 Chronicles'], '2chronicle': ['2 Chronicles'], '2chronicles': ['2 Chronicles'],
+  '2chr': ['2 Chronicles'], '2ch': ['2 Chronicles'], '2chron': ['2 Chronicles'], '2chronicle': ['2 Chronicles'], '2chronicles': ['2 Chronicles'], '2cronicles': ['2 Chronicles'], '2chronical': ['2 Chronicles'],
   // Ezra
-  ezr: ['Ezra'], ezra: ['Ezra'],
+  ezr: ['Ezra'], ezra: ['Ezra'], esra: ['Ezra'],
   // Nehemiah
-  neh: ['Nehemiah'], ne: ['Nehemiah'], nehemiah: ['Nehemiah'],
+  neh: ['Nehemiah'], ne: ['Nehemiah'], nehemiah: ['Nehemiah'], nehemaya: ['Nehemiah'], nehemayah: ['Nehemiah'], nehemia: ['Nehemiah'], nihemiah: ['Nehemiah'],
   // Esther
-  est: ['Esther'], esth: ['Esther'], es: ['Esther'], esther: ['Esther'],
+  est: ['Esther'], esth: ['Esther'], es: ['Esther'], esther: ['Esther'], estar: ['Esther'],
   // Job
   jb: ['Job'], job: ['Job'],
   // Psalms
   ps: ['Psalms'], psa: ['Psalms'], psal: ['Psalms'], psm: ['Psalms'], pslm: ['Psalms'], pslms: ['Psalms'], pss: ['Psalms'], psalm: ['Psalms'], psalms: ['Psalms'],
+  salm: ['Psalms'], salms: ['Psalms'], sam: ['Psalms'], sams: ['Psalms'], palm: ['Psalms'], palms: ['Psalms'], psam: ['Psalms'], psams: ['Psalms'], psamls: ['Psalms'], psaml: ['Psalms'], sarm: ['Psalms'], sarms: ['Psalms'],
   // Proverbs
-  prov: ['Proverbs'], pro: ['Proverbs'], pr: ['Proverbs'], prv: ['Proverbs'], proverb: ['Proverbs'], proverbs: ['Proverbs'],
+  prov: ['Proverbs'], pro: ['Proverbs'], pr: ['Proverbs'], prv: ['Proverbs'], proverb: ['Proverbs'], proverbs: ['Proverbs'], provarbs: ['Proverbs'], provers: ['Proverbs'],
   // Ecclesiastes
   eccl: ['Ecclesiastes'], ecc: ['Ecclesiastes'], ec: ['Ecclesiastes'], eccles: ['Ecclesiastes'], ecclesiastes: ['Ecclesiastes'], qoh: ['Ecclesiastes'],
+  ecclesiastics: ['Ecclesiastes'], eclesiastes: ['Ecclesiastes'], ecclesiates: ['Ecclesiastes'], eclesiastics: ['Ecclesiastes'],
   // Song of Solomon
   song: ['Song of Solomon'], songs: ['Song of Solomon'], sos: ['Song of Solomon'], sng: ['Song of Solomon'], so: ['Song of Solomon'], cant: ['Song of Solomon'], canticles: ['Song of Solomon'], songofsolomon: ['Song of Solomon'], songofsongs: ['Song of Solomon'], solomon: ['Song of Solomon'],
   // Isaiah
-  isa: ['Isaiah'], is: ['Isaiah'], isaiah: ['Isaiah'],
+  isa: ['Isaiah'], is: ['Isaiah'], isaiah: ['Isaiah'], isaya: ['Isaiah'], isayah: ['Isaiah'], isaia: ['Isaiah'], isiah: ['Isaiah'], izaya: ['Isaiah'], izayah: ['Isaiah'],
   // Jeremiah
-  jer: ['Jeremiah'], je: ['Jeremiah'], jr: ['Jeremiah'], jeremiah: ['Jeremiah'],
+  jer: ['Jeremiah'], je: ['Jeremiah'], jr: ['Jeremiah'], jeremiah: ['Jeremiah'], jeremaya: ['Jeremiah'], jeremayah: ['Jeremiah'], jeremia: ['Jeremiah'], jerimiah: ['Jeremiah'],
   // Lamentations
-  lam: ['Lamentations'], la: ['Lamentations'], lament: ['Lamentations'], lamentation: ['Lamentations'], lamentations: ['Lamentations'],
+  lam: ['Lamentations'], la: ['Lamentations'], lament: ['Lamentations'], lamentation: ['Lamentations'], lamentations: ['Lamentations'], lamentashions: ['Lamentations'],
   // Ezekiel
-  ezek: ['Ezekiel'], eze: ['Ezekiel'], ezk: ['Ezekiel'], ezekiel: ['Ezekiel'],
+  ezek: ['Ezekiel'], eze: ['Ezekiel'], ezk: ['Ezekiel'], ezekiel: ['Ezekiel'], ezekial: ['Ezekiel'], ezekel: ['Ezekiel'], ezikiel: ['Ezekiel'],
   // Daniel
-  dan: ['Daniel'], da: ['Daniel'], dn: ['Daniel'], daniel: ['Daniel'],
+  dan: ['Daniel'], da: ['Daniel'], dn: ['Daniel'], daniel: ['Daniel'], danyel: ['Daniel'],
   // Hosea
-  hos: ['Hosea'], ho: ['Hosea'], hosea: ['Hosea'],
+  hos: ['Hosea'], ho: ['Hosea'], hosea: ['Hosea'], hoseah: ['Hosea'], hozea: ['Hosea'],
   // Joel
   jl: ['Joel'], joe: ['Joel'], joel: ['Joel'],
   // Amos
   am: ['Amos'], amo: ['Amos'], amos: ['Amos'],
   // Obadiah
-  ob: ['Obadiah'], oba: ['Obadiah'], obad: ['Obadiah'], obadiah: ['Obadiah'],
+  ob: ['Obadiah'], oba: ['Obadiah'], obad: ['Obadiah'], obadiah: ['Obadiah'], obadaya: ['Obadiah'], obadia: ['Obadiah'],
   // Jonah / John ambiguous shorthand
-  jnh: ['Jonah'], jonah: ['Jonah'],
+  jnh: ['Jonah'], jonah: ['Jonah'], jona: ['Jonah'],
   jon: ['Jonah', 'John'],
   // Micah
-  mic: ['Micah'], mi: ['Micah'], mc: ['Micah'], micah: ['Micah'],
+  mic: ['Micah'], mi: ['Micah'], mc: ['Micah'], micah: ['Micah'], mika: ['Micah'], mikah: ['Micah'],
   // Nahum
   nah: ['Nahum'], na: ['Nahum'], nahum: ['Nahum'],
   // Habakkuk
-  hab: ['Habakkuk'], hb: ['Habakkuk'], habakkuk: ['Habakkuk'],
+  hab: ['Habakkuk'], hb: ['Habakkuk'], habakkuk: ['Habakkuk'], habakuk: ['Habakkuk'], habbakuk: ['Habakkuk'], habacuc: ['Habakkuk'], haveacook: ['Habakkuk'], habakook: ['Habakkuk'],
   // Zephaniah
-  zeph: ['Zephaniah'], zep: ['Zephaniah'], zp: ['Zephaniah'], zephaniah: ['Zephaniah'],
+  zeph: ['Zephaniah'], zep: ['Zephaniah'], zp: ['Zephaniah'], zephaniah: ['Zephaniah'], zephanaya: ['Zephaniah'], zefaniah: ['Zephaniah'], zephenia: ['Zephaniah'],
   // Haggai
-  hag: ['Haggai'], hg: ['Haggai'], haggai: ['Haggai'],
+  hag: ['Haggai'], hg: ['Haggai'], haggai: ['Haggai'], hagai: ['Haggai'], haggay: ['Haggai'],
   // Zechariah
-  zech: ['Zechariah'], zec: ['Zechariah'], zc: ['Zechariah'], zechariah: ['Zechariah'],
+  zech: ['Zechariah'], zec: ['Zechariah'], zc: ['Zechariah'], zechariah: ['Zechariah'], zecharaya: ['Zechariah'], zekariah: ['Zechariah'], zachariah: ['Zechariah'], zacharia: ['Zechariah'],
   // Malachi
-  mal: ['Malachi'], ml: ['Malachi'], malachi: ['Malachi'],
+  mal: ['Malachi'], ml: ['Malachi'], malachi: ['Malachi'], malakai: ['Malachi'], malaky: ['Malachi'], malaki: ['Malachi'], malachai: ['Malachi'],
   // Matthew
-  matt: ['Matthew'], mat: ['Matthew'], mt: ['Matthew'], matthew: ['Matthew'], mathew: ['Matthew'], stmatthew: ['Matthew'],
+  matt: ['Matthew'], mat: ['Matthew'], mt: ['Matthew'], matthew: ['Matthew'], mathew: ['Matthew'], mathiew: ['Matthew'], mattew: ['Matthew'], stmatthew: ['Matthew'],
   // Mark
   mk: ['Mark'], mrk: ['Mark'], mr: ['Mark'], mar: ['Mark'], mark: ['Mark'], stmark: ['Mark'],
   // Luke
-  lk: ['Luke'], luk: ['Luke'], lu: ['Luke'], luke: ['Luke'], stluke: ['Luke'],
+  lk: ['Luke'], luk: ['Luke'], lu: ['Luke'], luke: ['Luke'], stluke: ['Luke'], look: ['Luke'],
   // John
   jn: ['John'], jhn: ['John'], joh: ['John'], john: ['John'], jhon: ['John'], stjohn: ['John'], saintjohn: ['John'],
   jo: ['John', 'Joshua', 'Joel', 'Job', 'Jonah'],
   // Acts
-  ac: ['Acts'], act: ['Acts'], acts: ['Acts'], actsoftheapostles: ['Acts'],
+  ac: ['Acts'], act: ['Acts'], acts: ['Acts'], actsoftheapostles: ['Acts'], axe: ['Acts'], ax: ['Acts'],
   // Romans
-  rom: ['Romans'], ro: ['Romans'], rm: ['Romans'], roman: ['Romans'], romans: ['Romans'],
+  rom: ['Romans'], ro: ['Romans'], rm: ['Romans'], roman: ['Romans'], romans: ['Romans'], romance: ['Romans'], romens: ['Romans'],
   // 1 Corinthians
   '1cor': ['1 Corinthians'], '1co': ['1 Corinthians'], '1corin': ['1 Corinthians'], '1corinthian': ['1 Corinthians'], '1corinthians': ['1 Corinthians'],
+  '1corintians': ['1 Corinthians'], '1corintian': ['1 Corinthians'], '1currintians': ['1 Corinthians'], '1corenthians': ['1 Corinthians'], '1corinthias': ['1 Corinthians'],
   // 2 Corinthians
   '2cor': ['2 Corinthians'], '2co': ['2 Corinthians'], '2corin': ['2 Corinthians'], '2corinthian': ['2 Corinthians'], '2corinthians': ['2 Corinthians'],
+  '2corintians': ['2 Corinthians'], '2corintian': ['2 Corinthians'], '2currintians': ['2 Corinthians'], '2corenthians': ['2 Corinthians'], '2corinthias': ['2 Corinthians'],
   // Galatians
-  gal: ['Galatians'], ga: ['Galatians'], galatian: ['Galatians'], galatians: ['Galatians'],
-  // Ephesians
+  gal: ['Galatians'], ga: ['Galatians'], galatian: ['Galatians'], galatians: ['Galatians'], galations: ['Galatians'], galashians: ['Galatians'], galashans: ['Galatians'], galasians: ['Galatians'], galation: ['Galatians'],
+  // Ephesians (including heavy ASR homophones like "effecient" / "efficient" / "efishians")
   eph: ['Ephesians'], ep: ['Ephesians'], ephes: ['Ephesians'], ephesian: ['Ephesians'], ephesians: ['Ephesians'],
+  effecient: ['Ephesians'], effecients: ['Ephesians'], efficient: ['Ephesians'], efficients: ['Ephesians'],
+  efishians: ['Ephesians'], efesians: ['Ephesians'], efeshans: ['Ephesians'], efesian: ['Ephesians'],
+  epheshians: ['Ephesians'], ephisians: ['Ephesians'], ephesans: ['Ephesians'], affecient: ['Ephesians'], ofesians: ['Ephesians'],
   // Philippians / Philemon
   phil: ['Philippians', 'Philemon'], php: ['Philippians'], pp: ['Philippians'], phl: ['Philippians', 'Philemon'], phlp: ['Philippians'], philippian: ['Philippians'], philippians: ['Philippians'],
+  philipians: ['Philippians'], phillipians: ['Philippians'], fillipians: ['Philippians'], filipians: ['Philippians'], filippians: ['Philippians'], philipian: ['Philippians'],
   // Colossians
   col: ['Colossians'], co: ['Colossians'], colossian: ['Colossians'], colossians: ['Colossians'],
+  collasions: ['Colossians'], collisions: ['Colossians'], collision: ['Colossians'], colosians: ['Colossians'], coloshans: ['Colossians'], colassians: ['Colossians'],
   // 1 Thessalonians
   '1thess': ['1 Thessalonians'], '1th': ['1 Thessalonians'], '1thes': ['1 Thessalonians'], '1thessalonian': ['1 Thessalonians'], '1thessalonians': ['1 Thessalonians'],
+  '1thesalonians': ['1 Thessalonians'], '1tesalonians': ['1 Thessalonians'], '1tessalonians': ['1 Thessalonians'], '1thessalonias': ['1 Thessalonians'],
   // 2 Thessalonians
   '2thess': ['2 Thessalonians'], '2th': ['2 Thessalonians'], '2thes': ['2 Thessalonians'], '2thessalonian': ['2 Thessalonians'], '2thessalonians': ['2 Thessalonians'],
+  '2thesalonians': ['2 Thessalonians'], '2tesalonians': ['2 Thessalonians'], '2tessalonians': ['2 Thessalonians'], '2thessalonias': ['2 Thessalonians'],
   // 1 Timothy
-  '1tim': ['1 Timothy'], '1ti': ['1 Timothy'], '1tm': ['1 Timothy'], '1timothy': ['1 Timothy'],
+  '1tim': ['1 Timothy'], '1ti': ['1 Timothy'], '1tm': ['1 Timothy'], '1timothy': ['1 Timothy'], '1timoty': ['1 Timothy'], '1timoti': ['1 Timothy'],
   // 2 Timothy
-  '2tim': ['2 Timothy'], '2ti': ['2 Timothy'], '2tm': ['2 Timothy'], '2timothy': ['2 Timothy'],
+  '2tim': ['2 Timothy'], '2ti': ['2 Timothy'], '2tm': ['2 Timothy'], '2timothy': ['2 Timothy'], '2timoty': ['2 Timothy'], '2timoti': ['2 Timothy'],
   // Titus
-  tit: ['Titus'], ti: ['Titus'], titus: ['Titus'],
+  tit: ['Titus'], ti: ['Titus'], titus: ['Titus'], titous: ['Titus'], titas: ['Titus'], tightus: ['Titus'],
   // Philemon
-  phlm: ['Philemon'], phm: ['Philemon'], philem: ['Philemon'], pm: ['Philemon'], philemon: ['Philemon'],
+  phlm: ['Philemon'], phm: ['Philemon'], philem: ['Philemon'], pm: ['Philemon'], philemon: ['Philemon'], filemon: ['Philemon'], phylemon: ['Philemon'], filimon: ['Philemon'], philimon: ['Philemon'],
   // Hebrews
-  heb: ['Hebrews'], he: ['Hebrews'], hebrew: ['Hebrews'], hebrews: ['Hebrews'],
+  heb: ['Hebrews'], he: ['Hebrews'], hebrew: ['Hebrews'], hebrews: ['Hebrews'], hebruise: ['Hebrews'], hebreus: ['Hebrews'], hebroos: ['Hebrews'], ebrews: ['Hebrews'],
   // James
-  jas: ['James'], jam: ['James'], jm: ['James'], jms: ['James'], james: ['James'],
+  jas: ['James'], jam: ['James'], jm: ['James'], jms: ['James'], james: ['James'], jame: ['James'],
   // 1 Peter
-  '1pet': ['1 Peter'], '1pe': ['1 Peter'], '1pt': ['1 Peter'], '1p': ['1 Peter'], '1peter': ['1 Peter'],
+  '1pet': ['1 Peter'], '1pe': ['1 Peter'], '1pt': ['1 Peter'], '1p': ['1 Peter'], '1peter': ['1 Peter'], '1pita': ['1 Peter'],
   // 2 Peter
-  '2pet': ['2 Peter'], '2pe': ['2 Peter'], '2pt': ['2 Peter'], '2p': ['2 Peter'], '2peter': ['2 Peter'],
+  '2pet': ['2 Peter'], '2pe': ['2 Peter'], '2pt': ['2 Peter'], '2p': ['2 Peter'], '2peter': ['2 Peter'], '2pita': ['2 Peter'],
   // 1 John
-  '1jn': ['1 John'], '1jo': ['1 John'], '1jhn': ['1 John'], '1joh': ['1 John'], '1john': ['1 John'],
+  '1jn': ['1 John'], '1jo': ['1 John'], '1jhn': ['1 John'], '1joh': ['1 John'], '1john': ['1 John'], '1jhon': ['1 John'],
   // 2 John
-  '2jn': ['2 John'], '2jo': ['2 John'], '2jhn': ['2 John'], '2joh': ['2 John'], '2john': ['2 John'],
+  '2jn': ['2 John'], '2jo': ['2 John'], '2jhn': ['2 John'], '2joh': ['2 John'], '2john': ['2 John'], '2jhon': ['2 John'],
   // 3 John
-  '3jn': ['3 John'], '3jo': ['3 John'], '3jhn': ['3 John'], '3joh': ['3 John'], '3john': ['3 John'],
+  '3jn': ['3 John'], '3jo': ['3 John'], '3jhn': ['3 John'], '3joh': ['3 John'], '3john': ['3 John'], '3jhon': ['3 John'],
   // Jude / Judges
-  jud: ['Jude', 'Judges'], jde: ['Jude'], jude: ['Jude'],
+  jud: ['Jude', 'Judges'], jde: ['Jude'], jude: ['Jude'], judah: ['Jude'],
   // Revelation
-  rev: ['Revelation'], re: ['Revelation'], rv: ['Revelation'], revel: ['Revelation'], revelation: ['Revelation'], revelations: ['Revelation'], apoc: ['Revelation'],
+  rev: ['Revelation'], re: ['Revelation'], rv: ['Revelation'], revel: ['Revelation'], revelation: ['Revelation'], revelations: ['Revelation'], revalation: ['Revelation'], revelashion: ['Revelation'], revilation: ['Revelation'], apoc: ['Revelation'],
 };
+
+/**
+ * Common everyday English words that happen to be ASR homophones for Bible books.
+ * In embedded sentence extraction (without explicit "chapter/verse/colon" or scripture cue),
+ * we require stronger context before treating these as Bible book names.
+ */
+const AMBIGUOUS_ENGLISH_HOMOPHONES = new Set<string>([
+  'efficient', 'efficients', 'romance', 'axe', 'ax', 'act', 'palm', 'palms', 'sam', 'sams',
+  'collision', 'collisions', 'look', 'is', 'in', 'am', 'he', 'so', 're', 'co', 'do', 'to', 'no', 'go',
+  'number', 'numbers', 'judge', 'judges', 'mark', 'job', 'song', 'songs', 'pro', 'jam', 'tit',
+]);
+
+/**
+ * Phonetic key for matching unseen STT/accent misspellings of Bible book names
+ * (e.g., "effecient" -> "efsn", "ephesians" -> "efsn"; "fillipians" -> "flpn", "philippians" -> "flpn").
+ */
+function phoneticBookFold(word: string): string {
+  const clean = word.toLowerCase().replace(/[^a-z]/g, '');
+  if (!clean) return '';
+  const folded = clean
+    .replace(/ph/g, 'f')
+    .replace(/ght/g, 't')
+    .replace(/(?:tion|sion|cian|sian|tian|shian|shun|cient|sient|tient)/g, 'sn')
+    .replace(/(?:ch|sh)/g, 's')
+    .replace(/[ckq]/g, 'k')
+    .replace(/z/g, 's')
+    .replace(/v/g, 'f')
+    .replace(/y/g, 'i')
+    .replace(/(.)\1+/g, '$1')
+    .replace(/(?!^)[aeiou]/g, '')
+    .replace(/(.)\1+/g, '$1')
+    .replace(/s$/, '');
+  return folded;
+}
+
+/**
+ * Normalizes heavily garbled ASR/STT tokens for "chapter", "verse", and ordinal book prefixes
+ * (e.g. "effecient choetr 3 veses 4" -> "effecient chapter 3 verse 4") without altering regular prose.
+ */
+export function normalizeSttBiblicalTerms(input: string): string {
+  if (!input || typeof input !== 'string') return '';
+  const numLookahead =
+    '(?=\\s*(?:\\d|\\b(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)\\b))';
+
+  let out = input
+    // Garbled STT "chapter" variants before a chapter number ("choetr 3", "chptr 3", "chater 3", "chapta 3", "shapter 3", "chepter 3")
+    .replace(
+      new RegExp(
+        `\\b(?:choet(?:er|re|r)?|chptr|chater|chapta|chaptr|chapt|chepter|shapter|chaper|chapte|chap\\.?|ch\\.?|chapters?)\\s*(?:(?:number|no\\.?)\\s*)?${numLookahead}`,
+        'gi'
+      ),
+      'chapter '
+    )
+    // Garbled STT "verse" variants before a verse number ("veses 4", "vese 4", "vesses 4", "vases 4", "vass 4", "vrs 4", "verces 4", "vurs 4")
+    .replace(
+      new RegExp(
+        `\\b(?:veses?|vesses?|vases?|vass(?:es)?|vrs|verces?|vurs(?:es)?|vers(?:es)?\\.?|vs\\.?|v\\.?)\\s*(?:(?:number|no\\.?)\\s*)?${numLookahead}`,
+        'gi'
+      ),
+      'verse '
+    )
+    // Accent ordinal mishearings directly before numbered Bible book stems
+    .replace(
+      /\b(?:fast|fist|firs)\s+(?=(?:sam|king|chron|cron|corin|corint|currin|coren|thess|thesa|tesa|tim|pet|pita|john|jhon))/gi,
+      '1 '
+    )
+    .replace(
+      /\b(?:secon|sacon)\s+(?=(?:sam|king|chron|cron|corin|corint|currin|coren|thess|thesa|tesa|tim|pet|pita|john|jhon))/gi,
+      '2 '
+    );
+
+  return out;
+}
 
 const SPOKEN_NUMBER_WORDS: Record<string, number> = {
   one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9,
@@ -400,9 +484,10 @@ export function matchBibleBookCandidates(
     });
   }
 
-  // 3. Prefix / fuzzy / consonant-skeleton search across canonical 66 books
+  // 3. Prefix / fuzzy / consonant-skeleton / phonetic-folding search across canonical 66 books
   const inputParts = extractBookNumberPrefix(compact);
   const inputSkel = consonantSkeleton(inputParts.rest);
+  const inputPhon = phoneticBookFold(inputParts.rest);
 
   for (const canonical of CANONICAL_BIBLE_BOOKS) {
     const canCompact = canonical.toLowerCase().replace(/[^a-z0-9]/g, '');
@@ -426,6 +511,19 @@ export function matchBibleBookCandidates(
     if (a.startsWith(b) && a.length - b.length <= 2) {
       upsert(canonical, 0.92, 'alias');
       continue;
+    }
+
+    // Phonetic folding match (catches heavy ASR/STT misspellings like "effecient" -> "Ephesians", "fillipians" -> "Philippians")
+    const canPhon = phoneticBookFold(b);
+    if (inputPhon.length >= 3 && canPhon.length >= 3) {
+      if (inputPhon === canPhon) {
+        upsert(canonical, 0.87, 'fuzzy');
+      } else if (inputPhon.length >= 4 && canPhon.length >= 4) {
+        const phonDist = damerauLevenshtein(inputPhon, canPhon);
+        if (phonDist === 1 && inputPhon[0] === canPhon[0]) {
+          upsert(canonical, 0.78, 'fuzzy');
+        }
+      }
     }
 
     // Consonant skeleton match (e.g., "pslm" -> "pslms", "jhn" -> "jhn", "mthw" -> "mtw")
@@ -540,12 +638,15 @@ export function parseFlexibleBibleReference(
     }
   }
 
+  // Normalize garbled STT chapter/verse/ordinal tokens BEFORE converting spoken number words
+  text = normalizeSttBiblicalTerms(text);
+
   // Normalize leading ordinal/Roman book numbers BEFORE converting spoken number words
   text = text
     .replace(/^(?:the\s+)?book\s+of\s+/i, '')
     .replace(/^(?:the\s+)?gospel\s+(?:according\s+to|of)\s+/i, '')
     .replace(/^(?:st\.?|saint)\s+/i, '')
-    .replace(/^(?:1st|first|i)\s+(?=[a-z])/i, '1 ')
+    .replace(/^(?:1st|first|fast|fist|i)\s+(?=[a-z])/i, '1 ')
     .replace(/^(?:2nd|second|ii)\s+(?=[a-z])/i, '2 ')
     .replace(/^(?:3rd|third|iii)\s+(?=[a-z])/i, '3 ');
 
@@ -665,6 +766,109 @@ export function parseFlexibleBibleReference(
     validationWarning,
     alternatives,
   };
+}
+
+const SCRIPTURE_CONTEXT_HINT_RE =
+  /\b(?:bible|scripture|book\s+of|open(?:\s+your\s+bibles?)?|turn(?:\s+with\s+me)?|read(?:ing)?|passage|verse|chapter|gospel|epistle|letter\s+to|testament|word\s+of\s+god|look\s+at)\b/i;
+
+const EMBEDDED_NON_BOOK_WORDS = new Set<string>([
+  'the', 'and', 'for', 'from', 'with', 'into', 'over', 'after', 'under', 'about', 'that', 'this',
+  'have', 'has', 'had', 'was', 'were', 'are', 'been', 'will', 'would', 'could', 'should', 'your',
+  'our', 'their', 'here', 'there', 'where', 'when', 'what', 'which', 'page', 'pages', 'slide',
+  'slides', 'hymn', 'hymns', 'song', 'songs', 'stanza', 'point', 'points', 'step', 'steps',
+  'part', 'parts', 'minutes', 'hours', 'seconds', 'days', 'years', 'weeks', 'months', 'percent',
+  'chapter', 'chapters', 'verse', 'verses', 'number', 'numbers', 'line', 'lines', 'item', 'items',
+]);
+
+/**
+ * Extracts a Bible reference embedded anywhere inside a full spoken sentence — including heavily
+ * garbled ASR/STT transcriptions such as:
+ *   "please open your bibles to effecient choetr 3 veses 4" -> Ephesians 3:4
+ *   "let us read romance chapter 8 verse 28" -> Romans 8:28
+ *   "in fast corintians 13 verse 4 to 7" -> 1 Corinthians 13:4-7
+ * Scans right-to-left so the speaker's latest reference wins, while guarding against everyday
+ * English homophones when no chapter/verse/scripture cue is present.
+ */
+export function extractEmbeddedBibleReference(
+  sentence: string,
+  bibleBooks?: string[],
+  knownTranslations?: string[]
+): FlexibleBibleParseResult | null {
+  if (!sentence || typeof sentence !== 'string') return null;
+
+  let working = sentence
+    .replace(/[\u2013\u2014\u2212]/g, '-')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!working) return null;
+
+  working = normalizeSttBiblicalTerms(working);
+  working = replaceSpokenNumberWords(working);
+
+  const hasScriptureCue = SCRIPTURE_CONTEXT_HINT_RE.test(working);
+
+  const tryCandidate = (
+    rawBookToken: string,
+    numPart: string,
+    hasExplicitMarker: boolean
+  ): FlexibleBibleParseResult | null => {
+    const trimmedBook = rawBookToken.trim().replace(/^[,.;:!?'"()-]+|[,.;:!?'"()-]+$/g, '');
+    if (!trimmedBook) return null;
+    const lowerBook = trimmedBook.toLowerCase();
+    if (EMBEDDED_NON_BOOK_WORDS.has(lowerBook)) return null;
+    if (!hasExplicitMarker && !hasScriptureCue && AMBIGUOUS_ENGLISH_HOMOPHONES.has(lowerBook)) {
+      return null;
+    }
+    // Single 2-letter tokens in prose are too noisy unless explicit chapter/verse marker is present
+    if (!hasExplicitMarker && lowerBook.replace(/[^a-z]/g, '').length < 3) {
+      return null;
+    }
+
+    const parsed = parseFlexibleBibleReference(
+      `${trimmedBook} ${numPart}`,
+      bibleBooks,
+      knownTranslations
+    );
+    if (!parsed || !parsed.isValidInCanon) return null;
+    // Require strong confidence in embedded prose to avoid false positives
+    const minConf = hasExplicitMarker ? 0.72 : hasScriptureCue ? 0.8 : 0.86;
+    if (parsed.confidence < minConf) return null;
+    return parsed;
+  };
+
+  // Pass 1 (highest priority): explicit "chapter/verse" or "N:M" marker inside the sentence
+  const explicitRx =
+    /\b((?:(?:1st|2nd|3rd|first|second|third|fast|fist|[1-3])\s+)?[a-zA-Z]{2,22}(?:\s+of\s+[a-zA-Z]{2,14})?)\s*,?\s*(?:chapter\s+(\d{1,3})\s*,?\s*(?:from\s+)?(?:verse\s+(\d{1,3}))?|(\d{1,3})\s*(?::\s*|\s*,?\s*(?:from\s+)?verse\s+)(\d{1,3}))(?:\s*(?:-|to|through|thru)\s*(\d{1,3}))?\b/gi;
+  const explicitMatches = Array.from(working.matchAll(explicitRx));
+  for (let i = explicitMatches.length - 1; i >= 0; i--) {
+    const m = explicitMatches[i];
+    const bookTok = m[1];
+    const ch = m[2] || m[4];
+    const vs = m[3] || m[5];
+    const vsEnd = m[6];
+    if (!bookTok || !ch) continue;
+    const numPart = vs ? (vsEnd ? `${ch}:${vs}-${vsEnd}` : `${ch}:${vs}`) : `${ch}`;
+    const hit = tryCandidate(bookTok, numPart, true);
+    if (hit) return hit;
+  }
+
+  // Pass 2: book token + two space-separated numbers (e.g., "open to effecient 3 4")
+  const spacedRx =
+    /\b((?:(?:1st|2nd|3rd|first|second|third|fast|fist|[1-3])\s+)?[a-zA-Z]{3,22})\s+(\d{1,3})\s+(\d{1,3})(?:\s*(?:-|to|through|thru)\s*(\d{1,3}))?\b/gi;
+  const spacedMatches = Array.from(working.matchAll(spacedRx));
+  for (let i = spacedMatches.length - 1; i >= 0; i--) {
+    const m = spacedMatches[i];
+    const bookTok = m[1];
+    const ch = m[2];
+    const vs = m[3];
+    const vsEnd = m[4];
+    if (!bookTok || !ch || !vs) continue;
+    const numPart = vsEnd ? `${ch}:${vs}-${vsEnd}` : `${ch}:${vs}`;
+    const hit = tryCandidate(bookTok, numPart, false);
+    if (hit) return hit;
+  }
+
+  return null;
 }
 
 /**

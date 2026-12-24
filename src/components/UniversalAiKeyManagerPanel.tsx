@@ -349,6 +349,25 @@ export function UniversalAiKeyManagerPanel({
     if (res.ok && data.state) {
       setState(data.state);
       setFeedback(null);
+      if (
+        (fn === 'transcription' || fn === 'live_audio') &&
+        patch.mode === 'manual' &&
+        patch.assignedKeyId === 'builtin-offline-whisper' &&
+        patch.assignedModelId
+      ) {
+        void fetch('/api/settings', {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            selectedProviders: {
+              live_audio: patch.assignedModelId,
+              transcription: patch.assignedModelId,
+            },
+          }),
+        })
+          .then(() => onKeysChanged?.())
+          .catch(() => {});
+      }
     } else if (data.error) {
       setFeedback({ ok: false, text: data.error });
     }
@@ -894,10 +913,21 @@ export function UniversalAiKeyManagerPanel({
                   k.enabled &&
                   k.discoveredModels.some((m) => m.supportedFunctions.includes(fn.id))
               );
+              const supportsBuiltinWhisper = fn.id === 'transcription' || fn.id === 'live_audio';
+              const isBuiltinWhisperAssigned =
+                supportsBuiltinWhisper && rule.assignedKeyId === 'builtin-offline-whisper';
               const selectedKey = eligibleKeys.find((k) => k.id === rule.assignedKeyId);
-              const eligibleModels = selectedKey
-                ? selectedKey.discoveredModels.filter((m) => m.supportedFunctions.includes(fn.id))
+              const eligibleModels = isBuiltinWhisperAssigned
+                ? [
+                    { id: 'builtin-whisper-tiny-en', label: 'OpenAI Whisper Tiny EN (Offline · Fast Live)' },
+                    { id: 'builtin-whisper-base-en', label: 'OpenAI Whisper Base EN (Offline · Higher Accuracy)' },
+                  ]
+                : selectedKey
+                ? selectedKey.discoveredModels
+                    .filter((m) => m.supportedFunctions.includes(fn.id))
+                    .map((m) => ({ id: m.id, label: m.id }))
                 : [];
+              const hasAnyManualChoice = eligibleKeys.length > 0 || supportsBuiltinWhisper;
 
               return (
                 <div
@@ -921,6 +951,12 @@ export function UniversalAiKeyManagerPanel({
                             assignedKeyId: eligibleKeys[0].id,
                             assignedModelId: firstModel?.id || null,
                           });
+                        } else if (supportsBuiltinWhisper) {
+                          void handleAssignmentChange(fn.id, {
+                            mode: 'manual',
+                            assignedKeyId: 'builtin-offline-whisper',
+                            assignedModelId: 'builtin-whisper-tiny-en',
+                          });
                         } else {
                           setFeedback({
                             ok: false,
@@ -935,11 +971,19 @@ export function UniversalAiKeyManagerPanel({
                     </select>
                   </div>
 
-                  {rule.mode === 'manual' && eligibleKeys.length > 0 ? (
+                  {rule.mode === 'manual' && hasAnyManualChoice ? (
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                       <select
                         value={rule.assignedKeyId || ''}
                         onChange={(e) => {
+                          if (e.target.value === 'builtin-offline-whisper') {
+                            void handleAssignmentChange(fn.id, {
+                              mode: 'manual',
+                              assignedKeyId: 'builtin-offline-whisper',
+                              assignedModelId: 'builtin-whisper-tiny-en',
+                            });
+                            return;
+                          }
                           const k = eligibleKeys.find((x) => x.id === e.target.value);
                           const firstModel = k?.discoveredModels.find((m) =>
                             m.supportedFunctions.includes(fn.id)
@@ -957,6 +1001,11 @@ export function UniversalAiKeyManagerPanel({
                             {k.label} ({k.providerName})
                           </option>
                         ))}
+                        {supportsBuiltinWhisper && (
+                          <option value="builtin-offline-whisper">
+                            OpenAI Whisper (Built-In Offline · Free)
+                          </option>
+                        )}
                       </select>
 
                       <select
@@ -972,7 +1021,7 @@ export function UniversalAiKeyManagerPanel({
                       >
                         {eligibleModels.map((m) => (
                           <option key={m.id} value={m.id}>
-                            {m.id}
+                            {m.label}
                           </option>
                         ))}
                       </select>
@@ -981,6 +1030,8 @@ export function UniversalAiKeyManagerPanel({
                     <p className="text-[11px] text-neutral-400">
                       {eligibleKeys.length > 0
                         ? `Auto-routing across ${eligibleKeys.length} capability-verified vault key(s) + server .env providers.`
+                        : supportsBuiltinWhisper
+                        ? 'Using server .env providers — switch to Manual Assignment to pick Built-In Offline OpenAI Whisper.'
                         : 'Using server .env providers & built-in fallback until a capable vault key is added.'}
                     </p>
                   )}

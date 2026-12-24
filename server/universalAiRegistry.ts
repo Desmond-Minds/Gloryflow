@@ -1796,7 +1796,25 @@ class UniversalAiVaultManager {
       for (const [fnKey, rule] of Object.entries(patch.assignments)) {
         const fn = fnKey as AiFunctionSlot;
         if (!ALL_FUNCTIONS.includes(fn) || !rule) continue;
-        if (rule.mode === 'manual' && rule.assignedKeyId) {
+        if (rule.mode === 'manual' && rule.assignedKeyId === 'builtin-offline-whisper') {
+          if (fn !== 'transcription' && fn !== 'live_audio') {
+            return {
+              ok: false,
+              error: `Built-In Offline OpenAI Whisper only supports Live Transcription & Real-Time Audio Stream.`,
+            };
+          }
+          const chosenWhisper =
+            rule.assignedModelId === 'builtin-whisper-base-en'
+              ? 'builtin-whisper-base-en'
+              : 'builtin-whisper-tiny-en';
+          this.data.assignments[fn] = {
+            fn,
+            mode: 'manual',
+            assignedKeyId: 'builtin-offline-whisper',
+            assignedProviderId: 'openai',
+            assignedModelId: chosenWhisper,
+          };
+        } else if (rule.mode === 'manual' && rule.assignedKeyId) {
           const keyRec = this.data.keys.find((k) => k.id === rule.assignedKeyId);
           if (!keyRec) {
             return { ok: false, error: `Selected key for ${fn} was not found.` };

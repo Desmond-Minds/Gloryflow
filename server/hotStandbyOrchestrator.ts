@@ -594,9 +594,33 @@ export class HotStandbyOrchestrator {
     if (id === 'gemini-live') {
       if (!isGeminiConfigured()) return null;
       const gModel =
-        model === 'gemini-4-live' || model === 'gemini-3.5-transcribe-live'
+        model === 'gemini-4-live' ||
+        model === 'gemini-4-live-translate' ||
+        model === 'gemini-3.5-transcribe-live'
           ? model
           : 'gemini-3.5-transcribe-live';
+      const liveConfig =
+        gModel === 'gemini-3.5-transcribe-live'
+          ? {
+              responseModalities: [Modality.TEXT],
+              inputAudioTranscription: { languageCodes: [] },
+            }
+          : gModel === 'gemini-4-live-translate'
+          ? {
+              responseModalities: [Modality.AUDIO],
+              inputAudioTranscription: {},
+              outputAudioTranscription: {},
+              translationConfig: {
+                targetLanguageCode: 'en',
+                echoTargetLanguage: false,
+              },
+            }
+          : {
+              responseModalities: [Modality.AUDIO],
+              inputAudioTranscription: {},
+              systemInstruction:
+                'Listen silently to live church audio for accurate real-time transcription. Do not generate spoken commentary.',
+            };
       try {
         const sessionObj: PrewarmedLiveSession = {
           providerId: 'gemini-live',
@@ -618,10 +642,7 @@ export class HotStandbyOrchestrator {
         const liveSession = await withTimeout(
           liveAi.live.connect({
             model: gModel,
-            config: {
-              responseModalities: [Modality.TEXT],
-              inputAudioTranscription: { languageCodes: [] },
-            },
+            config: liveConfig,
             callbacks: {
               onmessage: (message: LiveServerMessage) => {
                 const content = message.serverContent;
@@ -631,10 +652,14 @@ export class HotStandbyOrchestrator {
                     text: content.interimInputTranscription.text,
                   });
                 }
-                if (content?.inputTranscription?.text) {
+                const finalTxt =
+                  gModel === 'gemini-4-live-translate'
+                    ? content?.outputTranscription?.text || content?.inputTranscription?.text
+                    : content?.inputTranscription?.text;
+                if (finalTxt) {
                   sessionObj.onExternalMessage?.({
                     type: 'final',
-                    text: content.inputTranscription.text,
+                    text: finalTxt,
                   });
                 }
               },

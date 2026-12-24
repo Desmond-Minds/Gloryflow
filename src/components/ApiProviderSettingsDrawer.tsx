@@ -180,7 +180,7 @@ export function ApiProviderSettingsDrawer({
     setReloadingEnv(true);
     setBanner(null);
     try {
-      const res = await fetch('/api/env/reload', { method: 'POST' });
+      const res = await fetch('/api/settings/reload-env', { method: 'POST' });
       if (res.ok) {
         await fetchStatus();
         setBanner('Reloaded server environment keys & refreshed cloud provider readiness.');

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Monitor, AlertCircle, Mic } from 'lucide-react';
+import { Monitor, AlertCircle, Mic, RotateCcw } from 'lucide-react';
 import { resolveSlideTheme } from '../shared/slideUtils.ts';
 import {
   CANONICAL_BIBLE_BOOKS,
@@ -65,6 +65,8 @@ export default function App() {
   const [externalMicToggleSignal, setExternalMicToggleSignal] = useState(0);
   const [pendingActions, setPendingActions] = useState<Set<string>>(() => new Set());
   const [providerDrawerOpen, setProviderDrawerOpen] = useState(false);
+  const [confirmNewSession, setConfirmNewSession] = useState(false);
+  const [isResettingSession, setIsResettingSession] = useState(false);
 
   const channelRef = useRef<BroadcastChannel | null>(null);
   const interimInFlightRef = useRef<boolean>(false);
@@ -722,6 +724,59 @@ export default function App() {
         preferredDisplayId: typoPatch.preferredDisplayId,
       });
       if (res.snapshot) setDisplaySnapshot(res.snapshot);
+    }
+  }
+
+  async function handleStartNewSession() {
+    if (isResettingSession) return;
+    setIsResettingSession(true);
+    setErrorBanner(null);
+    try {
+      const resp = await fetch('/api/session/new', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      if (!resp.ok) {
+        throw new Error('Failed to start a new session');
+      }
+      const json = (await resp.json()) as {
+        serviceState: DirectorBootstrapPayload['serviceState'];
+        sermon: DirectorBootstrapPayload['sermon'];
+        transcripts: DirectorBootstrapPayload['transcripts'];
+        announcements: DirectorBootstrapPayload['announcements'];
+      };
+
+      // Reset transient local live captions, interim buffers, and dismissed-suggestion memory
+      setLiveInterim(null);
+      setStageCaption(null);
+      latestCaptionRef.current = null;
+      pendingInterimCueRef.current = null;
+      refinementMapRef.current.clear();
+      dismissedIdsRef.current.clear();
+      setConfirmNewSession(false);
+
+      setData((prev) => {
+        if (!prev) return prev;
+        const next: DirectorBootstrapPayload = {
+          ...prev,
+          serviceState: json.serviceState,
+          sermon: json.sermon,
+          transcripts: json.transcripts || [],
+          announcements: json.announcements || [],
+          liveCaption: null,
+        };
+        broadcastStage({
+          serviceState: next.serviceState,
+          themes: next.visualThemes,
+          liveCaption: null,
+        });
+        return next;
+      });
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : 'Unable to start a new session');
+    } finally {
+      setIsResettingSession(false);
     }
   }
 
@@ -2252,6 +2307,40 @@ export default function App() {
             <option value="economy">Mode: Economy</option>
             <option value="offline">Mode: Offline</option>
           </select>
+
+          {confirmNewSession ? (
+            <div className="flex items-center gap-1.5 bg-red-950/50 border border-red-500/40 rounded px-2 py-1">
+              <span className="text-[11px] text-red-200 whitespace-nowrap">
+                Clear transcripts, suggestions &amp; summary?
+              </span>
+              <button
+                type="button"
+                disabled={isResettingSession}
+                onClick={() => void handleStartNewSession()}
+                className="px-2 py-0.5 rounded bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white text-[11px] font-semibold whitespace-nowrap transition-colors"
+              >
+                {isResettingSession ? 'Resetting…' : 'Start Fresh'}
+              </button>
+              <button
+                type="button"
+                disabled={isResettingSession}
+                onClick={() => setConfirmNewSession(false)}
+                className="px-1.5 py-0.5 rounded bg-white/10 hover:bg-white/20 text-neutral-200 text-[11px] whitespace-nowrap transition-colors"
+              >
+                Cancel
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setConfirmNewSession(true)}
+              title="Start a new session: delete old transcripts, clear suggestions, and discard sermon summary & key points"
+              className="flex items-center gap-1.5 px-2.5 py-1 rounded bg-[#0B0D11] hover:bg-white/10 border border-white/15 hover:border-[#D4A853]/50 text-[11px] font-medium text-neutral-200 hover:text-white transition-colors whitespace-nowrap"
+            >
+              <RotateCcw className="w-3.5 h-3.5 text-[#D4A853]" />
+              <span>New Session</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -2275,6 +2364,8 @@ export default function App() {
       <main className="flex-1 w-full max-w-[1600px] mx-auto px-6 py-5">
         <AgentPipelineBar
           serviceState={serviceState}
+          providers={data.providers}
+          selectedProviders={data.selectedProviders}
           onUpdateSettings={updateSettings}
           onOpenProviderDrawer={() => setProviderDrawerOpen(true)}
           onAgent3Completed={fetchBootstrap}

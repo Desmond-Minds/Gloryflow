@@ -71,8 +71,58 @@ async function startServer() {
     }
   });
 
-  const ALLOWED_LIVE_MODELS = new Set(['gemini-3.5-transcribe-live', 'gemini-4-live']);
-  const SESSION_REFRESH_MS = 9 * 60 * 1000; // Refresh proactively before Gemini Live's ~10-15 min limit
+  const FREE_GEMINI_LIVE_MODELS = [
+    'gemini-3.5-transcribe-live',
+    'gemini-4-live',
+    'gemini-4-live-translate',
+  ] as const;
+  const ALLOWED_LIVE_MODELS = new Set<string>(FREE_GEMINI_LIVE_MODELS);
+  const SESSION_PREWARM_MS = 8 * 60 * 1000; // Start warming replacement 2 min before Gemini Live's ~10 min cap
+  const SESSION_HARD_ROLLOVER_MS = 9 * 60 * 1000 + 30 * 1000; // Safety boundary if proactive rollover is still pending
+  const OVERLAP_BRIDGE_MS = 1_500; // 1.5s dual-feed bridge so zero syllables are dropped at the seam
+
+  function buildGeminiLiveConfig(model: string) {
+    if (model === 'gemini-3.5-transcribe-live') {
+      return {
+        responseModalities: [Modality.TEXT],
+        inputAudioTranscription: {
+          languageCodes: [],
+        },
+      };
+    }
+    if (model === 'gemini-4-live-translate') {
+      return {
+        responseModalities: [Modality.AUDIO],
+        inputAudioTranscription: {},
+        outputAudioTranscription: {},
+        translationConfig: {
+          targetLanguageCode: 'en',
+          echoTargetLanguage: false,
+        },
+      };
+    }
+    // gemini-4-live requires Modality.AUDIO with inputAudioTranscription enabled
+    return {
+      responseModalities: [Modality.AUDIO],
+      inputAudioTranscription: {},
+      systemInstruction:
+        'Listen silently to live church audio for accurate real-time transcription. Do not generate spoken commentary.',
+    };
+  }
+
+  function parseGoAwaySeconds(timeLeft: unknown): number {
+    if (typeof timeLeft === 'number' && Number.isFinite(timeLeft) && timeLeft > 0) {
+      return Math.round(timeLeft);
+    }
+    if (typeof timeLeft === 'string') {
+      const m = timeLeft.match(/([\d.]+)\s*s?/i);
+      if (m) {
+        const n = Number(m[1]);
+        if (Number.isFinite(n) && n > 0) return Math.round(n);
+      }
+    }
+    return 60;
+  }
 
   wss.on('connection', async (clientWs: WebSocket, req) => {
     const sendJson = (obj: Record<string, unknown>) => {
@@ -89,35 +139,63 @@ async function startServer() {
       sendJson({
         type: 'error',
         code: 'NO_GEMINI_KEY',
-        message: 'GEMINI_API_KEY is not configured. Add it in your .env file or switch to another configured online model.',
+        message: 'GEMINI_API_KEY is not configured. Add it in Settings or your .env file, or switch to another configured online model.',
       });
       return;
     }
 
-    let requestedModel = 'gemini-3.5-transcribe-live';
+    let activeModel = 'gemini-3.5-transcribe-live';
     try {
       const parsedUrl = new URL(req.url || '/ws/live-audio', `http://127.0.0.1:${PORT}`);
       const m = parsedUrl.searchParams.get('model') || '';
-      if (ALLOWED_LIVE_MODELS.has(m)) requestedModel = m;
+      if (ALLOWED_LIVE_MODELS.has(m)) activeModel = m;
     } catch {
       // default model
     }
 
-    let liveSession: Awaited<ReturnType<typeof liveAi.live.connect>> | null = null;
+    type LiveSessionHandle = Awaited<ReturnType<typeof liveAi.live.connect>>;
+    let liveSession: LiveSessionHandle | null = null;
+    let standbySession: LiveSessionHandle | null = null;
+    let activeSessionToken = 0;
     let isClosing = false;
+    let rolloverInFlight = false;
     let missedPongs = 0;
+    let prewarmTimer: ReturnType<typeof setTimeout> | null = null;
+    let hardRolloverTimer: ReturnType<typeof setTimeout> | null = null;
+    let overlapSwapTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const clearRolloverTimers = () => {
+      if (prewarmTimer) {
+        clearTimeout(prewarmTimer);
+        prewarmTimer = null;
+      }
+      if (hardRolloverTimer) {
+        clearTimeout(hardRolloverTimer);
+        hardRolloverTimer = null;
+      }
+      if (overlapSwapTimer) {
+        clearTimeout(overlapSwapTimer);
+        overlapSwapTimer = null;
+      }
+    };
 
     const cleanup = () => {
       if (isClosing) return;
       isClosing = true;
       if (heartbeatTimer) clearInterval(heartbeatTimer);
-      if (refreshTimer) clearTimeout(refreshTimer);
+      clearRolloverTimers();
       try {
         liveSession?.close();
       } catch {
         // Ignore close errors
       }
+      try {
+        standbySession?.close();
+      } catch {
+        // Ignore close errors
+      }
       liveSession = null;
+      standbySession = null;
     };
 
     const heartbeatTimer = setInterval(() => {
@@ -146,33 +224,22 @@ async function startServer() {
       missedPongs = 0;
     });
 
-    const refreshTimer = setTimeout(() => {
-      if (!isClosing && clientWs.readyState === WebSocket.OPEN) {
-        sendJson({ type: 'reconnect', reason: 'session_refresh', model: requestedModel });
-        cleanup();
-        setTimeout(() => {
-          try {
-            clientWs.close(1012, 'Session refresh');
-          } catch {
-            // ignore
-          }
-        }, 150);
-      }
-    }, SESSION_REFRESH_MS);
-
-    const connectStartMs = Date.now();
-    try {
-      liveSession = await withTimeout(
+    const connectGeminiLive = async (model: string, sessionId: number): Promise<LiveSessionHandle> => {
+      return withTimeout(
         liveAi.live.connect({
-          model: requestedModel,
-          config: {
-            responseModalities: [Modality.TEXT],
-            inputAudioTranscription: {
-              languageCodes: [],
-            },
-          },
+          model,
+          config: buildGeminiLiveConfig(model),
           callbacks: {
             onmessage: (message: LiveServerMessage) => {
+              if (isClosing) return;
+
+              // Early server-side timeout warning (Gemini Live sends goAway ~30-60s before expiry)
+              const goAway = (message as { goAway?: { timeLeft?: unknown } }).goAway;
+              if (goAway && sessionId === activeSessionToken) {
+                const secs = parseGoAwaySeconds(goAway.timeLeft);
+                void initiateProactiveRollover('go_away_warning', secs);
+              }
+
               const content = message.serverContent;
               if (content?.interimInputTranscription?.text) {
                 const txt = content.interimInputTranscription.text;
@@ -181,15 +248,21 @@ async function startServer() {
                   text: txt,
                   elapsedFormatted: agentEventBus.getElapsedFormatted(),
                   providerId: 'gemini-live',
+                  model,
                 });
               }
-              if (content?.inputTranscription?.text) {
-                const txt = content.inputTranscription.text;
+
+              const finalTxt =
+                model === 'gemini-4-live-translate'
+                  ? content?.outputTranscription?.text || content?.inputTranscription?.text
+                  : content?.inputTranscription?.text;
+
+              if (finalTxt) {
                 sttProviderManager.recordSuccess('gemini-live');
                 hotStandbyOrchestrator.recordActiveHeartbeat('gemini-live', { receivedTranscript: true });
                 const reconciled = hotStandbyOrchestrator.reconcileTranscriptSegment({
                   providerId: 'gemini-live',
-                  text: txt,
+                  text: finalTxt,
                 });
                 if (reconciled.accepted && reconciled.trimmedText) {
                   sendJson({
@@ -197,21 +270,23 @@ async function startServer() {
                     text: reconciled.trimmedText,
                     elapsedFormatted: agentEventBus.getElapsedFormatted(),
                     providerId: 'gemini-live',
+                    model,
                     overlapWordsRemoved: reconciled.overlapWordsRemoved,
                   });
                 }
               }
             },
             onerror: (err) => {
+              if (isClosing || sessionId !== activeSessionToken) return;
               const msg = String(err);
               sttProviderManager.recordFailure('gemini-live', msg);
-              if (!isClosing) {
-                sendJson({ type: 'error', message: msg });
-              }
+              sendJson({ type: 'error', message: msg });
             },
             onclose: () => {
-              if (!isClosing && clientWs.readyState === WebSocket.OPEN) {
-                sendJson({ type: 'reconnect', reason: 'upstream_closed', model: requestedModel });
+              // Ignore intentional closes of retired sessions after zero-gap rollover
+              if (isClosing || sessionId !== activeSessionToken) return;
+              if (clientWs.readyState === WebSocket.OPEN) {
+                sendJson({ type: 'reconnect', reason: 'upstream_closed', model: activeModel });
                 cleanup();
                 try {
                   clientWs.close(1012, 'Upstream closed');
@@ -223,8 +298,146 @@ async function startServer() {
           },
         }),
         15_000,
-        'Gemini Live audio connection'
+        `Gemini Live audio connection (${model})`
       );
+    };
+
+    const armSessionTimers = () => {
+      if (prewarmTimer) clearTimeout(prewarmTimer);
+      if (hardRolloverTimer) clearTimeout(hardRolloverTimer);
+
+      // 1) Proactive early warm-up 2 minutes before Gemini Live's ~10m cap
+      prewarmTimer = setTimeout(() => {
+        if (!isClosing && clientWs.readyState === WebSocket.OPEN) {
+          void initiateProactiveRollover('approaching_session_limit', 120);
+        }
+      }, SESSION_PREWARM_MS);
+
+      // 2) Hard safety net if proactive rollover somehow could not swap in time
+      hardRolloverTimer = setTimeout(() => {
+        if (!isClosing && !rolloverInFlight && clientWs.readyState === WebSocket.OPEN) {
+          sendJson({ type: 'reconnect', reason: 'session_refresh', model: activeModel });
+          cleanup();
+          setTimeout(() => {
+            try {
+              clientWs.close(1012, 'Session refresh');
+            } catch {
+              // ignore
+            }
+          }, 150);
+        }
+      }, SESSION_HARD_ROLLOVER_MS);
+    };
+
+    const initiateProactiveRollover = async (reason: string, secondsRemaining: number) => {
+      if (isClosing || rolloverInFlight || clientWs.readyState !== WebSocket.OPEN) return;
+      rolloverInFlight = true;
+
+      // Notify UI immediately so it can pre-arm backup models and offline shadow shield early
+      sendJson({
+        type: 'session_expiring',
+        model: activeModel,
+        reason,
+        secondsRemaining,
+      });
+
+      // Also warm external backup providers (Deepgram / Groq / Cloudflare / etc.) in background
+      void hotStandbyOrchestrator.prewarmStandbyPool({
+        sessionId: agentEventBus.getSessionId(),
+        activeProviderId: 'gemini-live',
+      });
+
+      // Try refreshing the SAME preferred Gemini Live model first, then sibling free Gemini Live models
+      const candidates = [
+        activeModel,
+        ...FREE_GEMINI_LIVE_MODELS.filter((m) => m !== activeModel),
+      ];
+
+      let nextHandle: LiveSessionHandle | null = null;
+      let nextModel = activeModel;
+      const nextToken = activeSessionToken + 1;
+      const swapStartMs = Date.now();
+
+      for (const candidate of candidates) {
+        if (isClosing || clientWs.readyState !== WebSocket.OPEN) break;
+        try {
+          nextHandle = await connectGeminiLive(candidate, nextToken);
+          nextModel = candidate;
+          break;
+        } catch {
+          // Try next free Gemini Live model
+        }
+      }
+
+      if (isClosing || clientWs.readyState !== WebSocket.OPEN) {
+        try {
+          nextHandle?.close();
+        } catch {
+          // ignore
+        }
+        rolloverInFlight = false;
+        return;
+      }
+
+      if (!nextHandle) {
+        // All Gemini Live streams unavailable — alert client BEFORE the expiring session drops
+        // so it switches seamlessly to free chunked Gemini (3.5 Transcribe / Helium / Flash Lite) or another provider
+        rolloverInFlight = false;
+        sendJson({
+          type: 'session_expiring_failover',
+          model: activeModel,
+          reason,
+          secondsRemaining,
+          message:
+            'Gemini Live session nearing timeout and replacement stream could not pre-warm — switching seamlessly to backup model.',
+        });
+        return;
+      }
+
+      // Double-buffered overlap: feed live PCM to BOTH old and new sessions briefly, then swap cleanly
+      standbySession = nextHandle;
+      const previousModel = activeModel;
+      const rolloverLatencyMs = Date.now() - swapStartMs;
+
+      overlapSwapTimer = setTimeout(() => {
+        if (isClosing || !standbySession) {
+          rolloverInFlight = false;
+          return;
+        }
+        const retiring = liveSession;
+        activeSessionToken = nextToken;
+        liveSession = standbySession;
+        standbySession = null;
+        activeModel = nextModel;
+        rolloverInFlight = false;
+
+        try {
+          retiring?.close();
+        } catch {
+          // ignore
+        }
+
+        armSessionTimers();
+        sttProviderManager.recordSuccess('gemini-live', rolloverLatencyMs);
+        agentEventBus.updateAgent('agent1_transcription', {
+          status: 'active',
+          activeProvider: 'gemini-live',
+          detail: `Zero-gap rollover complete (${activeModel}, ${rolloverLatencyMs} ms)`,
+        });
+        sendJson({
+          type: 'session_rolled_over',
+          model: activeModel,
+          previousModel,
+          reason,
+          latencyMs: rolloverLatencyMs,
+        });
+      }, OVERLAP_BRIDGE_MS);
+    };
+
+    const connectStartMs = Date.now();
+    try {
+      activeSessionToken = 1;
+      liveSession = await connectGeminiLive(activeModel, activeSessionToken);
 
       if (isClosing || clientWs.readyState !== WebSocket.OPEN) {
         try {
@@ -236,6 +449,7 @@ async function startServer() {
         return;
       }
 
+      armSessionTimers();
       const latencyMs = Date.now() - connectStartMs;
       sttProviderManager.recordSuccess('gemini-live', latencyMs);
       sttProviderManager.setActiveSttProvider('gemini-live', 'Gemini Live WebSocket stream connected');
@@ -248,9 +462,9 @@ async function startServer() {
       agentEventBus.updateAgent('agent1_transcription', {
         status: 'active',
         activeProvider: 'gemini-live',
-        detail: `Streaming Gemini Live (${requestedModel}, ${latencyMs} ms)`,
+        detail: `Streaming Gemini Live (${activeModel}, ${latencyMs} ms)`,
       });
-      sendJson({ type: 'connected', model: requestedModel, latencyMs, providerId: 'gemini-live' });
+      sendJson({ type: 'connected', model: activeModel, latencyMs, providerId: 'gemini-live' });
     } catch (err) {
       const mapped = extractGeminiErrorMessage(err);
       sttProviderManager.recordFailure('gemini-live', mapped.message);
@@ -268,10 +482,25 @@ async function startServer() {
           sendJson({ type: 'pong', ts: Date.now() });
           return;
         }
-        if (payload.audio && liveSession && !isClosing) {
-          liveSession.sendRealtimeInput({
+        if (payload.audio && !isClosing) {
+          const audioFrame = {
             audio: { data: payload.audio, mimeType: 'audio/pcm;rate=16000' },
-          });
+          };
+          if (liveSession) {
+            try {
+              liveSession.sendRealtimeInput(audioFrame);
+            } catch {
+              // ignore transient send error during swap
+            }
+          }
+          // During the 1.5s zero-gap rollover overlap, dual-feed PCM to the freshly warmed standby session
+          if (standbySession) {
+            try {
+              standbySession.sendRealtimeInput(audioFrame);
+            } catch {
+              // ignore transient send error
+            }
+          }
         }
       } catch {
         // Ignore malformed frame

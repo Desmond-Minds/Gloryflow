@@ -1,21 +1,33 @@
 {
-  "activeSessionId": "session-2026-12-22-mxygwnwp",
+  "activeSessionId": "session-2026-12-24-my1ji0gk",
   "autoAnalyzeEnabled": true,
   "preferredAiMode": "auto",
   "sessions": [
     {
+      "id": "session-2026-12-24-my1ji0gk",
+      "title": "New Service Session",
+      "speaker": "Pastor",
+      "serviceDate": "2026-12-24",
+      "createdAt": "2026-12-24T12:30:28.820Z",
+      "updatedAt": "2026-12-24T12:30:28.820Z",
+      "lineCount": 0,
+      "wordCount": 0,
+      "keyPointCount": 0,
+      "announcementCount": 0
+    },
+    {
       "id": "session-2026-12-22-mxygwnwp",
       "title": "Faith and Obedience in Uncharted Seasons",
-      "speaker": "Hezekiel Junior",
+      "speaker": "David Adeyemi",
       "serviceDate": "2026-12-22",
       "createdAt": "2026-12-22T08:54:35.017Z",
-      "updatedAt": "2026-12-22T10:51:42.226Z",
-      "lineCount": 86,
-      "wordCount": 2282,
-      "lastAnalyzedAt": "2026-12-22T10:12:29.815Z",
+      "updatedAt": "2026-12-24T12:30:17.033Z",
+      "lineCount": 187,
+      "wordCount": 3248,
+      "lastAnalyzedAt": "2026-12-24T12:29:47.016Z",
       "lastEngineUsed": "Lightweight Offline Extractive Analyst",
-      "summaryPreview": "The message centers on problem, talk, critical in the word. Stop worrying about your bills because the Bible tells us do not be anxious about anything. Church hear me today, for Go",
-      "keyPointCount": 4,
+      "summaryPreview": "The message centers on please, company, life in the word. Stop worrying about your bills because the Bible tells us do not be anxious about anything. 's A10 and if Christ be in you",
+      "keyPointCount": 7,
       "announcementCount": 0
     },
     {

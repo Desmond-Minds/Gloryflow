@@ -125,9 +125,16 @@ const PROVIDER_CATALOG: ProviderDescriptor[] = [
     name: 'Google Gemini Live API',
     role: 'stt',
     defaultModel: 'gemini-3.5-transcribe-live',
-    availableModels: ['gemini-3.5-transcribe-live', 'gemini-4-live', 'gemini-3.5-transcribe'],
+    availableModels: [
+      'gemini-3.5-transcribe-live',
+      'gemini-4-live',
+      'gemini-4-live-translate',
+      'gemini-3.5-transcribe',
+      'gemini-helium',
+      'gemini-3.5-flash-lite',
+    ],
     envVars: ['GEMINI_API_KEY'],
-    notes: 'Primary low-latency streaming STT with automatic 9-minute session renewal & Nigerian English church vocabulary awareness.',
+    notes: 'Primary low-latency streaming STT with early timeout detection, zero-gap background session rollover & multi-model free-tier Gemini failover.',
     isConfigured: isGeminiConfigured,
   },
   {
@@ -174,10 +181,15 @@ const PROVIDER_CATALOG: ProviderDescriptor[] = [
     id: 'mistral-voxtral',
     name: 'Mistral Voxtral',
     role: 'stt',
-    defaultModel: 'voxtral-mini-latest',
-    availableModels: ['voxtral-mini-latest', 'voxtral-small-latest'],
+    defaultModel: 'voxtral-mini-transcribe-latest',
+    availableModels: [
+      'voxtral-mini-transcribe-latest',
+      'voxtral-mini-transcribe-2507',
+      'voxtral-mini-transcribe-3-1',
+      'voxtral-mini-latest',
+    ],
     envVars: ['MISTRAL_API_KEY'],
-    notes: 'High-accuracy cloud speech-to-text failover using Mistral Voxtral.',
+    notes: 'High-accuracy cloud speech-to-text failover using Mistral Voxtral Transcribe.',
     isConfigured: isMistralConfigured,
   },
   {
@@ -219,30 +231,42 @@ export async function runGroqWhisperStt(
 ): Promise<string> {
   const apiKey = process.env.GROQ_API_KEY?.trim();
   if (!apiKey) throw new Error('GROQ_API_KEY not configured');
-  const form = new FormData();
   const ext = extFromAudioMime(mimeType);
-  form.append('file', new Blob([new Uint8Array(buf)], { type: mimeType || 'audio/wav' }), `clip.${ext}`);
-  form.append('model', model || 'whisper-large-v3-turbo');
-  form.append('language', 'en');
-  form.append('response_format', 'json');
   const prompt = [dictionaryHints, CHURCH_NIGERIAN_VOCAB_HINTS.slice(0, 24).join(', ')]
     .filter(Boolean)
     .join('. ')
     .slice(0, 650);
-  if (prompt) form.append('prompt', prompt);
+  const modelCandidates = Array.from(
+    new Set([model || 'whisper-large-v3-turbo', 'whisper-large-v3-turbo', 'whisper-large-v3'])
+  );
 
-  const resp = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${apiKey}` },
-    signal: AbortSignal.timeout(15_000),
-    body: form,
-  });
-  if (!resp.ok) {
+  let lastErr: Error | null = null;
+  for (const candidateModel of modelCandidates) {
+    const form = new FormData();
+    form.append('file', new Blob([new Uint8Array(buf)], { type: mimeType || 'audio/wav' }), `clip.${ext}`);
+    form.append('model', candidateModel);
+    form.append('language', 'en');
+    form.append('temperature', '0');
+    form.append('response_format', 'json');
+    if (prompt) form.append('prompt', prompt);
+
+    const resp = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${apiKey}` },
+      signal: AbortSignal.timeout(15_000),
+      body: form,
+    });
+    if (resp.ok) {
+      const data = (await resp.json()) as { text?: string };
+      return (data.text || '').trim();
+    }
     const txt = await resp.text().catch(() => '');
-    throw new Error(`Groq STT HTTP ${resp.status}: ${txt.slice(0, 140)}`);
+    lastErr = new Error(`Groq STT HTTP ${resp.status}: ${txt.slice(0, 160)}`);
+    if (resp.status !== 400 && resp.status !== 404) {
+      throw lastErr;
+    }
   }
-  const data = (await resp.json()) as { text?: string };
-  return (data.text || '').trim();
+  throw lastErr || new Error('Groq STT failed');
 }
 
 export async function runCloudflareWhisperStt(
@@ -255,62 +279,104 @@ export async function runCloudflareWhisperStt(
     throw new Error('CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID not configured');
   }
   const safeAccount = accountId.replace(/[^a-zA-Z0-9_-]/g, '');
-  const safeModel = model.startsWith('@cf/') ? model : '@cf/openai/whisper-large-v3-turbo';
-  const resp = await fetch(
-    `https://api.cloudflare.com/client/v4/accounts/${safeAccount}/ai/run/${safeModel}`,
-    {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${token}`,
-        'Content-Type': 'application/json',
-      },
-      signal: AbortSignal.timeout(18_000),
-      body: JSON.stringify({
-        audio: buf.toString('base64'),
-        language: 'en',
-        initial_prompt: CHURCH_NIGERIAN_VOCAB_HINTS.slice(0, 20).join(', '),
-      }),
-    }
+  const primaryModel = model.startsWith('@cf/') ? model : '@cf/openai/whisper-large-v3-turbo';
+  const candidates = Array.from(
+    new Set([primaryModel, '@cf/openai/whisper-large-v3-turbo', '@cf/openai/whisper'])
   );
-  if (!resp.ok) {
-    const txt = await resp.text().catch(() => '');
-    throw new Error(`Cloudflare AI STT HTTP ${resp.status}: ${txt.slice(0, 140)}`);
+
+  let lastErr: Error | null = null;
+  for (const candidateModel of candidates) {
+    const isBaseWhisper = candidateModel === '@cf/openai/whisper';
+    const bodyPayload = isBaseWhisper
+      ? JSON.stringify({
+          audio: Array.from(buf),
+        })
+      : JSON.stringify({
+          audio: buf.toString('base64'),
+          task: 'transcribe',
+          language: 'en',
+          initial_prompt: CHURCH_NIGERIAN_VOCAB_HINTS.slice(0, 20).join(', '),
+        });
+
+    const resp = await fetch(
+      `https://api.cloudflare.com/client/v4/accounts/${safeAccount}/ai/run/${candidateModel}`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+        },
+        signal: AbortSignal.timeout(18_000),
+        body: bodyPayload,
+      }
+    );
+    if (!resp.ok) {
+      const txt = await resp.text().catch(() => '');
+      lastErr = new Error(`Cloudflare AI STT HTTP ${resp.status}: ${txt.slice(0, 160)}`);
+      if (resp.status !== 400 && resp.status !== 404) {
+        throw lastErr;
+      }
+      continue;
+    }
+    const data = (await resp.json()) as {
+      result?: { text?: string };
+      errors?: Array<{ message?: string }>;
+    };
+    if (data.errors && data.errors.length > 0 && !data.result?.text) {
+      lastErr = new Error(data.errors[0]?.message || 'Cloudflare Workers AI error');
+      continue;
+    }
+    return (data.result?.text || '').trim();
   }
-  const data = (await resp.json()) as {
-    result?: { text?: string };
-    errors?: Array<{ message?: string }>;
-  };
-  if (data.errors && data.errors.length > 0 && !data.result?.text) {
-    throw new Error(data.errors[0]?.message || 'Cloudflare Workers AI error');
-  }
-  return (data.result?.text || '').trim();
+  throw lastErr || new Error('Cloudflare Workers AI STT failed');
 }
 
 export async function runMistralVoxtralStt(
   buf: Buffer,
   mimeType: string,
-  model = 'voxtral-mini-latest'
+  model = 'voxtral-mini-transcribe-latest'
 ): Promise<string> {
   const apiKey = process.env.MISTRAL_API_KEY?.trim();
   if (!apiKey) throw new Error('MISTRAL_API_KEY not configured');
-  const form = new FormData();
   const ext = extFromAudioMime(mimeType);
-  form.append('file', new Blob([new Uint8Array(buf)], { type: mimeType || 'audio/wav' }), `clip.${ext}`);
-  form.append('model', model || 'voxtral-mini-latest');
-  form.append('language', 'en');
+  // Mistral /v1/audio/transcriptions requires a Voxtral Transcribe model ID (not chat voxtral-mini-latest)
+  const normalizedRequested =
+    !model || model === 'voxtral-mini-latest' || model === 'voxtral-small-latest'
+      ? 'voxtral-mini-transcribe-latest'
+      : model;
+  const modelCandidates = Array.from(
+    new Set([
+      normalizedRequested,
+      'voxtral-mini-transcribe-latest',
+      'voxtral-mini-transcribe-2507',
+      'voxtral-mini-transcribe-3-1',
+    ])
+  );
 
-  const resp = await fetch('https://api.mistral.ai/v1/audio/transcriptions', {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${apiKey}` },
-    signal: AbortSignal.timeout(18_000),
-    body: form,
-  });
-  if (!resp.ok) {
+  let lastErr: Error | null = null;
+  for (const candidateModel of modelCandidates) {
+    const form = new FormData();
+    form.append('file', new Blob([new Uint8Array(buf)], { type: mimeType || 'audio/wav' }), `clip.${ext}`);
+    form.append('model', candidateModel);
+    form.append('language', 'en');
+
+    const resp = await fetch('https://api.mistral.ai/v1/audio/transcriptions', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${apiKey}` },
+      signal: AbortSignal.timeout(18_000),
+      body: form,
+    });
+    if (resp.ok) {
+      const data = (await resp.json()) as { text?: string };
+      return (data.text || '').trim();
+    }
     const txt = await resp.text().catch(() => '');
-    throw new Error(`Mistral Voxtral HTTP ${resp.status}: ${txt.slice(0, 140)}`);
+    lastErr = new Error(`Mistral Voxtral HTTP ${resp.status}: ${txt.slice(0, 160)}`);
+    if (resp.status !== 400 && resp.status !== 404 && resp.status !== 422) {
+      throw lastErr;
+    }
   }
-  const data = (await resp.json()) as { text?: string };
-  return (data.text || '').trim();
+  throw lastErr || new Error('Mistral Voxtral STT failed');
 }
 
 function classifyErrorStatus(errMsg: string): ProviderConnectionStatus {
@@ -542,7 +608,9 @@ class SttProviderManager {
       case 'gemini-live':
       case 'gemini-3.5-transcribe-live':
       case 'gemini-4-live':
+      case 'gemini-4-live-translate':
       case 'gemini-3.5-transcribe':
+      case 'gemini-helium':
         return 'gemini-live';
       case 'deepgram-nova3':
       case 'deepgram-nova':

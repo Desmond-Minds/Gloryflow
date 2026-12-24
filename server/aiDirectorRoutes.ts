@@ -48,6 +48,11 @@ import {
   universalAiVault,
 } from './universalAiRegistry.ts';
 import { invokeUniversalText } from './universalAiAdapters.ts';
+import {
+  getOfflineWhisperStatus,
+  transcribeOfflineWhisperPcm16,
+  triggerOfflineWhisperPreload,
+} from './offlineWhisperEngine.ts';
 import type {
   AiFunctionSlot,
   FailoverFailureReason,
@@ -2781,7 +2786,29 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
     }
     if (serviceTitle) s.serviceTitle = serviceTitle;
     if (selectedProviders) {
-      store.selectedProviders = { ...store.selectedProviders, ...selectedProviders };
+      const normalizedPatch = { ...selectedProviders };
+      if (normalizedPatch.live_audio && !normalizedPatch.transcription) {
+        normalizedPatch.transcription = normalizedPatch.live_audio;
+      } else if (normalizedPatch.transcription && !normalizedPatch.live_audio) {
+        normalizedPatch.live_audio = normalizedPatch.transcription;
+      }
+      store.selectedProviders = { ...store.selectedProviders, ...normalizedPatch };
+      if (normalizedPatch.live_audio) {
+        agentEventBus.updateAgent('agent1_transcription', {
+          activeProvider: normalizedPatch.live_audio,
+          detail: `Listening & transcription model: ${normalizedPatch.live_audio}`,
+        });
+      }
+      if (normalizedPatch.scripture_reasoning) {
+        agentEventBus.updateAgent('agent2_scripture', {
+          activeProvider: normalizedPatch.scripture_reasoning,
+        });
+      }
+      if (normalizedPatch.sermon_intelligence) {
+        agentEventBus.updateAgent('agent3_sermon', {
+          activeProvider: normalizedPatch.sermon_intelligence,
+        });
+      }
     }
     if (sermonTitle) store.sermon.title = sermonTitle;
     if (sermonSpeaker) store.sermon.speaker = sermonSpeaker;
@@ -2812,7 +2839,12 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
   // Hot-reload allowlisted variables from local .env without restarting
   router.post('/settings/reload-env', (_req, res) => {
     const result = reloadAiEnv();
-    res.json({ ...result, envStatus: getEnvStatusSummary() });
+    universalAiVault.syncHighestPriorityKeysToRuntime();
+    res.json({
+      ...result,
+      providers: createProviderRegistry(),
+      envStatus: getEnvStatusSummary(),
+    });
   });
 
   // Switch active Bible translation (updates primaryTranslation and refreshes live/preview scripture)
@@ -5148,17 +5180,26 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
     let changed = false;
     let matchedTitle = '';
 
-    // 1. Apply Cue Manager phonetic normalizer (e.g. "josh wa" -> "Joshua") before parsing Bible refs in interim speech
+    // 1. Apply Cue Manager phonetic normalizer + deterministic STT biblical error corrector
+    // (e.g. "effecient choetr 3 veses 4" -> "Ephesians chapter 3 verse 4", "josh wa" -> "Joshua")
     const interimNorm = cueManagerStore.normalizeSpokenTextWithCustomCues(clean);
-    const effectiveClean = interimNorm.changed ? interimNorm.text : clean;
+    const interimCorrected = runDeterministicContextualCorrection(
+      interimNorm.changed ? interimNorm.text : clean
+    );
+    const effectiveClean = interimCorrected.changed
+      ? interimCorrected.correctedText
+      : interimNorm.changed
+      ? interimNorm.text
+      : clean;
     const prevChannelLine = store.transcripts
       .filter((t) => t.channel === activeChannel)
       .slice(-1)[0]?.text || '';
     const looksLikeInterimRefContinuation =
-      /\b(?:chapter|verse|vs\.?|v\.?\s*\d|\d{1,3})\b/i.test(effectiveClean) &&
+      /\b(?:chapter|choet\w*|chptr|chater|chapta|verse|veses?|vesses?|vases?|vs\.?|v\.?\s*\d|\d{1,3})\b/i.test(effectiveClean) &&
       prevChannelLine.length > 0;
     const parsedRef =
       bibleStore.parseSpokenReference(effectiveClean) ||
+      bibleStore.parseSpokenReference(clean) ||
       (looksLikeInterimRefContinuation
         ? bibleStore.parseSpokenReference(`${prevChannelLine} ${effectiveClean}`)
         : null);
@@ -5819,22 +5860,29 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
       .map((t) => `[${t.channel}] ${t.contextualCorrection || t.text}`)
       .join('\n');
     const dictionaryList = store.dictionary.map((d) => d.term).join(', ');
+    const installedTranslations = bibleStore.getTranslations();
     const customCuePromptBlock = cueManagerStore.buildDetectionSystemInstructionBlock(
-      bibleStore.getTranslations()
+      installedTranslations
     );
+    const translationsScopeText =
+      installedTranslations.length > 0
+        ? installedTranslations.join(', ')
+        : 'KJV, NKJV, NIV, NLT, ESV, BSB, WEB, AMP, MSG, NASB, RSV';
 
-    const systemInstruction = `You are GLORYFLOW AI, an expert sermon-focused church media director.
-Analyze the latest church service transcript chunk together with the recent transcript context.
-PRIMARY FOCUS: Accurate auto-detection of Bible passages from the transcript — including:
-  (a) Explicit Bible references (including ASR-misheard book names, chapters, or verses split across sentences),
-  (b) Verbatim or near-verbatim Bible quotations (even without any reference spoken),
-  (c) Conceptual or modern paraphrases of Bible verses (e.g. "don't worry about tomorrow, God feeds the birds" -> Matthew 6:26 / 6:34),
-  (d) Biblical stories, parables, characters, or events recounted during preaching (e.g. Prodigal Son -> Luke 15:11, David & Goliath -> 1 Samuel 17:45, Daniel in the lions' den -> Daniel 6:16, Three Hebrew boys / fiery furnace -> Daniel 3:17, Woman with the issue of blood -> Mark 5:25, Lazarus -> John 11:43, Valley of dry bones -> Ezekiel 37:3, Good Samaritan -> Luke 10:30, Walls of Jericho -> Joshua 6:20, Red Sea -> Exodus 14:13, Feeding the 5,000 -> John 6:9, Jonah -> Jonah 1:17, Abraham & Isaac -> Genesis 22:7, Esther -> Esther 4:14, Blind Bartimaeus -> Mark 10:46, Zacchaeus -> Luke 19:2, etc.).
+    const systemInstruction = `You are GLORYFLOW AI, an expert real-time Scripture Cue & Sermon Intelligence Director.
+You read timestamped live speech-to-text (STT) transcripts simultaneously as they arrive and immediately pick up Bible cues so the verse can be loaded on stage.
+
+PRIMARY CONCERN: Bible passages and biblical terms spread across ALL available Bible translations (${translationsScopeText}, plus classic and modern renderings).
+Always aggressively accommodate and repair heavy ASR/STT transcription errors, accent mishearings, split words, and phonetic mangling across ALL four categories:
+  (a) Explicit or garbled Bible references — repair misheard book names, chapters, and verses even when heavily corrupted by speech recognition! Examples: "effecient choetr 3 veses 4" -> Ephesians 3:4; "collasions chater 1 vese 16" -> Colossians 1:16; "fast corintians 13" -> 1 Corinthians 13; "romance 8 28" -> Romans 8:28; "axe 2 4" -> Acts 2:4; "palms 23" / "sams 23" -> Psalms 23; "hebruise 11 1" -> Hebrews 11:1; "filemon 6" -> Philemon 1:6; or references split across adjacent transcript lines.
+  (b) Verbatim or near-verbatim Bible quotations across ANY translation (KJV, NKJV, NIV, NLT, ESV, AMP, MSG, BSB, WEB, NASB, etc.) — even when the STT garbled individual words (e.g. "shadow of debt" -> Psalms 23:4, "blood of the lamp" -> Revelation 12:11, "no weapon form against" -> Isaiah 54:17, "begotten sun" -> John 3:16) and even without any reference spoken.
+  (c) Conceptual or modern paraphrases of Bible verses in ANY translation style (e.g. "don't worry about tomorrow, God feeds the birds" -> Matthew 6:26 / 6:34; "God works everything out for good for those who love Him" -> Romans 8:28; "you can do anything through Christ who strengthens you" -> Philippians 4:13).
+  (d) Biblical stories, parables, characters, or events recounted during preaching (even with garbled STT names, e.g. Prodigal Son -> Luke 15:11, David & Goliath -> 1 Samuel 17:45, Daniel in the lions' den -> Daniel 6:16, Three Hebrew boys / fiery furnace -> Daniel 3:17, Woman with the issue of blood -> Mark 5:25, Lazarus -> John 11:43, Valley of dry bones -> Ezekiel 37:3, Good Samaritan -> Luke 10:30, Walls of Jericho -> Joshua 6:20, Red Sea -> Exodus 14:13, Feeding the 5,000 -> John 6:9, Jonah -> Jonah 1:17, Abraham & Isaac -> Genesis 22:7, Esther -> Esther 4:14, Blind Bartimaeus -> Mark 10:46, Zacchaeus -> Luke 19:2, Woman at the well -> John 4:7, etc.).
 
 CRITICAL POLICIES:
-1. NEVER invent or fabricate Bible verse text or song lyrics. Only output canonical book/chapter/verse references (e.g. "Psalms", "1 Corinthians", "John") or song identifiers.
+1. NEVER invent or fabricate Bible verse text or song lyrics. Only output canonical book/chapter/verse references (e.g. "Ephesians", "Psalms", "1 Corinthians", "John") or song identifiers.
 2. STRICT HYMNAL GUARD: NEVER suggest, quote, or return songOrHymnCue for ANY hymn or hymnal wording UNLESS the speaker explicitly says a hymnal keyword such as "hymn", "hymnal", "hymnbook", "Sacred Songs and Solos", or "S.S & S" ("SS&S"). Even if a spoken phrase also appears in a hymn (e.g. "The Lord is my shepherd", "Holy holy holy", "Great is thy faithfulness", "Amazing grace"), focus strictly on Bible passages and sermon key points — omit songOrHymnCue.
-3. HIGHEST-PROBABILITY BIBLE DETECTION (REFERENCES, VERBATIM, PARAPHRASES & STORIES): Whenever the speaker cites, quotes, paraphrases, or retells a biblical story/event across the latest utterance or rolling transcript context, return up to 3 candidate references in suggestedScriptures sorted strictly from highest to lowest probability (with calibrated confidence 0.0–1.0 and matchCategory), AND put the #1 highest-probability canonical verse in scriptureReference (with isImplicitQuote=true unless an explicit book+chapter+verse was stated, plus matchCategory and calibrated confidence 0.0–1.0).
+3. HIGHEST-PROBABILITY BIBLE DETECTION (REFERENCES, VERBATIM, PARAPHRASES & STORIES): Whenever the speaker cites (even with heavy STT errors), quotes, paraphrases, or retells a biblical story/event across the latest utterance or rolling transcript context, return up to 3 candidate references in suggestedScriptures sorted strictly from highest to lowest probability (with calibrated confidence 0.0–1.0 and matchCategory), AND put the #1 highest-probability canonical verse in scriptureReference (with isImplicitQuote=false for explicit/repaired references and isImplicitQuote=true for verbatim/paraphrase/story cues, plus matchCategory and calibrated confidence 0.0–1.0).
 4. LIVE SERMON KEY POINTS, PUNCHLINES & GRAMMAR POLICY: Whenever the preacher shares a clear teaching point, numbered point, memorable punchline, or takeaway, paraphrase or polish it into ONE grammatically complete, meaningful, stand-alone declarative sentence (8–24 words, proper punctuation, zero fillers like "um/you know", zero dangling fragments or stage directions) in sermonPoint.takeaway / sermonPoint.outlineTitle and/or sermonPoint.verbatimQuote. Only set quoteType='verbatim' if verbatimQuote matches the speaker's actual words; otherwise set quoteType='punchline', 'key_point', or 'ai_summary'.
 5. SPEAKER & CHURCH DETECTION: If the speaker introduces themselves or is introduced by name (e.g. "My name is Pastor..."), set detectedSpeakerName. If a church/ministry name is explicitly announced, set detectedChurchName. Otherwise omit them.
 6. Recognize West African / Nigerian / International church expressions, accents, code-switching, and local names. Vocabulary hints: ${dictionaryList}.${customCuePromptBlock}
@@ -5964,10 +6012,12 @@ Latest Utterance (${activeChannel}):
       },
     };
 
-    // Build health-aware failover candidate list across all configured online LLM providers
+    // Build health-aware failover candidate list across all configured online LLM providers,
+    // honoring Agent 2's manually selected Scripture Reasoning model first!
+    const selectedScriptureModel = store.selectedProviders.scripture_reasoning || selectedSermonModel;
     const resolvedModel = resolveModelForTask(
       store.serviceState.engineMode,
-      'sermon_intelligence',
+      'scripture_reasoning',
       store.selectedProviders
     );
     const rawCandidates: string[] = [];
@@ -5981,7 +6031,7 @@ Latest Utterance (${activeChannel}):
       rawCandidates.push(prefGemini, 'gemini-3.5-flash-lite', 'gemini-4-hydrogen', 'gemini-helium');
     }
     if (isOpenAIConfigured()) {
-      if (selectedSermonModel.startsWith('openai-')) {
+      if (selectedScriptureModel.startsWith('openai-') || selectedSermonModel.startsWith('openai-')) {
         rawCandidates.unshift('openai-gpt-4o-mini');
       } else {
         rawCandidates.push('openai-gpt-4o-mini');
@@ -8723,6 +8773,79 @@ Current Stage: ${s.currentStage}`,
     });
   });
 
+  /**
+   * Start New Live Service Session:
+   * Deletes old live transcripts, clears all queued suggestions and live captions,
+   * discards prior sermon summary / key points / outline / quotes / prayer points / scripture index,
+   * and starts a fresh Agent Event Bus + Transcript Archive session — while preserving all church
+   * settings, API keys, selected models, Bibles, hymns, songs, themes, and custom voice cues.
+   */
+  router.post('/session/new', (req, res) => {
+    const { title, speaker } = (req.body || {}) as { title?: string; speaker?: string };
+    const store = engine.getStore();
+    const today = new Date().toISOString().slice(0, 10);
+
+    // 1. Delete old live transcripts
+    store.transcripts = [];
+
+    // 2. Clear queued suggestions, active scripture anchors, and transient broadcast state
+    store.serviceState.queuedSuggestions = [];
+    store.serviceState.lastDisplayedScripture = null;
+    store.serviceState.activeScriptureAnchor = null;
+    store.serviceState.manualScriptureRef = null;
+    store.serviceState.recentManualScriptures = [];
+    store.serviceState.lastKeyPointBroadcastAt = null;
+    store.serviceState.nextKeyPointBroadcastAt = null;
+    store.serviceState.lastAnnouncementBroadcastAt = null;
+
+    // 3. Discard old sermon summary, key points, outline, quotes, punchlines, and prayer points
+    store.sermon = {
+      title: (title || '').trim() || 'New Service Session',
+      speaker: (speaker || '').trim(),
+      date: today,
+      centralTheme: '',
+      mainArgument: '',
+      liveSummary: 'New session started. Ready to track scriptures, teaching points, and sermon takeaways.',
+      outline: [],
+      quotes: [],
+      keyTakeaways: [],
+      actionPoints: [],
+      pastorPrayerPoints: [],
+      aiSuggestedPrayers: [],
+      scriptureIndex: [],
+    };
+
+    // 4. Clear auto-detected session announcements while preserving operator-approved church announcements
+    store.announcements = store.announcements.filter((a) => a.status !== 'detected');
+
+    // 5. Reset live captions, interim dedupe timers, transcript supervisor stats, and agent/archive sessions
+    setLiveCaption(null);
+    lastInterimSig = '';
+    lastInterimAt = 0;
+    lastSpokenHymnalContext = { edition: null, atMs: 0 };
+    transcriptManager.resetSession();
+    const agentSessionId = agentEventBus.startNewSession();
+    const archiveSession = transcriptArchiveStore.startNewSession(
+      store.sermon.title,
+      store.sermon.speaker
+    );
+
+    liveTickVersion++;
+    engine.persist();
+    notifyStageStateChanged();
+
+    res.json({
+      ok: true,
+      sessionId: agentSessionId,
+      archiveSessionId: archiveSession.id,
+      serviceState: store.serviceState,
+      sermon: store.sermon,
+      transcripts: store.transcripts,
+      announcements: store.announcements,
+      archive: transcriptArchiveStore.getSummaryPayload(),
+    });
+  });
+
   router.delete('/transcript-archive/sessions/:id', (req, res) => {
     const archive = transcriptArchiveStore.deleteSession(req.params.id);
     res.json({ archive });
@@ -9392,6 +9515,39 @@ Current Stage: ${s.currentStage}`,
     });
     res.json({ ...result, state: universalAiVault.getStatePayload() });
   });
+
+  // ── Built-In Offline OpenAI Whisper (Native C++ ONNX Runtime · Permanent Disk Cache) ──
+  router.get('/offline-whisper/status', (req, res) => {
+    const modelKey = typeof req.query.modelKey === 'string' ? req.query.modelKey : undefined;
+    res.json(getOfflineWhisperStatus(modelKey));
+  });
+
+  router.post('/offline-whisper/preload', (req, res) => {
+    const body = (req.body || {}) as { modelKey?: string };
+    const modelKey =
+      body.modelKey || (typeof req.query.modelKey === 'string' ? req.query.modelKey : undefined);
+    res.json(triggerOfflineWhisperPreload(modelKey));
+  });
+
+  router.post(
+    '/offline-whisper/transcribe',
+    express.raw({ type: 'application/octet-stream', limit: '6mb' }),
+    async (req, res) => {
+      try {
+        const modelKey = typeof req.query.modelKey === 'string' ? req.query.modelKey : undefined;
+        const buf = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+        if (buf.byteLength < 640) {
+          res.json({ text: '', latencyMs: 0, device: 'native' });
+          return;
+        }
+        const result = await transcribeOfflineWhisperPcm16(buf, modelKey);
+        res.json(result);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Offline Whisper transcription failed';
+        res.status(500).json({ error: message });
+      }
+    }
+  );
 
   return router;
 }
