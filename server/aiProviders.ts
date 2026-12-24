@@ -1440,6 +1440,7 @@ export async function transcribeAudioWithFailover(params: {
   }
 
   const normalizedPref =
+    preferredModelId === 'gemini-transcribe-live-1' ||
     preferredModelId === 'gemini-3.5-transcribe-live' ||
     preferredModelId === 'gemini-4-live' ||
     preferredModelId === 'gemini-4-live-translate' ||

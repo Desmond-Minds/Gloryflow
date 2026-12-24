@@ -34,6 +34,9 @@ New-Item -ItemType Directory -Force -Path "dist-server" | Out-Null
 npx --yes esbuild server.ts --bundle --platform=node --format=esm --outfile=dist-server/server.mjs --packages=external
 Assert-LastExitCode "esbuild server bundle"
 
+node desktop/ensure-whisper-models.mjs
+Assert-LastExitCode "ensure built-in ONNX whisper models"
+
 Write-Host "=== Step 2: Installing offline speech tools & downloading dual-stage Whisper AI models (~1.7 GB) ===" -ForegroundColor Cyan
 New-Item -ItemType Directory -Force -Path "desktop/models/faster-whisper-base" | Out-Null
 New-Item -ItemType Directory -Force -Path "desktop/models/faster-whisper-large-v3-turbo" | Out-Null

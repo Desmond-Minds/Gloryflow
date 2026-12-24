@@ -176,9 +176,64 @@ export function deduplicateOverlapText(existingTail: string, incoming: string): 
   if (prevWords.length === 0 || nextRawWords.length === 0) return (incoming || '').trim();
 
   const nextNorm = nextRawWords.map((w) => w.toLowerCase().replace(/[^a-z0-9']/g, ''));
-  const maxCheck = Math.min(18, prevWords.length, nextNorm.length);
 
-  // 1. Check exact suffix-to-prefix overlap (longest first)
+  // 0. Cumulative interim prefix check (handles continuous STT streams that grow 10..200+ words
+  //    from the same start, even when 1-2 earlier words get revised by STT)
+  if (prevWords.length >= 3 && nextNorm.length >= prevWords.length) {
+    let prefixMatches = 0;
+    for (let i = 0; i < prevWords.length; i++) {
+      if (prevWords[i] === nextNorm[i]) prefixMatches++;
+    }
+    const prefixRatio = prefixMatches / prevWords.length;
+    if (prefixRatio >= 0.78) {
+      return nextRawWords.slice(prevWords.length).join(' ').trim();
+    }
+  }
+
+  // 0b. Tail-anchor search: if the trailing words of existingTail appear inside incoming
+  //     (common when cumulative interim shifts word count due to an earlier STT revision
+  //     such as "involves in" -> "involving" or "on to" -> "unto"), return only the fresh
+  //     words after that anchor.
+  const wordsRoughlyMatch = (a: string, b: string) =>
+    a === b || (a.length >= 4 && b.length >= 4 && (a.startsWith(b.slice(0, 4)) || b.startsWith(a.slice(0, 4))));
+
+  if (prevWords.length >= 4 && nextNorm.length >= 4) {
+    for (const tryLen of [7, 5, 3]) {
+      if (prevWords.length < tryLen || nextNorm.length < tryLen) continue;
+      const anchor = prevWords.slice(-tryLen);
+      const maxStart = nextNorm.length - tryLen;
+      for (let start = maxStart; start >= 0; start--) {
+        let hits = 0;
+        for (let j = 0; j < tryLen; j++) {
+          if (tryLen >= 5 ? wordsRoughlyMatch(nextNorm[start + j], anchor[j]) : nextNorm[start + j] === anchor[j]) {
+            hits++;
+          }
+        }
+        const needed = tryLen >= 6 ? tryLen - 1 : tryLen;
+        if (hits < needed) continue;
+
+        // For short 3-word anchors, verify preceding words overlap with existingTail (>= 55%)
+        // so unrelated sentences that happen to share 3 common words are never stripped.
+        if (tryLen < 5) {
+          const prevPrefix = prevWords.slice(0, -tryLen);
+          const nextPrefix = nextNorm.slice(0, start);
+          if (prevPrefix.length === 0 || nextPrefix.length === 0) continue;
+          const prevSet = new Set(prevPrefix);
+          let shared = 0;
+          for (const w of nextPrefix) {
+            if (prevSet.has(w) || prevPrefix.some((pw) => wordsRoughlyMatch(pw, w))) shared++;
+          }
+          const overlapRatio = shared / Math.min(prevPrefix.length, nextPrefix.length);
+          if (overlapRatio < 0.55) continue;
+        }
+
+        return nextRawWords.slice(start + tryLen).join(' ').trim();
+      }
+    }
+  }
+
+  // 1. Check suffix-to-prefix overlap (longest first, without an artificial 18-word ceiling)
+  const maxCheck = Math.min(prevWords.length, nextNorm.length);
   for (let len = maxCheck; len >= 2; len--) {
     const tailSlice = prevWords.slice(-len);
     const headSlice = nextNorm.slice(0, len);
@@ -191,11 +246,20 @@ export function deduplicateOverlapText(existingTail: string, incoming: string): 
     }
   }
 
-  // 2. If entire incoming phrase is contained inside recent tail words, drop it completely
+  // 2. If entire incoming phrase is contained inside recent tail words (or is a slightly revised prefix), drop it
   const joinedPrev = prevWords.join(' ');
   const joinedNext = nextNorm.join(' ');
-  if (joinedNext.length >= 12 && joinedPrev.includes(joinedNext)) {
+  if (joinedNext.length >= 10 && joinedPrev.includes(joinedNext)) {
     return '';
+  }
+  if (nextNorm.length >= 4 && prevWords.length >= nextNorm.length) {
+    let headHits = 0;
+    for (let i = 0; i < nextNorm.length; i++) {
+      if (prevWords[i] === nextNorm[i]) headHits++;
+    }
+    if (headHits / nextNorm.length >= 0.82) {
+      return '';
+    }
   }
 
   return nextRawWords.join(' ').trim();

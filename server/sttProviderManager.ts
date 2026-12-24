@@ -124,8 +124,9 @@ const PROVIDER_CATALOG: ProviderDescriptor[] = [
     id: 'gemini-live',
     name: 'Google Gemini Live API',
     role: 'stt',
-    defaultModel: 'gemini-3.5-transcribe-live',
+    defaultModel: 'gemini-transcribe-live-1',
     availableModels: [
+      'gemini-transcribe-live-1',
       'gemini-3.5-transcribe-live',
       'gemini-4-live',
       'gemini-4-live-translate',
@@ -606,6 +607,7 @@ class SttProviderManager {
   normalizeProviderId(raw: string): CloudProviderId | null {
     switch (raw) {
       case 'gemini-live':
+      case 'gemini-transcribe-live-1':
       case 'gemini-3.5-transcribe-live':
       case 'gemini-4-live':
       case 'gemini-4-live-translate':

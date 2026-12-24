@@ -4743,7 +4743,74 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
       }
     }
 
-    // 3. Agent 2: Verbatim/Paraphrase/Story Detector + Strict 80% Auto-Broadcast Gate (<80% strictly Suggestions)
+    // 2b. Active-Passage Continuation Detector: when the preacher is reading aloud from an active scripture
+    // anchor (e.g. Hebrews 11:1 -> 11:2, Romans 15:8 -> 15:9, 2 Cor 1:19 -> 1:20) and continues into the next
+    // verse without repeating the reference, detect the verbatim/paraphrased continuation immediately!
+    if (
+      !parsedRef &&
+      !verifiedScriptureSlide &&
+      !activeSongAction &&
+      !explicitHymnal &&
+      store.serviceState.activeScriptureAnchor
+    ) {
+      const anchor = store.serviceState.activeScriptureAnchor;
+      const anchorAgeMs = Date.now() - Date.parse(anchor.timestamp || '');
+      const spokenWordCount = rawSpokenText.trim().split(/\s+/).filter(Boolean).length;
+      if (Number.isFinite(anchorAgeMs) && anchorAgeMs >= 0 && anchorAgeMs <= 180_000 && spokenWordCount >= 5) {
+        const primaryTrans = getPrimaryTranslation();
+        let bestNext: { verse: number; sim: number } | null = null;
+        for (let offset = 1; offset <= 3; offset++) {
+          const candVerse = anchor.verse + offset;
+          const exists = bibleStore.lookupVerse(anchor.book, anchor.chapter, candVerse, primaryTrans);
+          if (!exists) break;
+          const sim = Math.max(
+            bibleStore.computeVerseSimilarity(rawSpokenText, anchor.book, anchor.chapter, candVerse, primaryTrans),
+            bibleStore.computeVerseSimilarity(lastTwoWindowText, anchor.book, anchor.chapter, candVerse, primaryTrans)
+          );
+          if (sim >= 0.5 && (!bestNext || sim > bestNext.sim)) {
+            bestNext = { verse: candVerse, sim };
+          }
+        }
+        if (bestNext) {
+          const nextSlide = await buildScriptureSlideAsync(
+            anchor.book,
+            anchor.chapter,
+            bestNext.verse,
+            primaryTrans,
+            getDualTranslation()
+          );
+          if (nextSlide) {
+            const pct = Math.round(bestNext.sim * 100);
+            const isVerbatimCont = bestNext.sim >= 0.68;
+            nextSlide.confidence = bestNext.sim;
+            nextSlide.similarityScore = bestNext.sim;
+            nextSlide.scriptureMatchKind = isVerbatimCont ? 'verbatim_quote' : 'paraphrase';
+            nextSlide.matchReason = `${pct}% Reading Continuation (${anchor.book} ${anchor.chapter}:${bestNext.verse})`;
+            nextSlide.subtitle = `${nextSlide.subtitle || `${nextSlide.title} · ${primaryTrans}`} · ${pct}% Continuation`;
+            nextSlide.verifiedSource = `Reading Continuation (${primaryTrans})`;
+            const manualOverrideBlocking =
+              Boolean(store.serviceState.scriptureLocked) || Boolean(store.serviceState.autoScripturePaused);
+            const shouldAutoAdvance =
+              store.serviceState.autonomyMode === 'autonomous' &&
+              !manualOverrideBlocking &&
+              bestNext.sim >= 0.66;
+            if (shouldAutoAdvance) {
+              engine.applySlideToPreviewOrLive(nextSlide, true);
+              verifiedScriptureSlide = nextSlide;
+              lastLiveScriptureAtMs = Date.now();
+            } else {
+              engine.enqueueSuggestion(nextSlide);
+              if (!manualOverrideBlocking) {
+                store.serviceState.previewSlide = nextSlide;
+              }
+            }
+            entry.detectedIntent = `Scripture Continuation: ${nextSlide.title} (${pct}%)`;
+          }
+        }
+      }
+    }
+
+    // 3. Agent 2: Verbatim/Paraphrase/Story Detector + Strict 80% Auto-Broadcast Gate (<80% strictly Suggestions + Preview)
     // Never let a casual non-hymnal lyric sync block Bible quote/paraphrase/story detection during preaching!
     const blockedByHighConfWorship =
       Boolean(spokenHymn) ||
@@ -4931,8 +4998,9 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
             threshold: Math.round(effectiveThreshold * 100),
             reason: topSlide.matchReason,
           });
-          // Only pre-load Preview for >= 80% matches or strong >= 60% quotes when not manually locked
-          if (!activeSongAction && topScore >= 0.8 && !manualOverrideBlocking) {
+          // Pre-load Preview immediately for all detected quotes, paraphrases (>=56%), and stories
+          // while keeping the strict >=80% gate for Auto-Live broadcast.
+          if (!activeSongAction && !manualOverrideBlocking && (topScore >= 0.56 || storySlideList.length > 0)) {
             store.serviceState.previewSlide = topSlide;
           }
           const sermonModeActive = computeSermonModeActive(store.serviceState);
@@ -5464,6 +5532,9 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
                 storySlide.verifiedSource = `Story Match (${interimStory.storyTitle})`;
                 storySlide.timestamp = timestamp;
                 engine.enqueueSuggestion(storySlide);
+                if (!store.serviceState.scriptureLocked && !store.serviceState.autoScripturePaused) {
+                  store.serviceState.previewSlide = storySlide;
+                }
                 changed = true;
               }
             }
@@ -5827,8 +5898,8 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
       return;
     }
 
-    // Prevent concurrent LLM burst pile-up during rapid speech (which causes 429 rate limits after a few minutes)
-    if (deepAnalysisInFlightCount >= 2) {
+    // Prevent concurrent LLM burst pile-up during rapid speech while keeping headroom for live preaching
+    if (deepAnalysisInFlightCount >= 4) {
       const localFound = !alreadyMatchedScripture
         ? await runRollingDeterministicScriptureSafetyNet({
             store,
@@ -6368,6 +6439,25 @@ Latest Utterance (${activeChannel}):
           entry.detectedIntent = `Possible Verse: ${rankedSuggestions
             .map((s) => `${s.book} ${s.chapter}:${s.verse}`)
             .join(' · ')}`;
+        }
+      }
+
+      // If the LLM returned no scripture hit for this chunk, run the deterministic rolling-window
+      // safety net so verbatim quotes, paraphrases, and stories spanning 2-4 chunks are still caught.
+      if (
+        !alreadyMatchedScripture &&
+        !analysis.scriptureReference &&
+        (!analysis.suggestedScriptures || analysis.suggestedScriptures.length === 0)
+      ) {
+        const rollingCaught = await runRollingDeterministicScriptureSafetyNet({
+          store,
+          rollingWindow: rollingDeepWindow,
+          latestText: text.trim(),
+          timestamp,
+          entry,
+        });
+        if (rollingCaught) {
+          stateMutated = true;
         }
       }
 
@@ -9518,14 +9608,25 @@ Current Stage: ${s.currentStage}`,
 
   // ── Built-In Offline OpenAI Whisper (Native C++ ONNX Runtime · Permanent Disk Cache) ──
   router.get('/offline-whisper/status', (req, res) => {
-    const modelKey = typeof req.query.modelKey === 'string' ? req.query.modelKey : undefined;
+    const modelKey =
+      typeof req.query.modelKey === 'string'
+        ? req.query.modelKey
+        : typeof req.query.model === 'string'
+        ? req.query.model
+        : undefined;
     res.json(getOfflineWhisperStatus(modelKey));
   });
 
   router.post('/offline-whisper/preload', (req, res) => {
-    const body = (req.body || {}) as { modelKey?: string };
+    const body = (req.body || {}) as { modelKey?: string; model?: string };
     const modelKey =
-      body.modelKey || (typeof req.query.modelKey === 'string' ? req.query.modelKey : undefined);
+      body.modelKey ||
+      body.model ||
+      (typeof req.query.modelKey === 'string'
+        ? req.query.modelKey
+        : typeof req.query.model === 'string'
+        ? req.query.model
+        : undefined);
     res.json(triggerOfflineWhisperPreload(modelKey));
   });
 
@@ -9534,7 +9635,12 @@ Current Stage: ${s.currentStage}`,
     express.raw({ type: 'application/octet-stream', limit: '6mb' }),
     async (req, res) => {
       try {
-        const modelKey = typeof req.query.modelKey === 'string' ? req.query.modelKey : undefined;
+        const modelKey =
+          typeof req.query.modelKey === 'string'
+            ? req.query.modelKey
+            : typeof req.query.model === 'string'
+            ? req.query.model
+            : undefined;
         const buf = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
         if (buf.byteLength < 640) {
           res.json({ text: '', latencyMs: 0, device: 'native' });

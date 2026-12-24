@@ -48,6 +48,7 @@ export interface TranscriptSegmentMeta {
 
 export type VoiceEngineType =
   | 'auto_online'
+  | 'gemini-transcribe-live-1'
   | 'gemini-3.5-transcribe-live'
   | 'gemini-4-live'
   | 'gemini-4-live-translate'
@@ -66,6 +67,7 @@ export type VoiceEngineType =
   | 'local_whisper';
 
 const ONLINE_STREAM_ENGINES = new Set<VoiceEngineType>([
+  'gemini-transcribe-live-1',
   'gemini-3.5-transcribe-live',
   'gemini-4-live',
   'gemini-4-live-translate',
@@ -85,6 +87,7 @@ const ONLINE_CHUNK_ENGINES = new Set<VoiceEngineType>([
 ]);
 
 const ONLINE_FAILOVER_ORDER: VoiceEngineType[] = [
+  'gemini-transcribe-live-1',
   'gemini-3.5-transcribe-live',
   'deepgram-nova',
   'gemini-4-live',
@@ -101,6 +104,7 @@ const ONLINE_FAILOVER_ORDER: VoiceEngineType[] = [
 ];
 
 const ONLINE_MODEL_IDS = new Set<string>([
+  'gemini-transcribe-live-1',
   'gemini-3.5-transcribe-live',
   'gemini-4-live',
   'gemini-4-live-translate',
@@ -118,6 +122,7 @@ const ONLINE_MODEL_IDS = new Set<string>([
 
 const ENGINE_LABELS: Record<VoiceEngineType, string> = {
   auto_online: 'Cloud STT Auto-Failover',
+  'gemini-transcribe-live-1': 'Gemini Transcribe Live 1',
   'gemini-3.5-transcribe-live': 'Gemini 3.5 Live STT',
   'gemini-4-live': 'Gemini 4 Live',
   'gemini-4-live-translate': 'Gemini 4 Live Translate',
@@ -825,7 +830,7 @@ export function AudioCapturePanel({
     const text = dedupedRaw || (hasExplicitScriptureCue ? raw : '');
     if (text && !isDuplicateRecent(text)) {
       lastDispatchedRef.current = { text, at: Date.now() };
-      lastTailWordsRef.current = `${lastTailWordsRef.current} ${text}`.trim().split(/\s+/).slice(-24).join(' ');
+      lastTailWordsRef.current = `${lastTailWordsRef.current} ${text}`.trim().split(/\s+/).slice(-40).join(' ');
       const meta = lastFragmentMetaRef.current || undefined;
       lastFragmentMetaRef.current = null;
       const endMs =
@@ -853,7 +858,7 @@ export function AudioCapturePanel({
       const deduped = deduplicateOverlapText(lastTailWordsRef.current, clean);
       if (deduped && !isDuplicateRecent(deduped)) {
         lastDispatchedRef.current = { text: deduped, at: Date.now() };
-        lastTailWordsRef.current = `${lastTailWordsRef.current} ${deduped}`.trim().split(/\s+/).slice(-24).join(' ');
+        lastTailWordsRef.current = `${lastTailWordsRef.current} ${deduped}`.trim().split(/\s+/).slice(-40).join(' ');
         const endMs =
           typeof meta?.endMs === 'number'
             ? meta.endMs
@@ -936,47 +941,59 @@ export function AudioCapturePanel({
     activeSpeechMsRef.current = 0;
 
     // Continuous-speech safety net: if an STT engine streams long stretches of interim text
-    // without emitting a `final` boundary (common during rapid preaching), auto-commit completed
-    // segments into the full instant + deep Bible detection pipeline every ~3.2s or every 16+ new words!
+    // without emitting a `final` boundary (common during rapid preaching), auto-commit ONLY
+    // newly spoken deltas into the full instant + deep Bible detection pipeline every ~2.8s or 14+ new words.
     const uncommittedDelta = lastInterimCommittedRef.current
       ? deduplicateOverlapText(lastInterimCommittedRef.current, clean)
       : clean;
     const uncommittedWords = uncommittedDelta ? uncommittedDelta.split(/\s+/).filter(Boolean).length : 0;
-    if (uncommittedWords >= 16) {
+    if (uncommittedWords >= 14) {
       commitUnfinalizedInterimIfNeeded();
     } else if (uncommittedWords >= 4 && !interimCommitTimerRef.current) {
       interimCommitTimerRef.current = setTimeout(() => {
         commitUnfinalizedInterimIfNeeded();
-      }, 3_200);
+      }, 2_800);
     }
+
+    // For very long cumulative interim strings (>24 words), analyze the fresh trailing window
+    // so old scripture references from 30s ago never drown out newly spoken quotes or paraphrases.
+    const cleanWords = clean.split(/\s+/).filter(Boolean);
+    const interimForCueCheck =
+      cleanWords.length > 24
+        ? (uncommittedDelta && uncommittedWords >= 5
+            ? uncommittedDelta.split(/\s+/).slice(-24).join(' ')
+            : cleanWords.slice(-24).join(' '))
+        : clean;
 
     const now = Date.now();
     const isUrgentCue =
       /\b(?:\d+:\d+|chapter\s+\w+|verse\s+\w+|next\s+(?:verse|stanza)|previous\s+(?:verse|stanza)|stanza\s+\w+|genesis|exodus|leviticus|numbers|deuteronomy|joshua|judges|samuel|kings|chronicles|psalms?|proverbs?|isaiah|jeremiah|ezekiel|daniel|matthew|mark|luke|john|acts|romans|corinthians|galatians|ephesians|philippians|colossians|thessalonians|timothy|hebrews|james|peter|revelation|hymn(?:[\s-]*book|al)?|ss&s|s\.?\s*(?:&|and)\s*s|sacred\s+songs|songs?\s+(?:and|on|&)\s+solos?|baptist\s+hymn|methodist\s+hymn|advent\s+hymn|redemption\s+hymn|sankey|christ\s+in\s+song|blackout|unblank)\b/i.test(
-        clean
+        interimForCueCheck
       );
     const elapsed = now - lastInterimSentRef.current.at;
-    const isDifferent = clean !== lastInterimSentRef.current.text;
+    const isDifferent = interimForCueCheck !== lastInterimSentRef.current.text;
 
-    if (clean.length >= 4 && isDifferent && (isUrgentCue || elapsed >= 80)) {
+    if (interimForCueCheck.length >= 4 && isDifferent && (isUrgentCue || elapsed >= 120)) {
       if (interimThrottleTimerRef.current) {
         clearTimeout(interimThrottleTimerRef.current);
         interimThrottleTimerRef.current = null;
       }
-      lastInterimSentRef.current = { text: clean, at: now };
-      onInterimRef.current?.(clean, activeChannelRef.current, true);
+      lastInterimSentRef.current = { text: interimForCueCheck, at: now };
+      onInterimRef.current?.(interimForCueCheck, activeChannelRef.current, true);
       return;
     }
 
     onInterimRef.current?.(clean, activeChannelRef.current, false);
-    if (clean.length >= 4 && isDifferent && !interimThrottleTimerRef.current) {
-      const waitMs = Math.max(20, 80 - elapsed);
+    if (interimForCueCheck.length >= 4 && isDifferent && !interimThrottleTimerRef.current) {
+      const waitMs = Math.max(25, 120 - elapsed);
       interimThrottleTimerRef.current = setTimeout(() => {
         interimThrottleTimerRef.current = null;
         const latest = latestInterimRef.current;
-        if (latest && latest !== lastInterimSentRef.current.text) {
-          lastInterimSentRef.current = { text: latest, at: Date.now() };
-          onInterimRef.current?.(latest, activeChannelRef.current, true);
+        const latestWords = latest.split(/\s+/).filter(Boolean);
+        const latestSlice = latestWords.length > 24 ? latestWords.slice(-24).join(' ') : latest;
+        if (latestSlice && latestSlice !== lastInterimSentRef.current.text) {
+          lastInterimSentRef.current = { text: latestSlice, at: Date.now() };
+          onInterimRef.current?.(latestSlice, activeChannelRef.current, true);
         }
       }, waitMs);
     }
@@ -1608,7 +1625,7 @@ export function AudioCapturePanel({
       if (!resp.ok) {
         if (data.allOnlineFailed) {
           // Server already tried all configured HTTP STT models; try Gemini Live WS if configured and ready
-          const wsAlt = (['gemini-3.5-transcribe-live', 'gemini-4-live', 'gemini-4-live-translate'] as VoiceEngineType[]).find(
+          const wsAlt = (['gemini-transcribe-live-1', 'gemini-3.5-transcribe-live', 'gemini-4-live', 'gemini-4-live-translate'] as VoiceEngineType[]).find(
             (e) =>
               isEngineConfigured(e) &&
               (onlineCooldownRef.current.get(e) || 0) <= Date.now()
@@ -1911,6 +1928,10 @@ export function AudioCapturePanel({
             setActiveEngineLabel(activeLabel);
           }
           if (ONLINE_STREAM_ENGINES.has(engine)) {
+            const connectedModel = msg.model as VoiceEngineType | undefined;
+            if (connectedModel && ENGINE_LABELS[connectedModel]) {
+              setActiveEngineLabel(ENGINE_LABELS[connectedModel]);
+            }
             promoteOnlineReady(engine);
           }
 
@@ -1952,9 +1973,12 @@ export function AudioCapturePanel({
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ activeProviderId: 'gemini-live' }),
           }).catch(() => {});
+        } else if (msg.type === 'status' && msg.message) {
+          // Non-intrusive live transcription status update (e.g., Gemini backup model switch)
+          setFailoverNote(msg.message);
         } else if (msg.type === 'session_rolled_over') {
-          // Zero-gap double-buffered rollover succeeded on server — reset timers and keep listening seamlessly
-          const msgRoll = msg as { model?: string; previousModel?: string; latencyMs?: number };
+          // Zero-gap rollover or seamless backup switch succeeded on server — keep live captions intact
+          const msgRoll = msg as { model?: string; previousModel?: string; latencyMs?: number; message?: string };
           wsConnectedAtRef.current = Date.now();
           onlineDisconnectedSinceRef.current = 0;
           const rolledModel = msgRoll.model as VoiceEngineType | undefined;
@@ -1962,9 +1986,10 @@ export function AudioCapturePanel({
             setActiveEngineLabel(ENGINE_LABELS[rolledModel]);
           }
           setFailoverNote(
-            `Seamless zero-gap rollover to ${
-              (rolledModel && ENGINE_LABELS[rolledModel]) || msgRoll.model || ENGINE_LABELS[engine]
-            } complete${typeof msgRoll.latencyMs === 'number' ? ` (${msgRoll.latencyMs} ms)` : ''}.`
+            msgRoll.message ||
+              `Seamless zero-gap rollover to ${
+                (rolledModel && ENGINE_LABELS[rolledModel]) || msgRoll.model || ENGINE_LABELS[engine]
+              } complete${typeof msgRoll.latencyMs === 'number' ? ` (${msgRoll.latencyMs} ms)` : ''}.`
           );
         } else if (msg.type === 'session_expiring_failover') {
           // Replacement Gemini Live stream couldn't warm in time — switch cleanly BEFORE current stream drops
@@ -2048,6 +2073,7 @@ export function AudioCapturePanel({
             switchedAway = true;
             if (isKey) {
               // All Gemini endpoints share GEMINI_API_KEY
+              markEngineCooldown('gemini-transcribe-live-1', 300_000);
               markEngineCooldown('gemini-3.5-transcribe-live', 300_000);
               markEngineCooldown('gemini-4-live', 300_000);
               markEngineCooldown('gemini-4-live-translate', 300_000);
@@ -3909,7 +3935,8 @@ export function AudioCapturePanel({
   const isDesktopApp = typeof window !== 'undefined' && Boolean(window.gloryflowDesktop?.isDesktop);
   const onlineEngineOptions: Array<{ value: VoiceEngineType; label: string; requiresOnline?: boolean }> = [
     { value: 'auto_online', label: 'Auto Online Failover (Recommended)' },
-    { value: 'gemini-3.5-transcribe-live', label: 'Gemini 3.5 Live Transcribe (Streaming · Free Tier)', requiresOnline: true },
+    { value: 'gemini-transcribe-live-1', label: 'Gemini Transcribe Live 1 (Primary · Auto-Backup to 3.5)', requiresOnline: true },
+    { value: 'gemini-3.5-transcribe-live', label: 'Gemini 3.5 Live Transcribe (Backup Streaming)', requiresOnline: true },
     { value: 'gemini-4-live', label: 'Gemini 4 Live (Native Audio · Free Tier)', requiresOnline: true },
     { value: 'gemini-4-live-translate', label: 'Gemini 4 Live Translate (Streaming + English · Free Tier)', requiresOnline: true },
     { value: 'gemini-3.5-transcribe', label: 'Gemini 3.5 Transcribe (Chunked · Free Tier)', requiresOnline: true },
@@ -4436,7 +4463,7 @@ export function AudioCapturePanel({
         </div>
       </div>
 
-      {/* First-time one-off offline OpenAI Whisper caching progress (cached permanently in browser/app storage afterwards) */}
+      {/* Offline OpenAI Whisper loading progress & error banner */}
       {voiceEngine === 'offline_whisper_wasm' &&
         (builtinWhisperStatus.status === 'loading' || builtinWhisperStatus.status === 'error') && (
           <div
@@ -4447,11 +4474,22 @@ export function AudioCapturePanel({
             }`}
           >
             <div className="flex items-center justify-between gap-2">
-              <span className="truncate">{builtinWhisperStatus.detail || 'Preparing OpenAI Whisper for offline use…'}</span>
+              <span className={builtinWhisperStatus.status === 'error' ? 'leading-snug' : 'truncate'}>
+                {builtinWhisperStatus.detail || 'Preparing OpenAI Whisper for offline use…'}
+              </span>
               {builtinWhisperStatus.status === 'loading' && (
                 <span className="font-mono text-[#D4A853] shrink-0">
                   {builtinWhisperStatus.progressPercent}%
                 </span>
+              )}
+              {builtinWhisperStatus.status === 'error' && (
+                <button
+                  type="button"
+                  onClick={() => offlineWhisperManager.retry(builtinWhisperStatus.modelKey)}
+                  className="shrink-0 px-2.5 py-1 rounded bg-red-500/20 hover:bg-red-500/35 border border-red-400/40 text-red-100 font-semibold transition-colors cursor-pointer"
+                >
+                  Retry
+                </button>
               )}
             </div>
             {builtinWhisperStatus.status === 'loading' && (

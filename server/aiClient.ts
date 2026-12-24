@@ -260,10 +260,20 @@ export function createProviderRegistry(): ProviderModelOption[] {
 
   return [
     {
+      id: 'gemini-transcribe-live-1',
+      provider: 'Google Gemini Live',
+      modelId: 'gemini-transcribe-live-1',
+      label: 'Gemini Transcribe Live 1 (Primary Live STT · Auto-Backup)',
+      categories: ['live_audio', 'transcription'],
+      requiresOnline: true,
+      configured: hasGemini,
+      latencyClass: 'ultra-low',
+    },
+    {
       id: 'gemini-3.5-transcribe-live',
       provider: 'Google Gemini Live',
       modelId: 'gemini-3.5-transcribe-live',
-      label: 'Gemini Live Audio STT (Primary Streaming)',
+      label: 'Gemini 3.5 Transcribe Live (Automatic Backup Streaming STT)',
       categories: ['live_audio', 'transcription'],
       requiresOnline: true,
       configured: hasGemini,
@@ -510,7 +520,7 @@ export function resolveModelForTask(
     return 'gemini-3.5-flash-lite';
   }
   if (category === 'live_audio' || category === 'transcription') {
-    return 'gemini-3.5-transcribe-live';
+    return 'gemini-transcribe-live-1';
   }
   return 'gemini-4-hydrogen';
 }

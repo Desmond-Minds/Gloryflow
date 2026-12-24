@@ -36,8 +36,10 @@ interface AgentsStatusResponse {
 
 function compactModelLabel(opt: ProviderModelOption): string {
   switch (opt.id) {
+    case 'gemini-transcribe-live-1':
+      return 'Gemini Transcribe Live 1 (Primary)';
     case 'gemini-3.5-transcribe-live':
-      return 'Gemini 3.5 Live STT';
+      return 'Gemini 3.5 Live STT (Backup)';
     case 'gemini-4-live':
       return 'Gemini 4 Live';
     case 'gemini-4-live-translate':

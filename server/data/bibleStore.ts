@@ -1343,7 +1343,7 @@ export class VerifiedBibleStore {
     const spokenWords = normalizeWordingWords(cleaned);
     if (spokenWords.length < 3) return 0;
 
-    // Evaluate both the full utterance and its clauses so embedded quotes inside long preaching sentences score accurately
+    // Evaluate the full utterance, clauses, AND trailing/sliding windows so embedded quotes inside long preaching sentences score accurately
     const candidateSpans: string[] = [cleaned];
     if (spokenWords.length >= 10) {
       const clauses = (spokenText || '')
@@ -1359,9 +1359,22 @@ export class VerifiedBibleStore {
       for (const cl of clauses) {
         if (cl !== cleaned && !candidateSpans.includes(cl)) candidateSpans.push(cl);
       }
+      if (spokenWords.length >= 12) {
+        const rawWords = cleaned.split(' ').filter(Boolean);
+        const tailSpan = rawWords.slice(-10).join(' ');
+        if (tailSpan && !candidateSpans.includes(tailSpan)) candidateSpans.push(tailSpan);
+        for (let start = Math.max(0, rawWords.length - 18); start >= 0 && candidateSpans.length < 10; start -= 5) {
+          const win = rawWords.slice(start, start + 10).join(' ');
+          if (win.split(' ').length >= 5 && !candidateSpans.includes(win)) {
+            candidateSpans.push(win);
+          }
+        }
+      }
     }
 
-    const codes = Array.from(new Set([preferredTranslation, 'KJV', 'BSB', 'WEB', 'FBV']));
+    const codes = Array.from(
+      new Set([preferredTranslation, 'KJV', 'BSB', 'WEB', 'NLT', 'NIV', 'ESV', 'NKJV', 'AMP', 'MSG', 'FBV'])
+    );
     let best = 0;
 
     for (const code of codes) {
@@ -1395,11 +1408,33 @@ export class VerifiedBibleStore {
         const { wordDice } = computeWindowWordingScore(spanWords, vWords);
         let matched = 0;
         for (const grp of queryConcepts) {
-          if (grp.some((t) => vTokenSet.has(t))) matched++;
+          if (grp.some((t) => vTokenSet.has(t))) {
+            matched++;
+          } else {
+            const hitFuzzy = grp.some((t) => {
+              if (t.length < 5) return false;
+              const pk = phoneticFoldToken(t);
+              for (const vt of vTokenSet) {
+                if (vt.length < 5) continue;
+                if ((pk.length >= 4 && phoneticFoldToken(vt) === pk) || isFuzzyTokenMatch(t, vt)) {
+                  return true;
+                }
+              }
+              return false;
+            });
+            if (hitFuzzy) matched += 0.85;
+          }
         }
         const conceptCov = matched / queryConcepts.length;
         const orderRatio = computeOrderedStemRatio(queryStems, vStems);
-        const sim = conceptCov * 0.45 + orderRatio * 0.25 + wordDice * 0.3;
+        let sim = conceptCov * 0.45 + orderRatio * 0.25 + wordDice * 0.3;
+        // Guard against 2-concept generic fragments ("Christ who became the", "when you hear the word")
+        // inflating to 85-90% purely from 2 common words.
+        if (queryConcepts.length <= 2) {
+          sim *= 0.62;
+        } else if (matched < 2.7) {
+          sim = Math.min(sim, 0.72);
+        }
         if (sim > best) best = sim;
       }
     }
@@ -2300,6 +2335,9 @@ export class VerifiedBibleStore {
       { pattern: /\bthe\s+name\s+of\s+the\s+lord\s+is\s+a\s+strong\s+tower\b/i, book: 'Proverbs', chapter: 18, verse: 10, score: 0.99, kw: 4, verbatim: true },
       { pattern: /\bcasting\s+all\s+your\s+(?:care|anxieties|anxiety)\s+(?:upon|on)\s+him\b/i, book: '1 Peter', chapter: 5, verse: 7, score: 0.98, kw: 4, verbatim: true },
       { pattern: /\bcall\s+(?:unto|to)\s+me\s+and\s+i\s+will\s+answer\s+(?:thee|you)\b/i, book: 'Jeremiah', chapter: 33, verse: 3, score: 0.99, kw: 4, verbatim: true },
+      { pattern: /\ball\s+(?:the\s+)?promises\s+of\s+god\s+in\s+him\s+(?:are|our)\s+(?:yea|yes|year)\b/i, book: '2 Corinthians', chapter: 1, verse: 20, score: 0.96, kw: 5, verbatim: true },
+      { pattern: /\b(?:sundry|sunday)\s+times\s+and\s+in\s+divers(?:e)?\s+manners\b/i, book: 'Hebrews', chapter: 1, verse: 1, score: 0.96, kw: 5, verbatim: true },
+      { pattern: /\bfor\s+by\s+it\s+the\s+(?:elders|others)\s+(?:obtained|of\s+team)\s+(?:a\s+)?good\s+report\b/i, book: 'Hebrews', chapter: 11, verse: 2, score: 0.94, kw: 4, verbatim: true },
     ];
 
     const canonicalHits: BibleQuoteMatch[] = [];
@@ -2356,38 +2394,45 @@ export class VerifiedBibleStore {
     const fullCleaned = cleanSegmentText(rawQuery);
     if (!fullCleaned && canonicalHits.length === 0) return [];
 
-    // Build candidate segments: full utterance + individual clauses + sliding sub-windows for long preaching sentences.
-    // This ensures an 8-word Bible quote or paraphrase embedded inside a 25-word preaching sentence is never drowned out!
+    // Build candidate segments: full utterance + trailing windows FIRST + clauses + sliding sub-windows.
+    // Prioritizing trailing windows guarantees newly spoken quotes at the end of long sentences are NEVER dropped!
     const segmentSet = new Set<string>();
     if (fullCleaned) segmentSet.add(fullCleaned);
 
     const rawWordCount = fullCleaned ? fullCleaned.split(' ').length : 0;
     if (rawWordCount >= 8) {
+      const allWords = fullCleaned.split(' ');
+      if (rawWordCount >= 11) {
+        // Always prioritize the trailing 9 and 14 words (newest spoken quote/paraphrase)
+        segmentSet.add(allWords.slice(-9).join(' '));
+        if (rawWordCount >= 15) {
+          segmentSet.add(allWords.slice(-14).join(' '));
+        }
+      }
       const clauseParts = rawQuery
         .split(/[.?!;:\u2014"]+/g)
         .map((c) => cleanSegmentText(c))
         .filter((c) => c.split(' ').length >= 4);
-      for (const cl of clauseParts) {
-        segmentSet.add(cl);
+      // Scan clauses from newest to oldest
+      for (let i = clauseParts.length - 1; i >= 0; i--) {
+        segmentSet.add(clauseParts[i]);
       }
-      // Also pair adjacent short clauses (e.g. "I see the wood, I see the fire. Where is the lamb?")
-      for (let i = 0; i < clauseParts.length - 1; i++) {
+      // Pair adjacent short clauses (e.g. "I see the wood, I see the fire. Where is the lamb?")
+      for (let i = clauseParts.length - 2; i >= 0; i--) {
         const joined = `${clauseParts[i]} ${clauseParts[i + 1]}`.trim();
         const wc = joined.split(' ').length;
         if (wc >= 5 && wc <= 16) segmentSet.add(joined);
       }
-      // For long unbroken run-on STT lines (no punctuation), scan clean 8-word windows with stride 4
-      if (rawWordCount >= 14 && clauseParts.length <= 1) {
-        const allWords = fullCleaned.split(' ');
-        for (let start = 0; start <= allWords.length - 7; start += 4) {
+      // Scan sliding 9-word windows from the newest end backward across ANY long utterance (>=12 words)
+      if (rawWordCount >= 12) {
+        for (let start = Math.max(0, allWords.length - 9); start >= 0; start -= 4) {
           segmentSet.add(allWords.slice(start, start + 9).join(' '));
+          if (segmentSet.size >= 14) break;
         }
-        // Always include the trailing 8 words (preachers often end a sentence with a Bible quote)
-        segmentSet.add(allWords.slice(-8).join(' '));
       }
     }
 
-    const segments = Array.from(segmentSet).slice(0, 7);
+    const segments = Array.from(segmentSet).slice(0, 14);
 
     this.ensureQuoteIndex();
     const totalDocs = Math.max(1, this.quoteEntries.length);
@@ -2702,19 +2747,21 @@ export class VerifiedBibleStore {
         let finalScore = item.score;
         let finalVerbatim = item.verbatim;
         // Verify candidate wording across the active translation and all installed modern/amplified
-        // translations (NIV, NLT, NKJV, ESV, AMP, MSG, NASB, RSV, etc.) so quotes spoken from
-        // any translation receive full similarity credit!
-        for (const transCode of extraVerificationTranslations) {
-          const altSim = this.computeVerseSimilarity(
-            rawQuery,
-            rec.book,
-            rec.chapter,
-            rec.verse,
-            transCode
-          );
-          if (altSim > finalScore) {
-            finalScore = altSim;
-            if (altSim >= 0.78) finalVerbatim = true;
+        // translations (NIV, NLT, NKJV, ESV, AMP, MSG, NASB, RSV, etc.) ONLY when >= 3 keywords matched
+        // (or a recognized famous phrase) so short 2-word generic fragments never inflate to 85-90%!
+        if (item.matchedKeywords >= 3 || isFamousShortPhrase) {
+          for (const transCode of extraVerificationTranslations) {
+            const altSim = this.computeVerseSimilarity(
+              rawQuery,
+              rec.book,
+              rec.chapter,
+              rec.verse,
+              transCode
+            );
+            if (altSim > finalScore) {
+              finalScore = altSim;
+              if (altSim >= 0.78 && item.matchedKeywords >= 3) finalVerbatim = true;
+            }
           }
         }
         seenRefs.add(refKey);

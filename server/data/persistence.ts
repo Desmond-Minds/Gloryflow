@@ -271,7 +271,7 @@ export function createInitialStoreData(): PersistedStoreData {
       queuedSuggestions: [],
     },
     selectedProviders: {
-      live_audio: 'gemini-3.5-transcribe-live',
+      live_audio: 'gemini-transcribe-live-1',
       transcription: 'gemini-3.5-transcribe',
       scripture_reasoning: 'gemini-4-hydrogen',
       worship_alignment: 'gemini-4-hydrogen',

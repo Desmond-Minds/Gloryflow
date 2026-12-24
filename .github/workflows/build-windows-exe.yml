@@ -35,6 +35,8 @@ jobs:
           New-Item -ItemType Directory -Force -Path "dist-server" | Out-Null
           npx --yes esbuild server.ts --bundle --platform=node --format=esm --outfile=dist-server/server.mjs --packages=external
           if ($LASTEXITCODE -ne 0) { throw "esbuild server bundle failed" }
+          node desktop/ensure-whisper-models.mjs
+          if ($LASTEXITCODE -ne 0) { throw "ensure-whisper-models failed" }
 
       - name: Package GLORYFLOW-AI-Windows-Setup.exe
         shell: pwsh
@@ -65,6 +67,7 @@ jobs:
           $env:PORT = "3199"
           $env:NODE_ENV = "production"
           $env:GLORYFLOW_DATA_DIR = $smokeDataDir
+          $env:GLORYFLOW_RESOURCES_DIR = (Join-Path $unpackedRoot "resources")
           $smokeProc = Start-Process -FilePath $exePath -ArgumentList "`"$serverEntry`"" -WorkingDirectory $appDir -PassThru -NoNewWindow
           try {
             $ready = $false
@@ -77,12 +80,22 @@ jobs:
               } catch {}
             }
             if (-not $ready) { throw "Packaged server failed to respond on http://127.0.0.1:3199/api/state" }
-            $whisperResp = Invoke-WebRequest -Uri "http://127.0.0.1:3199/api/offline-whisper/status?model=builtin-whisper-tiny-en" -UseBasicParsing -TimeoutSec 5
-            if ($whisperResp.StatusCode -ne 200) { throw "Offline Whisper status endpoint failed" }
-            Write-Host "Packaged server smoke test PASSED (HTTP 200 on /api/state and /api/offline-whisper/status)."
+            $whisperStatus = Invoke-RestMethod -Uri "http://127.0.0.1:3199/api/offline-whisper/status?modelKey=builtin-whisper-tiny-en" -TimeoutSec 5
+            if (-not $whisperStatus.cachedOnDisk) { throw "Bundled Offline Whisper Tiny EN was not detected on disk inside packaged app!" }
+            $preloadBody = '{"modelKey":"builtin-whisper-tiny-en"}'
+            $null = Invoke-RestMethod -Uri "http://127.0.0.1:3199/api/offline-whisper/preload" -Method Post -ContentType "application/json" -Body $preloadBody -TimeoutSec 10
+            $whisperReady = $false
+            for ($w = 0; $w -lt 60; $w++) {
+              Start-Sleep -Milliseconds 500
+              $st = Invoke-RestMethod -Uri "http://127.0.0.1:3199/api/offline-whisper/status?modelKey=builtin-whisper-tiny-en" -TimeoutSec 5
+              if ($st.status -eq "ready") { $whisperReady = $true; break }
+              if ($st.status -eq "error") { throw "Bundled Offline Whisper failed to load in packaged binary: $($st.detail)" }
+            }
+            if (-not $whisperReady) { throw "Timed out waiting for bundled Offline Whisper to reach ready state" }
+            Write-Host "Packaged server smoke test PASSED (HTTP 200 on /api/state and bundled Offline Whisper loaded offline)."
           } finally {
             if ($smokeProc -and -not $smokeProc.HasExited) { Stop-Process -Id $smokeProc.Id -Force -ErrorAction SilentlyContinue }
-            Remove-Item Env:ELECTRON_RUN_AS_NODE, Env:PORT, Env:NODE_ENV, Env:GLORYFLOW_DATA_DIR -ErrorAction SilentlyContinue
+            Remove-Item Env:ELECTRON_RUN_AS_NODE, Env:PORT, Env:NODE_ENV, Env:GLORYFLOW_DATA_DIR, Env:GLORYFLOW_RESOURCES_DIR -ErrorAction SilentlyContinue
             Remove-Item -Recurse -Force $smokeDataDir -ErrorAction SilentlyContinue
           }
 

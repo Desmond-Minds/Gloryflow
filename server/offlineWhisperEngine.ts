@@ -1,5 +1,6 @@
 import fs from 'fs';
 import path from 'path';
+import { fileURLToPath } from 'url';
 import type { AutomaticSpeechRecognitionPipeline } from '@huggingface/transformers';
 import { DATA_DIR } from './data/persistence.ts';
 
@@ -15,11 +16,53 @@ export interface ServerWhisperStatus {
   error: string | null;
 }
 
-const WHISPER_CACHE_DIR = path.join(DATA_DIR, 'whisper-models');
+const USER_WHISPER_CACHE_DIR = path.join(DATA_DIR, 'whisper-models');
+
+function getModuleDir(): string {
+  try {
+    return path.dirname(fileURLToPath(import.meta.url));
+  } catch {
+    return process.cwd();
+  }
+}
+
+/**
+ * Candidate directories where pre-bundled or user-cached Whisper ONNX models may live.
+ * On installed Windows desktop builds, DATA_DIR points to %APPDATA%\GLORYFLOW AI (writable,
+ * empty on fresh install), while the pre-attached offline models live inside the app install
+ * folder at resources/app/data/whisper-models. Checking all candidates ensures 100% offline
+ * loading immediately after installation with zero internet calls.
+ */
+function getWhisperSearchDirs(): string[] {
+  const moduleDir = getModuleDir();
+  const rawCandidates = [
+    USER_WHISPER_CACHE_DIR,
+    path.resolve(process.cwd(), 'data', 'whisper-models'),
+    path.resolve(moduleDir, '..', 'data', 'whisper-models'),
+    path.resolve(moduleDir, '..', '..', 'data', 'whisper-models'),
+    process.env.GLORYFLOW_RESOURCES_DIR
+      ? path.resolve(process.env.GLORYFLOW_RESOURCES_DIR, 'app', 'data', 'whisper-models')
+      : null,
+    process.env.GLORYFLOW_RESOURCES_DIR
+      ? path.resolve(process.env.GLORYFLOW_RESOURCES_DIR, 'data', 'whisper-models')
+      : null,
+  ];
+  const seen = new Set<string>();
+  const unique: string[] = [];
+  for (const dir of rawCandidates) {
+    if (!dir) continue;
+    const norm = path.resolve(dir);
+    if (!seen.has(norm)) {
+      seen.add(norm);
+      unique.push(norm);
+    }
+  }
+  return unique;
+}
 
 try {
-  if (!fs.existsSync(WHISPER_CACHE_DIR)) {
-    fs.mkdirSync(WHISPER_CACHE_DIR, { recursive: true });
+  if (!fs.existsSync(USER_WHISPER_CACHE_DIR)) {
+    fs.mkdirSync(USER_WHISPER_CACHE_DIR, { recursive: true });
   }
 } catch {
   // ignore mkdir errors
@@ -27,6 +70,8 @@ try {
 
 type TransformersSdk = typeof import('@huggingface/transformers');
 let cachedTransformersSdkPromise: Promise<TransformersSdk> | null = null;
+// Serialize pipeline() initialization so global sdk.env.localModelPath / allowRemoteModels never race
+let pipelineInitChain: Promise<unknown> = Promise.resolve();
 
 /**
  * Lazy-load @huggingface/transformers on demand so the Express server boots instantly
@@ -36,9 +81,7 @@ async function loadTransformersSdk(): Promise<TransformersSdk> {
   if (!cachedTransformersSdkPromise) {
     cachedTransformersSdkPromise = import('@huggingface/transformers')
       .then((sdk) => {
-        // Persist downloaded ONNX weights permanently on local disk so they download ONCE EVER
-        // and work 100% offline across restarts, refreshes, and desktop installations.
-        sdk.env.cacheDir = WHISPER_CACHE_DIR;
+        sdk.env.cacheDir = USER_WHISPER_CACHE_DIR;
         sdk.env.allowLocalModels = true;
         sdk.env.allowRemoteModels = true;
         return sdk;
@@ -85,16 +128,56 @@ export function normalizeBuiltinWhisperKey(raw?: string | null): BuiltinWhisperM
   return raw === 'builtin-whisper-base-en' ? 'builtin-whisper-base-en' : 'builtin-whisper-tiny-en';
 }
 
-export function isModelCachedOnDisk(modelKey: BuiltinWhisperModelKey): boolean {
+function hasCompleteLocalModelInDir(baseDir: string, modelKey: BuiltinWhisperModelKey): boolean {
   try {
     const repoParts = MODEL_REPO_MAP[modelKey].split('/');
-    const onnxDir = path.join(WHISPER_CACHE_DIR, ...repoParts, 'onnx');
-    if (!fs.existsSync(onnxDir)) return false;
-    const files = fs.readdirSync(onnxDir);
-    return files.some((f) => f.endsWith('.onnx'));
+    const modelDir = path.join(baseDir, ...repoParts);
+    const onnxDir = path.join(modelDir, 'onnx');
+    if (!fs.existsSync(modelDir) || !fs.existsSync(onnxDir)) return false;
+    if (!fs.existsSync(path.join(modelDir, 'config.json'))) return false;
+    const hasTokenizer =
+      fs.existsSync(path.join(modelDir, 'tokenizer.json')) ||
+      fs.existsSync(path.join(modelDir, 'tokenizer_config.json'));
+    if (!hasTokenizer) return false;
+    const onnxFiles = fs.readdirSync(onnxDir).filter((f) => f.endsWith('.onnx'));
+    const hasEncoder = onnxFiles.some((f) => f.startsWith('encoder'));
+    const hasDecoder = onnxFiles.some((f) => f.startsWith('decoder'));
+    return hasEncoder && hasDecoder;
   } catch {
     return false;
   }
+}
+
+export function findLocalWhisperBaseDir(modelKey: BuiltinWhisperModelKey): string | null {
+  for (const dir of getWhisperSearchDirs()) {
+    if (hasCompleteLocalModelInDir(dir, modelKey)) {
+      return dir;
+    }
+  }
+  return null;
+}
+
+export function isModelCachedOnDisk(modelKey: BuiltinWhisperModelKey): boolean {
+  return findLocalWhisperBaseDir(modelKey) !== null;
+}
+
+function formatFriendlyWhisperError(rawMsg: string, hadLocalFiles: boolean): string {
+  const lower = (rawMsg || '').toLowerCase();
+  if (
+    lower.includes('fetch failed') ||
+    lower.includes('failed to fetch') ||
+    lower.includes('enotfound') ||
+    lower.includes('eai_again') ||
+    lower.includes('etimedout') ||
+    lower.includes('econnrefused') ||
+    lower.includes('network')
+  ) {
+    if (hadLocalFiles) {
+      return 'Bundled Whisper files were incomplete and could not connect online to repair them. Connect once to internet or reinstall the latest build.';
+    }
+    return 'Offline Whisper weights are not cached locally yet and Hugging Face could not be reached. Connect to the internet once (~40 MB) or install the latest desktop build with bundled models.';
+  }
+  return rawMsg || 'Unable to initialize offline Whisper engine.';
 }
 
 const loadedPipelines = new Map<BuiltinWhisperModelKey, AutomaticSpeechRecognitionPipeline>();
@@ -123,7 +206,7 @@ function getOrInitStatus(modelKey: BuiltinWhisperModelKey): ServerWhisperStatus 
     detail: loadedPipelines.has(modelKey)
       ? `${label} ready offline (Local Native CPU)`
       : cached
-      ? `${label} cached on disk — instant startup`
+      ? `${label} bundled offline — instant startup`
       : `${label} downloads once and caches permanently on disk`,
     error: null,
   };
@@ -131,6 +214,46 @@ function getOrInitStatus(modelKey: BuiltinWhisperModelKey): ServerWhisperStatus 
 
 export function getOfflineWhisperStatus(rawKey?: string | null): ServerWhisperStatus {
   return getOrInitStatus(normalizeBuiltinWhisperKey(rawKey));
+}
+
+async function createPipelineSerialized(
+  repoId: string,
+  opts: {
+    localBaseDir: string | null;
+    localOnly: boolean;
+    onProgress?: (info: {
+      status?: string;
+      file?: string;
+      progress?: number;
+      loaded?: number;
+      total?: number;
+    }) => void;
+  }
+): Promise<AutomaticSpeechRecognitionPipeline> {
+  const run = pipelineInitChain
+    .catch(() => {})
+    .then(async () => {
+      const sdk = await loadTransformersSdk();
+      sdk.env.cacheDir = USER_WHISPER_CACHE_DIR;
+      sdk.env.localModelPath = opts.localBaseDir || USER_WHISPER_CACHE_DIR;
+      sdk.env.allowLocalModels = true;
+      sdk.env.allowRemoteModels = !opts.localOnly;
+
+      const pipeFn = sdk.pipeline as unknown as (
+        task: string,
+        model: string,
+        options: Record<string, unknown>
+      ) => Promise<AutomaticSpeechRecognitionPipeline>;
+
+      return pipeFn('automatic-speech-recognition', repoId, {
+        dtype: 'q8',
+        local_files_only: opts.localOnly,
+        ...(opts.onProgress ? { progress_callback: opts.onProgress } : {}),
+      });
+    });
+
+  pipelineInitChain = run;
+  return run;
 }
 
 export async function ensureOfflineWhisperModel(
@@ -159,7 +282,8 @@ export async function ensureOfflineWhisperModel(
   const repoId = MODEL_REPO_MAP[modelKey];
   const label =
     modelKey === 'builtin-whisper-base-en' ? 'OpenAI Whisper Base EN' : 'OpenAI Whisper Tiny EN';
-  const alreadyOnDisk = isModelCachedOnDisk(modelKey);
+  const localBaseDir = findLocalWhisperBaseDir(modelKey);
+  const alreadyOnDisk = localBaseDir !== null;
 
   statusByModel.set(modelKey, {
     status: 'loading',
@@ -168,71 +292,67 @@ export async function ensureOfflineWhisperModel(
     cachedOnDisk: alreadyOnDisk,
     progressPercent: alreadyOnDisk ? 70 : 2,
     detail: alreadyOnDisk
-      ? `Loading cached ${label} from local disk…`
+      ? `Loading bundled ${label} from local disk…`
       : `First-time download of ${label} (saved permanently for offline use)…`,
     error: null,
   });
 
   const fileProgress = new Map<string, { loaded: number; total: number }>();
 
+  const handleProgress = (info: {
+    status?: string;
+    file?: string;
+    progress?: number;
+    loaded?: number;
+    total?: number;
+  }) => {
+    if (
+      info.file &&
+      typeof info.loaded === 'number' &&
+      typeof info.total === 'number' &&
+      info.total > 0
+    ) {
+      fileProgress.set(info.file, { loaded: info.loaded, total: info.total });
+      let sumLoaded = 0;
+      let sumTotal = 0;
+      for (const entry of fileProgress.values()) {
+        sumLoaded += entry.loaded;
+        sumTotal += entry.total;
+      }
+      const pct =
+        sumTotal > 0
+          ? Math.min(96, Math.round((sumLoaded / sumTotal) * 100))
+          : Math.round(info.progress || 0);
+      statusByModel.set(modelKey, {
+        status: 'loading',
+        modelKey,
+        device: 'native',
+        cachedOnDisk: false,
+        progressPercent: pct,
+        detail: `One-time download: ${info.file.split('/').pop() || 'Whisper weights'} (${pct}%)…`,
+        error: null,
+      });
+    } else if (typeof info.progress === 'number') {
+      const pct = Math.min(96, Math.round(info.progress));
+      statusByModel.set(modelKey, {
+        status: 'loading',
+        modelKey,
+        device: 'native',
+        cachedOnDisk: false,
+        progressPercent: pct,
+        detail: `One-time download of ${label} (${pct}%)…`,
+        error: null,
+      });
+    }
+  };
+
   const loadTask = (async () => {
     try {
-      const { pipeline } = await loadTransformersSdk();
-      const pipe = (await (pipeline as unknown as (
-        task: string,
-        model: string,
-        options: Record<string, unknown>
-      ) => Promise<AutomaticSpeechRecognitionPipeline>)('automatic-speech-recognition', repoId, {
-        dtype: 'q8',
-        local_files_only: alreadyOnDisk,
-        progress_callback: (info: {
-          status?: string;
-          file?: string;
-          progress?: number;
-          loaded?: number;
-          total?: number;
-        }) => {
-          if (alreadyOnDisk) return;
-          if (
-            info.file &&
-            typeof info.loaded === 'number' &&
-            typeof info.total === 'number' &&
-            info.total > 0
-          ) {
-            fileProgress.set(info.file, { loaded: info.loaded, total: info.total });
-            let sumLoaded = 0;
-            let sumTotal = 0;
-            for (const entry of fileProgress.values()) {
-              sumLoaded += entry.loaded;
-              sumTotal += entry.total;
-            }
-            const pct =
-              sumTotal > 0
-                ? Math.min(96, Math.round((sumLoaded / sumTotal) * 100))
-                : Math.round(info.progress || 0);
-            statusByModel.set(modelKey, {
-              status: 'loading',
-              modelKey,
-              device: 'native',
-              cachedOnDisk: false,
-              progressPercent: pct,
-              detail: `One-time download: ${info.file.split('/').pop() || 'Whisper weights'} (${pct}%)…`,
-              error: null,
-            });
-          } else if (typeof info.progress === 'number') {
-            const pct = Math.min(96, Math.round(info.progress));
-            statusByModel.set(modelKey, {
-              status: 'loading',
-              modelKey,
-              device: 'native',
-              cachedOnDisk: false,
-              progressPercent: pct,
-              detail: `One-time download of ${label} (${pct}%)…`,
-              error: null,
-            });
-          }
-        },
-      })) as AutomaticSpeechRecognitionPipeline;
+      const pipe = await createPipelineSerialized(repoId, {
+        localBaseDir,
+        localOnly: alreadyOnDisk,
+        onProgress: alreadyOnDisk ? undefined : handleProgress,
+      });
 
       statusByModel.set(modelKey, {
         status: 'loading',
@@ -267,15 +387,11 @@ export async function ensureOfflineWhisperModel(
       // If local_files_only failed due to an incomplete prior cache, retry once with remote fetch enabled
       if (alreadyOnDisk) {
         try {
-          const { pipeline } = await loadTransformersSdk();
-          const pipe = (await (pipeline as unknown as (
-            task: string,
-            model: string,
-            options: Record<string, unknown>
-          ) => Promise<AutomaticSpeechRecognitionPipeline>)('automatic-speech-recognition', repoId, {
-            dtype: 'q8',
-            local_files_only: false,
-          })) as AutomaticSpeechRecognitionPipeline;
+          const pipe = await createPipelineSerialized(repoId, {
+            localBaseDir: USER_WHISPER_CACHE_DIR,
+            localOnly: false,
+            onProgress: handleProgress,
+          });
           await pipe(new Float32Array(4000), {
             return_timestamps: false,
             max_new_tokens: 4,
@@ -294,28 +410,30 @@ export async function ensureOfflineWhisperModel(
           });
           return pipe;
         } catch (retryErr) {
-          const msg = retryErr instanceof Error ? retryErr.message : String(retryErr);
+          const rawMsg = retryErr instanceof Error ? retryErr.message : String(retryErr);
+          const friendly = formatFriendlyWhisperError(rawMsg, true);
           statusByModel.set(modelKey, {
             status: 'error',
             modelKey,
             device: 'native',
             cachedOnDisk: isModelCachedOnDisk(modelKey),
             progressPercent: 0,
-            detail: `Offline Whisper load failed: ${msg}`,
-            error: msg,
+            detail: `Offline Whisper load failed: ${friendly}`,
+            error: friendly,
           });
           throw retryErr;
         }
       }
-      const msg = firstErr instanceof Error ? firstErr.message : String(firstErr);
+      const rawMsg = firstErr instanceof Error ? firstErr.message : String(firstErr);
+      const friendly = formatFriendlyWhisperError(rawMsg, false);
       statusByModel.set(modelKey, {
         status: 'error',
         modelKey,
         device: 'native',
         cachedOnDisk: isModelCachedOnDisk(modelKey),
         progressPercent: 0,
-        detail: `Offline Whisper load failed: ${msg}`,
-        error: msg,
+        detail: `Offline Whisper load failed: ${friendly}`,
+        error: friendly,
       });
       throw firstErr;
     } finally {

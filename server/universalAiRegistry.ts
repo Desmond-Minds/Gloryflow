@@ -160,8 +160,16 @@ export const UNIVERSAL_PROVIDER_REGISTRY: ProviderRegistryDefinition[] = [
     defaultCapabilities: ['text_generation', 'streaming', 'live_audio_input', 'speech_to_text', 'multilingual', 'structured_output', 'low_latency'],
     fallbackModels: [
       {
+        id: 'gemini-transcribe-live-1',
+        displayName: 'Gemini Transcribe Live 1 (Primary)',
+        capabilities: ['live_audio_input', 'speech_to_text', 'streaming', 'multilingual', 'low_latency'],
+        supportedFunctions: ['live_audio', 'transcription'],
+        verifiedAccountAccess: true,
+        pricingTier: 'mixed_free_paid',
+      },
+      {
         id: 'gemini-3.5-transcribe-live',
-        displayName: 'Gemini 3.5 Transcribe Live',
+        displayName: 'Gemini 3.5 Transcribe Live (Backup)',
         capabilities: ['live_audio_input', 'speech_to_text', 'streaming', 'multilingual', 'low_latency'],
         supportedFunctions: ['live_audio', 'transcription'],
         verifiedAccountAccess: true,
