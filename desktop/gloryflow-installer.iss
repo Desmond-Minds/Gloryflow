@@ -1,11 +1,17 @@
 ; GLORYFLOW AI — Inno Setup 6 Installer Script
 ; Uses DiskSpanning=yes to support 1.6+ GB offline Whisper AI payloads without hitting 2 GiB PE/NSIS limits.
 
+#ifndef MyAppVersion
+  #define MyAppVersion "1.0.0"
+#endif
+
 [Setup]
 AppId={{B7D2F9A4-8E1C-4C3A-9D5E-1A2B3C4D5E6F}
 AppName=GLORYFLOW AI
-AppVersion=1.0.0
+AppVersion={#MyAppVersion}
 AppPublisher=GLORYFLOW AI
+CloseApplications=force
+RestartApplications=yes
 DefaultDirName={autopf}\GLORYFLOW AI
 DefaultGroupName=GLORYFLOW AI
 AllowNoIcons=yes

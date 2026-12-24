@@ -10,8 +10,9 @@ import type {
   TranscriptArchiveSummaryPayload,
   TranscriptEntry,
 } from '../shared/types.ts';
+import { DATA_DIR } from './data/persistence.ts';
 
-const ARCHIVE_DIR = path.resolve(process.cwd(), 'data', 'saved-transcripts');
+const ARCHIVE_DIR = path.join(DATA_DIR, 'saved-transcripts');
 const INDEX_PATH = path.join(ARCHIVE_DIR, 'index.json');
 
 interface ArchiveIndexFile {

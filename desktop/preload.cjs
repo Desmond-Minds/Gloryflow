@@ -54,4 +54,14 @@ contextBridge.exposeInMainWorld('gloryflowDesktop', {
   getDesktopAudioSources: () => ipcRenderer.invoke('gloryflow:get-desktop-audio-sources'),
   selectDesktopAudioSource: (payload) =>
     ipcRenderer.invoke('gloryflow:select-desktop-audio-source', payload || {}),
+  getUpdateState: () => ipcRenderer.invoke('gloryflow:updater-get-state'),
+  checkForUpdates: (opts) => ipcRenderer.invoke('gloryflow:updater-check', opts || {}),
+  installUpdate: () => ipcRenderer.invoke('gloryflow:updater-install'),
+  saveUpdaterConfig: (patch) => ipcRenderer.invoke('gloryflow:updater-save-config', patch || {}),
+  onUpdateState: (callback) => {
+    if (typeof callback !== 'function') return () => {};
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on('gloryflow:updater-state', listener);
+    return () => ipcRenderer.removeListener('gloryflow:updater-state', listener);
+  },
 });

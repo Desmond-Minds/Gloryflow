@@ -4,10 +4,13 @@ const fs = require('fs');
 const http = require('http');
 const net = require('net');
 const { execFile, spawn } = require('child_process');
+const { createDesktopUpdater } = require('./autoUpdater.cjs');
 
 let mainWindow = null;
 let stageWindow = null;
 let serverProcess = null;
+let desktopUpdater = null;
+let updateCheckTimer = null;
 let serverStderrTail = '';
 let serverExitedEarly = false;
 let serverExitCode = null;
@@ -1762,6 +1765,26 @@ function setupMenuAndIpc() {
     return { ok: true };
   });
 
+  ipcMain.handle('gloryflow:updater-get-state', async (event) => {
+    if (!isFromMainWindow(event)) return null;
+    return desktopUpdater ? desktopUpdater.getState() : null;
+  });
+  ipcMain.handle('gloryflow:updater-check', async (event, opts) => {
+    if (!isFromMainWindow(event)) return null;
+    if (!desktopUpdater) return null;
+    return desktopUpdater.checkForUpdates({ silent: Boolean(opts?.silent) });
+  });
+  ipcMain.handle('gloryflow:updater-install', async (event) => {
+    if (!isFromMainWindow(event)) return null;
+    if (!desktopUpdater) return null;
+    return desktopUpdater.installUpdate();
+  });
+  ipcMain.handle('gloryflow:updater-save-config', async (event, patch) => {
+    if (!isFromMainWindow(event)) return { ok: false, error: 'Unauthorized' };
+    if (!desktopUpdater) return { ok: false, error: 'Updater not initialized.' };
+    return desktopUpdater.saveUserConfig(patch || {});
+  });
+
   const template = [
     { role: 'fileMenu' },
     { role: 'editMenu' },
@@ -1809,6 +1832,15 @@ function setupMenuAndIpc() {
             const userDataDir = app.getPath('userData');
             loadOrInitUserEnv(userDataDir);
             shell.showItemInFolder(getUserEnvPath());
+          },
+        },
+        { type: 'separator' },
+        {
+          label: 'Check for Updates…',
+          click: () => {
+            if (desktopUpdater) {
+              void desktopUpdater.checkForUpdates({ silent: false });
+            }
           },
         },
       ],
@@ -2229,14 +2261,51 @@ app.whenReady().then(async () => {
   const userDataDir = app.getPath('userData');
   const userEnv = loadOrInitUserEnv(userDataDir);
   loadDisplayConfig();
+  desktopUpdater = createDesktopUpdater({
+    appRoot: getAppRoot(),
+    userDataDir,
+    onStateChange: (nextState) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        try {
+          mainWindow.webContents.send('gloryflow:updater-state', nextState);
+        } catch {
+          // ignore closed renderer
+        }
+      }
+    },
+    onBeforeQuitForInstall: () => {
+      isQuitting = true;
+      stopWindowsOsSpeech();
+      try {
+        serverProcess?.kill();
+      } catch {
+        // ignore
+      }
+      try {
+        whisperProcess?.kill();
+      } catch {
+        // ignore
+      }
+      app.quit();
+    },
+  });
   setupMenuAndIpc();
   startBackendServer(userDataDir, userEnv);
   createWindows(userEnv);
+
+  // Silently check GitHub Releases for newer builds shortly after launch (gracefully skips when offline)
+  updateCheckTimer = setTimeout(() => {
+    updateCheckTimer = null;
+    if (!isQuitting && desktopUpdater) {
+      void desktopUpdater.checkForUpdates({ silent: true });
+    }
+  }, 8000);
 });
 
 app.on('will-quit', () => {
   isQuitting = true;
   if (reconcileTimer) clearTimeout(reconcileTimer);
+  if (updateCheckTimer) clearTimeout(updateCheckTimer);
   if (whisperRestartTimer) clearTimeout(whisperRestartTimer);
   if (whisperDeferredTimer) clearTimeout(whisperDeferredTimer);
   if (powerBlockerId !== null && powerSaveBlocker.isStarted(powerBlockerId)) {

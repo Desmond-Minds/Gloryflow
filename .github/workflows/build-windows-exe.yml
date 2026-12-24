@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build-windows-exe:
@@ -44,12 +44,47 @@ jobs:
           node desktop/ci-prepare-package.cjs
           if ($LASTEXITCODE -ne 0) { throw "ci-prepare-package failed" }
           Remove-Item -Recurse -Force "node_modules", "package-lock.json" -ErrorAction SilentlyContinue
-          npm install
+          npm install --legacy-peer-deps
           if ($LASTEXITCODE -ne 0) { throw "runtime npm install failed" }
-          npm install --save-dev electron electron-builder
+          node --check dist-server/server.mjs
+          if ($LASTEXITCODE -ne 0) { throw "server.mjs syntax check failed" }
+          npm install --save-dev --legacy-peer-deps electron electron-builder
           if ($LASTEXITCODE -ne 0) { throw "electron-builder install failed" }
           node node_modules/electron-builder/cli.js --config desktop/electron-builder.yml --win --dir
           if ($LASTEXITCODE -ne 0) { throw "electron-builder unpacked directory build failed" }
+
+          # Live smoke test: boot the EXACT packaged Electron binary + dist-server/server.mjs before creating Setup.exe
+          Write-Host "Running packaged local server boot smoke test..."
+          $unpackedRoot = Resolve-Path "release\win-unpacked"
+          $appDir = Join-Path $unpackedRoot "resources\app"
+          $exePath = Join-Path $unpackedRoot "GLORYFLOW AI.exe"
+          $serverEntry = Join-Path $appDir "dist-server\server.mjs"
+          $smokeDataDir = Join-Path $env:TEMP "gloryflow-smoke-data"
+          New-Item -ItemType Directory -Force -Path $smokeDataDir | Out-Null
+          $env:ELECTRON_RUN_AS_NODE = "1"
+          $env:PORT = "3199"
+          $env:NODE_ENV = "production"
+          $env:GLORYFLOW_DATA_DIR = $smokeDataDir
+          $smokeProc = Start-Process -FilePath $exePath -ArgumentList "`"$serverEntry`"" -WorkingDirectory $appDir -PassThru -NoNewWindow
+          try {
+            $ready = $false
+            for ($i = 0; $i -lt 30; $i++) {
+              Start-Sleep -Milliseconds 500
+              if ($smokeProc.HasExited) { throw "Packaged server exited early with code $($smokeProc.ExitCode)" }
+              try {
+                $resp = Invoke-WebRequest -Uri "http://127.0.0.1:3199/api/state" -UseBasicParsing -TimeoutSec 2
+                if ($resp.StatusCode -eq 200) { $ready = $true; break }
+              } catch {}
+            }
+            if (-not $ready) { throw "Packaged server failed to respond on http://127.0.0.1:3199/api/state" }
+            $whisperResp = Invoke-WebRequest -Uri "http://127.0.0.1:3199/api/offline-whisper/status?model=builtin-whisper-tiny-en" -UseBasicParsing -TimeoutSec 5
+            if ($whisperResp.StatusCode -ne 200) { throw "Offline Whisper status endpoint failed" }
+            Write-Host "Packaged server smoke test PASSED (HTTP 200 on /api/state and /api/offline-whisper/status)."
+          } finally {
+            if ($smokeProc -and -not $smokeProc.HasExited) { Stop-Process -Id $smokeProc.Id -Force -ErrorAction SilentlyContinue }
+            Remove-Item Env:ELECTRON_RUN_AS_NODE, Env:PORT, Env:NODE_ENV, Env:GLORYFLOW_DATA_DIR -ErrorAction SilentlyContinue
+            Remove-Item -Recurse -Force $smokeDataDir -ErrorAction SilentlyContinue
+          }
 
           $iscc = Get-Command "ISCC.exe" -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source
           if (-not $iscc -and (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe")) {
@@ -60,10 +95,54 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "choco install innosetup failed" }
             $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
           }
-          Write-Host "Compiling Windows installer with Inno Setup: $iscc"
-          & $iscc "desktop\gloryflow-installer.iss"
+          $appVersion = "1.0.$env:GITHUB_RUN_NUMBER"
+          Write-Host "Compiling Windows installer v$appVersion with Inno Setup: $iscc"
+          & $iscc "/DMyAppVersion=$appVersion" "desktop\gloryflow-installer.iss"
           if ($LASTEXITCODE -ne 0) { throw "Inno Setup installer compilation failed" }
+
+          # Generate update-manifest.json with SHA-256 checksums for 1-click in-app auto-updates
+          $installerDir = Resolve-Path "release\installer"
+          $installerFiles = Get-ChildItem -Path $installerDir -File | Where-Object { $_.Name -ne "update-manifest.json" }
+          $fileEntries = @()
+          foreach ($f in $installerFiles) {
+            $hash = (Get-FileHash -Path $f.FullName -Algorithm SHA256).Hash.ToLower()
+            $fileEntries += [ordered]@{
+              name = $f.Name
+              size = $f.Length
+              sha256 = $hash
+            }
+          }
+          $commitMsg = (git log -1 --pretty=%s 2>$null)
+          if (-not $commitMsg) { $commitMsg = "GLORYFLOW AI v$appVersion Windows Release" }
+          $manifest = [ordered]@{
+            version = $appVersion
+            buildNumber = [int]$env:GITHUB_RUN_NUMBER
+            tag = "v$appVersion"
+            repo = $env:GITHUB_REPOSITORY
+            commitSha = $env:GITHUB_SHA.Substring(0, [Math]::Min(7, $env:GITHUB_SHA.Length))
+            publishedAt = (Get-Date).ToUniversalTime().ToString("o")
+            releaseNotes = $commitMsg
+            installerFile = "GLORYFLOW-AI-Windows-Setup.exe"
+            files = $fileEntries
+          }
+          $manifestJson = $manifest | ConvertTo-Json -Depth 5
+          [System.IO.File]::WriteAllText((Join-Path $installerDir "update-manifest.json"), $manifestJson, (New-Object System.Text.UTF8Encoding($false)))
           Get-ChildItem release/installer
+
+      - name: Publish GitHub Release for 1-Click In-App Updates
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $appVersion = "1.0.$env:GITHUB_RUN_NUMBER"
+          $tag = "v$appVersion"
+          $commitMsg = (git log -1 --pretty=%s 2>$null)
+          if (-not $commitMsg) { $commitMsg = "Latest GLORYFLOW AI Windows desktop build." }
+          $notes = "Automated GLORYFLOW AI Windows build **$tag**.`n`nLatest change: $commitMsg`n`nUsers with GLORYFLOW AI installed can update with one click directly inside the app."
+          $assets = Get-ChildItem -Path "release\installer" -File | ForEach-Object { $_.FullName }
+          Write-Host "Publishing GitHub Release $tag with $($assets.Count) asset(s)..."
+          gh release create $tag @assets --title "GLORYFLOW AI $tag" --notes $notes --latest
+          if ($LASTEXITCODE -ne 0) { throw "gh release create failed" }
 
       - name: Upload Windows .exe Installer Artifact
         uses: actions/upload-artifact@v4

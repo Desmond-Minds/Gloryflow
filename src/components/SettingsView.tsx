@@ -31,6 +31,7 @@ import type {
   VoiceCueRule,
 } from '../../shared/types.ts';
 import '../desktopBridge.ts';
+import { DesktopUpdaterCard } from './DesktopUpdaterCard.tsx';
 import { MultiModelRegistryCard } from './MultiModelRegistryCard.tsx';
 import { StageDisplaySettingsCard } from './StageDisplaySettingsCard.tsx';
 import { ThemeLibraryBrowser } from './ThemeLibraryBrowser.tsx';
@@ -410,6 +411,9 @@ export function SettingsView({
 
   return (
     <div className="space-y-5">
+      {/* 1-Click In-App Desktop Auto-Updater (GitHub Releases) */}
+      <DesktopUpdaterCard />
+
       {/* Dedicated Universal AI Providers, Encrypted API Key Manager & Health Dashboard */}
       <UniversalAiKeyManagerPanel
         onKeysChanged={() => {

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Monitor, AlertCircle, Mic, RotateCcw } from 'lucide-react';
+import { Monitor, AlertCircle, Mic, RotateCcw, ArrowDownCircle } from 'lucide-react';
 import { resolveSlideTheme } from '../shared/slideUtils.ts';
 import {
   CANONICAL_BIBLE_BOOKS,
@@ -25,6 +25,7 @@ import type {
   VisualTheme,
   VoiceCueRule,
 } from '../shared/types.ts';
+import type { DesktopUpdateState } from './desktopBridge.ts';
 import './desktopBridge.ts';
 import { AgentPipelineBar } from './components/AgentPipelineBar.tsx';
 import { ApiProviderSettingsDrawer } from './components/ApiProviderSettingsDrawer.tsx';
@@ -67,6 +68,7 @@ export default function App() {
   const [providerDrawerOpen, setProviderDrawerOpen] = useState(false);
   const [confirmNewSession, setConfirmNewSession] = useState(false);
   const [isResettingSession, setIsResettingSession] = useState(false);
+  const [desktopUpdateState, setDesktopUpdateState] = useState<DesktopUpdateState | null>(null);
 
   const channelRef = useRef<BroadcastChannel | null>(null);
   const interimInFlightRef = useRef<boolean>(false);
@@ -328,6 +330,22 @@ export default function App() {
       if (pendingCaptionTimerRef.current) clearTimeout(pendingCaptionTimerRef.current);
     };
   }, []);
+
+  useEffect(() => {
+    const bridge = window.gloryflowDesktop;
+    if (!bridge?.isDesktop || isStageOutputWindow) return;
+    let active = true;
+    void bridge.getUpdateState?.().then((s) => {
+      if (active && s) setDesktopUpdateState(s);
+    });
+    const unsub = bridge.onUpdateState?.((next) => {
+      if (active) setDesktopUpdateState(next);
+    });
+    return () => {
+      active = false;
+      unsub?.();
+    };
+  }, [isStageOutputWindow]);
 
   const fetchBootstrap = useCallback(async () => {
     try {
@@ -2307,6 +2325,31 @@ export default function App() {
             <option value="economy">Mode: Economy</option>
             <option value="offline">Mode: Offline</option>
           </select>
+
+          {desktopUpdateState &&
+            (desktopUpdateState.status === 'available' ||
+              desktopUpdateState.status === 'downloading' ||
+              desktopUpdateState.status === 'verifying' ||
+              desktopUpdateState.status === 'installing') && (
+              <button
+                type="button"
+                disabled={desktopUpdateState.status !== 'available'}
+                onClick={() => void window.gloryflowDesktop?.installUpdate?.()}
+                title={desktopUpdateState.message}
+                className="flex items-center gap-1.5 px-2.5 py-1 rounded bg-[#D4A853] hover:bg-[#e1b867] disabled:opacity-90 text-[#0B0D11] text-[11px] font-semibold transition-colors whitespace-nowrap"
+              >
+                <ArrowDownCircle className="w-3.5 h-3.5" />
+                <span>
+                  {desktopUpdateState.status === 'available'
+                    ? `Update v${desktopUpdateState.latestVersion}`
+                    : desktopUpdateState.status === 'downloading'
+                    ? `Updating ${desktopUpdateState.progressPercent}%…`
+                    : desktopUpdateState.status === 'verifying'
+                    ? 'Verifying…'
+                    : 'Restarting…'}
+                </span>
+              </button>
+            )}
 
           {confirmNewSession ? (
             <div className="flex items-center gap-1.5 bg-red-950/50 border border-red-500/40 rounded px-2 py-1">

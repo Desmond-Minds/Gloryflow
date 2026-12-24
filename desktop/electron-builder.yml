@@ -6,7 +6,6 @@ npmRebuild: false
 buildDependenciesFromSource: false
 extraMetadata:
   name: gloryflow-ai
-  version: 1.0.0
   description: GLORYFLOW AI — Autonomous Sanctuary Media Director
   author: GLORYFLOW AI
   main: desktop/main.cjs
@@ -17,6 +16,7 @@ files:
   - dist-server/**/*
   - data/**/*
   - desktop/main.cjs
+  - desktop/autoUpdater.cjs
   - desktop/preload.cjs
   - desktop/icon.png
   - desktop/icon.ico

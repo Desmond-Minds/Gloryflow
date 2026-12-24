@@ -1,10 +1,6 @@
 import fs from 'fs';
 import path from 'path';
-import {
-  env,
-  pipeline,
-  type AutomaticSpeechRecognitionPipeline,
-} from '@huggingface/transformers';
+import type { AutomaticSpeechRecognitionPipeline } from '@huggingface/transformers';
 import { DATA_DIR } from './data/persistence.ts';
 
 export type BuiltinWhisperModelKey = 'builtin-whisper-tiny-en' | 'builtin-whisper-base-en';
@@ -29,11 +25,31 @@ try {
   // ignore mkdir errors
 }
 
-// Persist downloaded ONNX weights permanently on local disk so they download ONCE EVER
-// and work 100% offline across restarts, refreshes, and desktop installations.
-env.cacheDir = WHISPER_CACHE_DIR;
-env.allowLocalModels = true;
-env.allowRemoteModels = true;
+type TransformersSdk = typeof import('@huggingface/transformers');
+let cachedTransformersSdkPromise: Promise<TransformersSdk> | null = null;
+
+/**
+ * Lazy-load @huggingface/transformers on demand so the Express server boots instantly
+ * and never crashes at startup (ERR_MODULE_NOT_FOUND) if native ONNX libraries are absent.
+ */
+async function loadTransformersSdk(): Promise<TransformersSdk> {
+  if (!cachedTransformersSdkPromise) {
+    cachedTransformersSdkPromise = import('@huggingface/transformers')
+      .then((sdk) => {
+        // Persist downloaded ONNX weights permanently on local disk so they download ONCE EVER
+        // and work 100% offline across restarts, refreshes, and desktop installations.
+        sdk.env.cacheDir = WHISPER_CACHE_DIR;
+        sdk.env.allowLocalModels = true;
+        sdk.env.allowRemoteModels = true;
+        return sdk;
+      })
+      .catch((err) => {
+        cachedTransformersSdkPromise = null;
+        throw err;
+      });
+  }
+  return cachedTransformersSdkPromise;
+}
 
 const MODEL_REPO_MAP: Record<BuiltinWhisperModelKey, string> = {
   'builtin-whisper-tiny-en': 'onnx-community/whisper-tiny.en',
@@ -161,6 +177,7 @@ export async function ensureOfflineWhisperModel(
 
   const loadTask = (async () => {
     try {
+      const { pipeline } = await loadTransformersSdk();
       const pipe = (await (pipeline as unknown as (
         task: string,
         model: string,
@@ -250,6 +267,7 @@ export async function ensureOfflineWhisperModel(
       // If local_files_only failed due to an incomplete prior cache, retry once with remote fetch enabled
       if (alreadyOnDisk) {
         try {
+          const { pipeline } = await loadTransformersSdk();
           const pipe = (await (pipeline as unknown as (
             task: string,
             model: string,

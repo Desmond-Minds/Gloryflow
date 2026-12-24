@@ -18,6 +18,36 @@ export interface DesktopAudioSource {
   appIcon?: string;
 }
 
+export interface DesktopUpdateState {
+  status:
+    | 'idle'
+    | 'checking'
+    | 'available'
+    | 'up_to_date'
+    | 'downloading'
+    | 'verifying'
+    | 'installing'
+    | 'offline'
+    | 'error';
+  currentVersion: string;
+  currentBuildNumber: number;
+  latestVersion: string | null;
+  latestBuildNumber: number | null;
+  releaseTag: string | null;
+  releaseNotes: string | null;
+  publishedAt: string | null;
+  releaseUrl: string | null;
+  repo: string;
+  hasGithubToken: boolean;
+  progressPercent: number;
+  downloadedMB: number;
+  totalMB: number;
+  currentFile: string | null;
+  message: string;
+  error: string | null;
+  lastCheckedAt: string | null;
+}
+
 export interface GloryflowDesktopBridge {
   isDesktop: boolean;
   openEnvFile: () => Promise<{ ok: boolean; path?: string; error?: string }>;
@@ -73,6 +103,14 @@ export interface GloryflowDesktopBridge {
     sourceName: string;
     sourceType: 'screen' | 'window';
   }) => Promise<{ ok: boolean; error?: string }>;
+  getUpdateState?: () => Promise<DesktopUpdateState>;
+  checkForUpdates?: (opts?: { silent?: boolean }) => Promise<DesktopUpdateState>;
+  installUpdate?: () => Promise<DesktopUpdateState>;
+  saveUpdaterConfig?: (patch: {
+    repoOverride?: string;
+    githubToken?: string;
+  }) => Promise<{ ok: boolean; error?: string; state?: DesktopUpdateState }>;
+  onUpdateState?: (cb: (state: DesktopUpdateState) => void) => () => void;
 }
 
 declare global {
