@@ -29,6 +29,10 @@ import {
   X,
 } from 'lucide-react';
 import {
+  buildChronologicalHymnCues,
+  buildChronologicalHymnSlide,
+  findHymnCueIndexForPosition,
+  findHymnCueIndexForSlide,
   findThemeById,
   preparedSlideToProjectionSlide,
   resolveSlideTheme,
@@ -315,8 +319,13 @@ export function DirectorWorkspace({
     };
   }, [songQuery, songEdition, songs, totalSongCount]);
 
+  const visibleSongIdForSync =
+    (serviceState.displayFrozen && serviceState.frozenSlide
+      ? serviceState.frozenSlide.songId
+      : serviceState.liveSlide.songId) || serviceState.lyricSync.songId;
+
   useEffect(() => {
-    const syncedId = serviceState.lyricSync.songId;
+    const syncedId = visibleSongIdForSync;
     if (!syncedId) return;
     if (songs.some((s) => s.id === syncedId) || remoteSyncedSong?.id === syncedId) return;
 
@@ -330,10 +339,12 @@ export function DirectorWorkspace({
     return () => {
       cancelled = true;
     };
-  }, [serviceState.lyricSync.songId, songs, remoteSyncedSong?.id]);
+  }, [visibleSongIdForSync, songs, remoteSyncedSong?.id]);
 
   const activeBrowserSong = selectedBrowserSong || filteredSongs[0] || songs[0] || null;
   const liveSyncedSong =
+    songs.find((s) => s.id === visibleSongIdForSync) ||
+    (remoteSyncedSong?.id === visibleSongIdForSync ? remoteSyncedSong : null) ||
     songs.find((s) => s.id === serviceState.lyricSync.songId) ||
     (remoteSyncedSong?.id === serviceState.lyricSync.songId ? remoteSyncedSong : null) ||
     activeBrowserSong;
@@ -543,20 +554,24 @@ export function DirectorWorkspace({
   }
 
   function buildSongSlide(song: SongRecord, sectionIdx: number): ProjectionSlide {
+    const cues = buildChronologicalHymnCues(song, 2);
     const sec = song.sections[sectionIdx] || song.sections[0];
-    const nextLine = song.sections[sectionIdx + 1]?.lines[0];
+    const startCueIdx = sec ? findHymnCueIndexForPosition(cues, sec.id, 0) : 0;
+    const built = buildChronologicalHymnSlide(song, startCueIdx, 2);
+    if (built) return built;
     return {
-      id: `slide-${song.id}-${sec.id}-${Date.now()}`,
+      id: `slide-${song.id}-${sec?.id || 's0'}-${Date.now()}`,
       type: song.category === 'hymn' ? 'hymn' : 'lyric',
       title: song.title,
-      body: sec.lines.join('\n'),
-      subtitle: `${sec.label} · ${song.title}`,
-      nextLinePreview: nextLine,
+      body: sec ? sec.lines.join('\n') : song.openingLine,
+      subtitle: `${sec?.label || 'Verse 1'} · ${song.title}`,
       metadataLine: song.hymnalEdition
-        ? `${song.hymnalEdition} #${song.hymnNumber}`
+        ? `${song.hymnalEdition}${song.hymnNumber ? ` #${song.hymnNumber}` : ''}`
         : song.artistOrAuthor,
       themeId: song.category === 'hymn' ? 'theme-scripture' : 'theme-worship',
       verifiedSource: song.source,
+      songId: song.id,
+      sectionId: sec?.id,
       confidence: 1.0,
       timestamp: new Date().toISOString(),
     };
@@ -1244,7 +1259,7 @@ export function DirectorWorkspace({
             </p>
           )}
 
-          {/* Direct Live Verse / Stanza Stepper */}
+          {/* Direct Live Verse / Chronological Hymn Line Stepper */}
           {(() => {
             const visibleSlide =
               serviceState.displayFrozen && serviceState.frozenSlide
@@ -1253,32 +1268,32 @@ export function DirectorWorkspace({
             const isHymnOrLyricLive =
               (visibleSlide.type === 'hymn' || visibleSlide.type === 'lyric') &&
               Boolean(liveSyncedSong && liveSyncedSong.sections.length > 0);
-            const activeSongSections = isHymnOrLyricLive ? liveSyncedSong!.sections : [];
-            const currentSecIdx = isHymnOrLyricLive
-              ? Math.max(
-                  0,
-                  activeSongSections.findIndex(
-                    (sec) =>
-                      sec.id === serviceState.lyricSync.sectionId ||
-                      visibleSlide.subtitle?.startsWith(sec.label)
-                  )
-                )
+            const activeSongCues = isHymnOrLyricLive
+              ? buildChronologicalHymnCues(liveSyncedSong!, 2)
+              : [];
+            const currentCueIdx = isHymnOrLyricLive
+              ? findHymnCueIndexForSlide(liveSyncedSong!, visibleSlide, serviceState.lyricSync, 2)
               : -1;
-            const stepHymnStanza = (delta: number) => {
-              if (!isHymnOrLyricLive || !liveSyncedSong) return;
-              const nextIdx = Math.min(
-                activeSongSections.length - 1,
-                Math.max(0, currentSecIdx + delta)
+            const prevCue = currentCueIdx > 0 ? activeSongCues[currentCueIdx - 1] : null;
+            const nextCue =
+              currentCueIdx >= 0 && currentCueIdx < activeSongCues.length - 1
+                ? activeSongCues[currentCueIdx + 1]
+                : null;
+            const stepHymnCue = (delta: number) => {
+              if (!isHymnOrLyricLive || !liveSyncedSong || activeSongCues.length === 0) return;
+              const nextCueIdx = Math.min(
+                activeSongCues.length - 1,
+                Math.max(0, currentCueIdx + delta)
               );
-              const nextSec = activeSongSections[nextIdx];
-              if (!nextSec) return;
-              const nextSlide = buildSongSlide(liveSyncedSong, nextIdx);
-              void onProjectSlide(nextSlide, 'live');
+              const nextSlide = buildChronologicalHymnSlide(liveSyncedSong, nextCueIdx, 2);
+              if (nextSlide) {
+                void onProjectSlide(nextSlide, 'live');
+              }
             };
             const anchor = serviceState.activeScriptureAnchor;
             const anchorLabel = anchor ? `${anchor.book} ${anchor.chapter}:${anchor.verse}` : null;
             const canStep = isHymnOrLyricLive
-              ? activeSongSections.length > 1
+              ? activeSongCues.length > 1
               : visibleSlide.type === 'scripture' ||
                 serviceState.previewSlide.type === 'scripture' ||
                 Boolean(anchor);
@@ -1297,6 +1312,12 @@ export function DirectorWorkspace({
                   ) : visibleSlide.verifiedSource ? (
                     <span className="text-neutral-500"> · {visibleSlide.verifiedSource}</span>
                   ) : null}
+                  {isHymnOrLyricLive && activeSongCues.length > 1 && currentCueIdx >= 0 && (
+                    <span className="text-neutral-400 font-mono-tabular">
+                      {' '}
+                      · Line {currentCueIdx + 1}/{activeSongCues.length}
+                    </span>
+                  )}
                   {showAnchorNote && (
                     <span className="text-[#D4A853]" title="Next/Prev Verse steps from the last explicit reference or direct quote">
                       {' '}
@@ -1307,36 +1328,48 @@ export function DirectorWorkspace({
                 <div className="flex items-center gap-1.5">
                   <button
                     type="button"
-                    disabled={isHymnOrLyricLive ? currentSecIdx <= 0 : !canStep}
+                    disabled={isHymnOrLyricLive ? currentCueIdx <= 0 : !canStep}
                     title={
                       isHymnOrLyricLive
-                        ? 'Go to previous stanza of this hymn'
+                        ? prevCue
+                          ? `Previous: ${prevCue.sectionLabel}${
+                              prevCue.chunkCount > 1
+                                ? ` (${prevCue.chunkIndex + 1}/${prevCue.chunkCount})`
+                                : ''
+                            }`
+                          : 'At start of hymn'
                         : anchorLabel
                         ? `Go to previous verse from ${anchorLabel}`
                         : 'Go to literal previous verse of this Bible passage'
                     }
-                    onClick={() => (isHymnOrLyricLive ? stepHymnStanza(-1) : stepScripture(-1))}
+                    onClick={() => (isHymnOrLyricLive ? stepHymnCue(-1) : stepScripture(-1))}
                     className="px-2.5 py-1 rounded bg-[#0B0D11] hover:bg-white/10 active:scale-[0.98] border border-white/10 text-xs text-neutral-200 inline-flex items-center gap-1 disabled:opacity-40 disabled:cursor-not-allowed transition-transform"
                   >
                     <ChevronLeft className="w-3.5 h-3.5" />{' '}
-                    {isHymnOrLyricLive ? 'Prev Stanza' : 'Prev Verse'}
+                    {isHymnOrLyricLive ? 'Prev Line' : 'Prev Verse'}
                   </button>
                   <button
                     type="button"
                     disabled={
-                      isHymnOrLyricLive ? currentSecIdx >= activeSongSections.length - 1 : !canStep
+                      isHymnOrLyricLive ? currentCueIdx >= activeSongCues.length - 1 : !canStep
                     }
                     title={
                       isHymnOrLyricLive
-                        ? 'Go to next stanza of this hymn'
+                        ? nextCue
+                          ? `Next: ${nextCue.sectionLabel}${
+                              nextCue.chunkCount > 1
+                                ? ` (${nextCue.chunkIndex + 1}/${nextCue.chunkCount})`
+                                : ''
+                            }`
+                          : 'At end of hymn'
                         : anchorLabel
                         ? `Go to next verse from ${anchorLabel}`
                         : 'Go to literal next verse of this Bible passage'
                     }
-                    onClick={() => (isHymnOrLyricLive ? stepHymnStanza(1) : stepScripture(1))}
+                    onClick={() => (isHymnOrLyricLive ? stepHymnCue(1) : stepScripture(1))}
                     className="px-2.5 py-1 rounded bg-[#0B0D11] hover:bg-white/10 active:scale-[0.98] border border-white/10 text-xs text-neutral-200 inline-flex items-center gap-1 disabled:opacity-40 disabled:cursor-not-allowed transition-transform"
                   >
-                    {isHymnOrLyricLive ? 'Next Stanza' : 'Next Verse'}{' '}
+                    {isHymnOrLyricLive ? 'Next Line' : 'Next Verse'}{' '}
                     <ChevronRight className="w-3.5 h-3.5" />
                   </button>
                 </div>
@@ -1719,10 +1752,35 @@ export function DirectorWorkspace({
                     </div>
                     <span className="text-neutral-400">
                       {serviceState.sermonModeActive
-                        ? '≥80% paraphrases auto-project (includes scripture reading)'
-                        : 'Direct quotes & refs only · paraphrases stay in Suggestions'}
+                        ? 'Sermon insights & ≥80% paraphrases active · Announcements muted'
+                        : 'Smart announcements active · Sermon key points & summaries off'}
                     </span>
                   </div>
+
+                  {serviceState.activeHymnLocked && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-amber-500/20 text-[10px]">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <Lock className="w-3 h-3 text-amber-300 shrink-0" />
+                        <span className="font-semibold text-amber-300 shrink-0">Hymn Locked</span>
+                        <span className="text-neutral-200 truncate">
+                          {serviceState.lockedHymnTitle || serviceState.lyricSync?.songTitle || 'Active Hymn'}
+                        </span>
+                        {serviceState.lockedHymnReason && (
+                          <span className="text-neutral-400 hidden sm:inline">
+                            · {serviceState.lockedHymnReason}
+                          </span>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void onUpdateSettings({ activeHymnLocked: false })}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-amber-200 text-[10px] font-semibold transition-colors"
+                      >
+                        <Unlock className="w-3 h-3" />
+                        Unlock Hymn
+                      </button>
+                    </div>
+                  )}
 
                   <div className="flex flex-wrap items-center gap-2 pt-1.5 border-t border-white/8 text-[11px]">
                     <button
@@ -1757,7 +1815,12 @@ export function DirectorWorkspace({
                     {onBroadcastKeyPointNow && (
                       <button
                         type="button"
-                        disabled={broadcastBusy !== null}
+                        disabled={broadcastBusy !== null || !serviceState.sermonModeActive}
+                        title={
+                          serviceState.sermonModeActive
+                            ? 'Distill and display a Sermon Key Point'
+                            : 'Available exclusively during Sermon Mode'
+                        }
                         onClick={async () => {
                           setBroadcastBusy('kp');
                           setBroadcastFeedback(null);
@@ -1765,7 +1828,7 @@ export function DirectorWorkspace({
                           setBroadcastFeedback(res.message || null);
                           setBroadcastBusy(null);
                         }}
-                        className="px-2.5 py-1 rounded bg-[#D4A853] hover:bg-[#e1b96b] text-[#0B0D11] text-[10px] font-semibold whitespace-nowrap disabled:opacity-60"
+                        className="px-2.5 py-1 rounded bg-[#D4A853] hover:bg-[#e1b96b] text-[#0B0D11] text-[10px] font-semibold whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed"
                       >
                         {broadcastBusy === 'kp' ? 'Distilling…' : 'Broadcast Key Point Now'}
                       </button>
@@ -1788,7 +1851,12 @@ export function DirectorWorkspace({
                     {onBroadcastNextAnnouncement && (
                       <button
                         type="button"
-                        disabled={broadcastBusy !== null}
+                        disabled={broadcastBusy !== null || Boolean(serviceState.sermonModeActive)}
+                        title={
+                          serviceState.sermonModeActive
+                            ? 'Disabled during Sermon Mode'
+                            : 'Display the next captured Announcement Card'
+                        }
                         onClick={async () => {
                           setBroadcastBusy('ann');
                           setBroadcastFeedback(null);
@@ -1796,7 +1864,7 @@ export function DirectorWorkspace({
                           setBroadcastFeedback(res.message || null);
                           setBroadcastBusy(null);
                         }}
-                        className="px-2 py-1 rounded bg-white/10 hover:bg-white/15 border border-white/10 text-[10px] font-medium text-neutral-100 whitespace-nowrap disabled:opacity-60"
+                        className="px-2 py-1 rounded bg-white/10 hover:bg-white/15 border border-white/10 text-[10px] font-medium text-neutral-100 whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed"
                       >
                         {broadcastBusy === 'ann' ? 'Sending…' : 'Broadcast Next Announce'}
                       </button>
@@ -1804,21 +1872,7 @@ export function DirectorWorkspace({
                   </div>
                   {serviceState.autoKeyPointBroadcastEnabled && (() => {
                     const mode = serviceState.activeListeningMode || 'auto';
-                    const pausedStages = new Set<ServiceStage>([
-                      'Intercessory prayer',
-                      'Opening prayer',
-                      'Altar call',
-                      'Benediction',
-                      'Slow worship',
-                      'High-energy praise',
-                      'Congregational hymns',
-                    ]);
-                    const isPausedMode =
-                      mode === 'prayer' ||
-                      mode === 'song' ||
-                      mode === 'hymn' ||
-                      mode === 'announcements' ||
-                      (mode === 'auto' && pausedStages.has(serviceState.currentStage));
+                    const isPausedMode = !serviceState.sermonModeActive;
                     const lastStr = serviceState.lastKeyPointBroadcastAt
                       ? `Last sent ${new Date(serviceState.lastKeyPointBroadcastAt).toLocaleTimeString([], {
                           hour: '2-digit',
@@ -1829,7 +1883,7 @@ export function DirectorWorkspace({
                     if (isPausedMode) {
                       const label =
                         mode === 'auto' ? serviceState.currentStage : `${mode.charAt(0).toUpperCase()}${mode.slice(1)} mode`;
-                      nextStr = `Paused during ${label}`;
+                      nextStr = `Paused outside Sermon Mode (${label})`;
                     } else if (serviceState.nextKeyPointBroadcastAt) {
                       const minsLeft = Math.max(
                         0,
@@ -1874,7 +1928,7 @@ export function DirectorWorkspace({
                       { label: 'Sermon Quote', ch: 'Pastor' as const, txt: 'Write this down: Faith is obedience in the presence of uncertainty.' },
                       { label: 'Prayer Mode Cue', ch: 'Pastor' as const, txt: 'Let us bow our heads and pray in Jesus name.' },
                       { label: 'Announcement Cue', ch: 'Announcer' as const, txt: 'Announcement: Youth fellowship holds this Friday at 5 PM in the Youth Hall.' },
-                      { label: 'S.S & S 120 (Hymnal)', ch: 'Worship leader' as const, txt: "Let's sing Sacred Songs and Solos number one hundred and twenty" },
+                      { label: 'S.S & S 517 (Hymnal)', ch: 'Worship leader' as const, txt: "Let's sing Sacred Songs and Solos number five hundred and seventeen" },
                     ].map((cue) => (
                       <button
                         key={cue.label}
@@ -1894,9 +1948,20 @@ export function DirectorWorkspace({
               <div className="lg:col-span-6 space-y-3">
                 {(() => {
                   const allCues = serviceState.queuedSuggestions;
+                  const inSermonQueueMode = Boolean(serviceState.sermonModeActive);
                   const scripturalCues = allCues.filter((c) => c.type === 'scripture');
-                  const summaryAndInsightCues = allCues.filter((c) => c.type !== 'scripture');
-                  const autoStageSummariesOn = serviceState.autoKeyPointBroadcastEnabled !== false;
+                  const summaryAndInsightCues = allCues.filter((c) => {
+                    if (c.type === 'scripture') return false;
+                    if (inSermonQueueMode) {
+                      // Zero announcement callouts or summary lists during Sermon Mode
+                      return c.type !== 'announcement';
+                    }
+                    // Disable sermon key points, punchlines, and summaries outside Sermon Mode
+                    return c.type !== 'key_point' && c.type !== 'quotation' && c.type !== 'sermon_recap';
+                  });
+                  const autoStageSummariesOn = inSermonQueueMode
+                    ? serviceState.autoKeyPointBroadcastEnabled !== false
+                    : serviceState.autoBroadcastAnnouncements !== false;
                   const typeLabels: Record<ProjectionSlide['type'], string> = {
                     scripture: 'Scripture',
                     hymn: 'Hymn',
@@ -2029,13 +2094,15 @@ export function DirectorWorkspace({
                         )}
                       </div>
 
-                      {/* TYPE 2: AI SUMMARIES, KEY POINTS & CHURCH ANNOUNCEMENTS SUGGESTIONS */}
+                      {/* TYPE 2: MODE-SEPARATED SERMON INSIGHTS VS SMART ANNOUNCEMENTS */}
                       <div className="bg-[#0B0D11] border border-white/12 rounded-lg p-3 space-y-2">
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <div className="flex items-center gap-2 min-w-0">
                             <Sparkles className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
                             <h4 className="text-xs font-semibold text-white whitespace-nowrap">
-                              2. AI Summaries, Key Points &amp; Announcements
+                              {inSermonQueueMode
+                                ? '2. Sermon Key Points, Punchlines & Summaries'
+                                : '2. Smart Announcement Callouts & Recaps'}
                             </h4>
                             <span className="text-[11px] font-mono-tabular text-neutral-400">
                               · {summaryAndInsightCues.length} ready
@@ -2044,9 +2111,11 @@ export function DirectorWorkspace({
                           <button
                             type="button"
                             onClick={() =>
-                              void onUpdateSettings({
-                                autoKeyPointBroadcastEnabled: !autoStageSummariesOn,
-                              })
+                              void onUpdateSettings(
+                                inSermonQueueMode
+                                  ? { autoKeyPointBroadcastEnabled: !autoStageSummariesOn }
+                                  : { autoBroadcastAnnouncements: !autoStageSummariesOn }
+                              )
                             }
                             className={`px-2.5 py-1 rounded text-[10px] font-semibold border transition-colors whitespace-nowrap ${
                               autoStageSummariesOn
@@ -2060,10 +2129,9 @@ export function DirectorWorkspace({
 
                         {summaryAndInsightCues.length === 0 ? (
                           <p className="text-[11px] text-neutral-500 py-1.5">
-                            As transcripts are saved, the dedicated Summary &amp; Announcement AI automatically queues sermon summaries, key points, and implicit church announcements here
-                            {autoStageSummariesOn && serviceState.autonomyMode === 'autonomous'
-                              ? ' and stages them live automatically.'
-                              : ' for 1-click Go Live.'}
+                            {inSermonQueueMode
+                              ? 'During Sermon Mode, key points, punchlines, and sermon summaries queue here automatically (announcements are muted).'
+                              : 'Outside Sermon Mode, spoken notices are distilled into structured Announcement Cards and periodic recaps here (sermon insights are paused).'}
                           </p>
                         ) : (
                           <div className="divide-y divide-white/8 max-h-[195px] overflow-y-auto pr-1">
@@ -2188,7 +2256,9 @@ export function DirectorWorkspace({
                 </div>
 
                 {(() => {
+                  const inSermonMode = Boolean(serviceState.sermonModeActive);
                   const visibleQuotes = sermon.quotes.filter((q) => q.status !== 'dismissed');
+                  const activeAnnouncements = announcements.filter((a) => a.status !== 'archived');
                   const rawLiveSummary = (sermon.liveSummary || '')
                     .replace(
                       /^(?:based\s+on|from)\s+(?:the\s+)?(?:\d+\s+)?(?:saved\s+)?(?:service\s+)?transcript(?:\s+lines?|\s+log)?[,:\s-]*/i,
@@ -2201,115 +2271,161 @@ export function DirectorWorkspace({
                   const hasLiveSummary =
                     cleanLiveSummary &&
                     !cleanLiveSummary.startsWith('Awaiting sermon start');
+
+                  if (inSermonMode) {
+                    return (
+                      <div className="bg-[#0B0D11] border border-white/10 rounded-lg p-3 space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <h4 className="text-xs font-semibold text-white">
+                            Sermon Insights &amp; Live Summary
+                          </h4>
+                          <span className="text-[10px] font-mono-tabular text-[#D4A853]">
+                            {visibleQuotes.length} insights
+                          </span>
+                        </div>
+                        <div className="max-h-[220px] overflow-y-auto divide-y divide-white/8 pr-1">
+                          {hasLiveSummary && (
+                            <div className="pb-2.5 space-y-1">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-[10px] font-semibold text-emerald-400">
+                                  Auto Sermon Summary · {sermon.centralTheme || sermon.title}
+                                </span>
+                              </div>
+                              <p className="text-[11px] text-neutral-200 line-clamp-3 leading-relaxed">
+                                {cleanLiveSummary}
+                              </p>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void onProjectSlide(
+                                    {
+                                      id: `slide-live-sum-${Date.now()}`,
+                                      type: 'sermon_recap',
+                                      title: sermon.centralTheme || sermon.title || 'Sermon Summary',
+                                      body: cleanLiveSummary,
+                                      subtitle: `${sermon.speaker || 'Pastor'} · ${serviceState.churchName}`,
+                                      themeId: 'theme-broadcast-clean',
+                                      verifiedSource: 'Auto Summary AI',
+                                      confidence: 1,
+                                      timestamp: new Date().toISOString(),
+                                    },
+                                    'live'
+                                  )
+                                }
+                                className="px-2 py-0.5 rounded bg-emerald-400 hover:bg-emerald-300 text-[#0B0D11] text-[10px] font-bold active:scale-95 transition-transform"
+                              >
+                                Display Summary Live
+                              </button>
+                            </div>
+                          )}
+                          {visibleQuotes.length === 0 && !hasLiveSummary && (
+                            <p className="text-[11px] text-neutral-500 py-2">
+                              Key points, punchlines, and sermon summaries populate here exclusively during Sermon Mode.
+                            </p>
+                          )}
+                          {visibleQuotes.slice(0, 10).map((q) => (
+                            <div key={q.id} className="py-2 space-y-1">
+                              <div className="flex items-center justify-between gap-2">
+                                <p className="text-[10px] font-semibold text-[#D4A853]">
+                                  {q.contentType === 'verbatim'
+                                    ? 'Verbatim Quote'
+                                    : q.contentType === 'punchline'
+                                    ? 'Punchline'
+                                    : 'Key Point'}
+                                  {q.id.startsWith('kp-ai-') || q.contentType === 'ai_summary' ? ' · Auto AI' : ''}
+                                  {q.status === 'projected' ? ' · Staged' : ''}
+                                </p>
+                                <span className="text-[10px] text-neutral-500 font-mono-tabular">
+                                  {new Date(q.timestamp).toLocaleTimeString([], {
+                                    hour: '2-digit',
+                                    minute: '2-digit',
+                                  })}
+                                </span>
+                              </div>
+                              <p className="text-xs text-neutral-200 line-clamp-2">
+                                {q.contentType === 'verbatim' ? `“${q.text}”` : q.text}
+                              </p>
+                              <button
+                                type="button"
+                                onClick={() => void onQuoteStatus(q.id, 'projected')}
+                                className="px-2 py-0.5 rounded bg-[#D4A853] hover:bg-[#e1b96b] text-[#0B0D11] text-[10px] font-semibold active:scale-95 transition-transform"
+                              >
+                                {q.status === 'projected'
+                                  ? q.contentType === 'verbatim'
+                                    ? 'Show Quote Again'
+                                    : 'Display Again'
+                                  : q.contentType === 'verbatim'
+                                  ? 'Project Quote'
+                                  : 'Display Key Point'}
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  }
+
                   return (
                     <div className="bg-[#0B0D11] border border-white/10 rounded-lg p-3 space-y-2">
                       <div className="flex items-center justify-between gap-2">
                         <h4 className="text-xs font-semibold text-white">
-                          Key Points &amp; Live Summary
+                          Live Announcement Cards
                         </h4>
-                        <span className="text-[10px] font-mono-tabular text-[#D4A853]">
-                          {visibleQuotes.length} key points
-                        </span>
+                        <div className="flex items-center gap-2">
+                          <span className="text-[10px] font-mono-tabular text-amber-300">
+                            {activeAnnouncements.length} notices
+                          </span>
+                          {activeAnnouncements.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                void fetch('/api/announcements/broadcast-recap', {
+                                  method: 'POST',
+                                });
+                              }}
+                              className="px-2 py-0.5 rounded bg-amber-400 hover:bg-amber-300 text-[#0B0D11] text-[10px] font-bold active:scale-95 transition-transform"
+                            >
+                              Project Recap List
+                            </button>
+                          )}
+                        </div>
                       </div>
                       <div className="max-h-[220px] overflow-y-auto divide-y divide-white/8 pr-1">
-                        {hasLiveSummary && (
-                          <div className="pb-2.5 space-y-1">
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="text-[10px] font-semibold text-emerald-400">
-                                Auto Sermon Summary · {sermon.centralTheme || sermon.title}
-                              </span>
-                            </div>
-                            <p className="text-[11px] text-neutral-200 line-clamp-3 leading-relaxed">
-                              {cleanLiveSummary}
-                            </p>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                void onProjectSlide(
-                                  {
-                                    id: `slide-live-sum-${Date.now()}`,
-                                    type: 'sermon_recap',
-                                    title: sermon.centralTheme || sermon.title || 'Sermon Summary',
-                                    body: cleanLiveSummary,
-                                    subtitle: `${sermon.speaker || 'Pastor'} · ${serviceState.churchName}`,
-                                    themeId: 'theme-broadcast-clean',
-                                    verifiedSource: 'Auto Summary AI',
-                                    confidence: 1,
-                                    timestamp: new Date().toISOString(),
-                                  },
-                                  'live'
-                                )
-                              }
-                              className="px-2 py-0.5 rounded bg-emerald-400 hover:bg-emerald-300 text-[#0B0D11] text-[10px] font-bold active:scale-95 transition-transform"
-                            >
-                              Display Summary Live
-                            </button>
-                          </div>
-                        )}
-                        {visibleQuotes.length === 0 && !hasLiveSummary && (
+                        {activeAnnouncements.length === 0 ? (
                           <p className="text-[11px] text-neutral-500 py-2">
-                            Key points and summaries populate here automatically from the live transcript and can be auto-staged or displayed with 1 click.
+                            Listening for spoken notices (&ldquo;please take note,&rdquo; &ldquo;this coming,&rdquo; meetings, dates, venues). Structured announcement cards and summary recaps appear here outside Sermon Mode.
                           </p>
-                        )}
-                        {visibleQuotes.slice(0, 10).map((q) => (
-                          <div key={q.id} className="py-2 space-y-1">
-                            <div className="flex items-center justify-between gap-2">
-                              <p className="text-[10px] font-semibold text-[#D4A853]">
-                                {q.contentType === 'verbatim'
-                                  ? 'Verbatim Quote'
-                                  : q.contentType === 'punchline'
-                                  ? 'Punchline'
-                                  : 'Key Point'}
-                                {q.id.startsWith('kp-ai-') || q.contentType === 'ai_summary' ? ' · Auto AI' : ''}
-                                {q.status === 'projected' ? ' · Staged' : ''}
+                        ) : (
+                          activeAnnouncements.slice(0, 8).map((ann) => (
+                            <div key={ann.id} className="py-2 space-y-1">
+                              <div className="flex items-center justify-between gap-2 text-[10px]">
+                                <span className="font-semibold text-[#D4A853] truncate">
+                                  {ann.broadcastTitle || ann.title}
+                                </span>
+                                <span className="text-neutral-400 shrink-0">
+                                  {ann.dateText}
+                                  {ann.timeText && ann.timeText !== 'TBA' ? ` · ${ann.timeText}` : ''}
+                                </span>
+                              </div>
+                              <p className="text-[11px] text-neutral-200 line-clamp-2 leading-relaxed">
+                                {ann.draftCopy || ann.summary}
                               </p>
-                              <span className="text-[10px] text-neutral-500 font-mono-tabular">
-                                {new Date(q.timestamp).toLocaleTimeString([], {
-                                  hour: '2-digit',
-                                  minute: '2-digit',
-                                })}
-                              </span>
+                              <div className="flex items-center justify-between gap-2 pt-0.5">
+                                <span className="text-[10px] text-neutral-400 truncate">
+                                  {ann.venue}
+                                  {ann.targetGroup ? ` · ${ann.targetGroup}` : ''}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => void onAnnouncementStatus(ann.id, 'projected')}
+                                  className="px-2 py-0.5 rounded bg-[#D4A853] hover:bg-[#e1b96b] text-[#0B0D11] text-[10px] font-semibold active:scale-95 transition-transform shrink-0"
+                                >
+                                  {ann.status === 'projected' ? 'Show Card Again' : 'Project Card'}
+                                </button>
+                              </div>
                             </div>
-                            <p className="text-xs text-neutral-200 line-clamp-2">
-                              {q.contentType === 'verbatim' ? `“${q.text}”` : q.text}
-                            </p>
-                            <button
-                              type="button"
-                              onClick={() => void onQuoteStatus(q.id, 'projected')}
-                              className="px-2 py-0.5 rounded bg-[#D4A853] hover:bg-[#e1b96b] text-[#0B0D11] text-[10px] font-semibold active:scale-95 transition-transform"
-                            >
-                              {q.status === 'projected'
-                                ? q.contentType === 'verbatim'
-                                  ? 'Show Quote Again'
-                                  : 'Display Again'
-                                : q.contentType === 'verbatim'
-                                ? 'Project Quote'
-                                : 'Display Key Point'}
-                            </button>
-                          </div>
-                        ))}
-                        {announcements.slice(0, 3).map((ann) => (
-                          <div key={ann.id} className="py-2 space-y-1">
-                            <div className="flex items-center gap-1.5 text-[10px]">
-                              <span className="font-semibold text-amber-300">
-                                {ann.isImplicit ? 'Implicit Church Notice' : 'Church Notice'}
-                              </span>
-                              <span aria-hidden="true" className="text-neutral-600">·</span>
-                              <span className="text-neutral-400 truncate">{ann.dateText}</span>
-                            </div>
-                            <p className="text-xs font-semibold text-white">{ann.title}</p>
-                            <p className="text-[11px] text-neutral-300 line-clamp-2">
-                              {ann.draftCopy || ann.summary}
-                            </p>
-                            <button
-                              type="button"
-                              onClick={() => void onAnnouncementStatus(ann.id, 'projected')}
-                              className="px-2 py-0.5 rounded bg-white/10 hover:bg-white/15 text-white text-[10px] active:scale-95 transition-transform"
-                            >
-                              {ann.status === 'projected' ? 'Show Again' : 'Project Notice'}
-                            </button>
-                          </div>
-                        ))}
+                          ))
+                        )}
                       </div>
                     </div>
                   );
@@ -2329,7 +2445,7 @@ export function DirectorWorkspace({
                       type="text"
                       value={songQuery}
                       onChange={(e) => setSongQuery(e.target.value)}
-                      placeholder={`Search ${totalSongCount.toLocaleString()} hymns & songs (SS&S #120, title, lyrics)…`}
+                      placeholder={`Search ${totalSongCount.toLocaleString()} hymns & songs (SS&S #517, title, lyrics)…`}
                       className="w-full bg-[#0B0D11] border border-white/10 rounded-md pl-8 pr-3 py-1.5 text-xs text-white"
                     />
                   </div>

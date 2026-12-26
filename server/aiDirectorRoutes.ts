@@ -5,8 +5,13 @@ import os from 'os';
 import path from 'path';
 import express from 'express';
 import {
+  buildChronologicalHymnCues,
+  buildChronologicalHymnSlide,
   createDefaultPreparedSlide,
+  findHymnCueIndexForSlide,
   isSafeMediaUrl,
+  isSafeVideoUrl,
+  preparedSlideToProjectionSlide,
   sanitizeHexColor,
 } from '../shared/slideUtils.ts';
 import type {
@@ -260,9 +265,129 @@ function hasExplicitHymnalKeyword(text: string): boolean {
     .replace(/\bhimnal\b/g, 'hymnal')
     .replace(/\bhim\s+(number|no\.?|#|titled|called|\d{1,4})\b/g, 'hymn $1')
     .replace(/\b(open|turn|sing|take)\s+(?:to\s+)?him\b/g, '$1 hymn');
-  return /\b(?:church\s+hymns?|hymn\s+(?:number|no\.?)|open\s+to\s+hymn|sing\s+(?:a\s+|the\s+)?hymn|hymns?|hymnals?|hymn[\s-]*books?|sacred\s+songs?(?:\s*(?:&|and)\s*solos?)?|s\.?\s*s\.?\s*&\s*s|ss&s|sankey|ancient\s+and\s+modern|christ\s+in\s+song|chants?\s+joyeux|himnos|redemption\s+hymn(?:al|book)?|redeemed\s+hymn|baptist\s+hymn(?:al|\s*book)?|methodist\s+hymn(?:al|\s*book)?|catholic\s+hymn(?:al|\s*book)?|deeper\s+life\s+hymn(?:al|\s*book)?|cac\s+hymn(?:al|\s*book)?|ecwa\s+hymn(?:al|\s*book)?|advent\s+hymn(?:al|\s*book)?|anglican\s+hymn(?:al|\s*book)?|gospel\s+hymns?|favorite\s+hymns?|mhb|rch)\b/i.test(
-    normalized
-  );
+  if (
+    /\b(?:congregational\s+hymns?|opening\s+hymns?|closing\s+hymns?|processional\s+hymns?|recessional\s+hymns?|offertory\s+hymns?|communion\s+hymns?|church\s+hymns?|hymn\s+(?:number|no\.?)|open\s+to\s+hymn|sing\s+(?:a\s+|the\s+)?hymn|hymns?|hymnals?|hymn[\s-]*books?|sacred\s+songs?(?:\s*(?:&|and)\s*solos?)?|s\.?\s*s\.?\s*&\s*s|ss&s|sankey|worship\s+(?:and|&)\s+service(?:\s+hymnal)?|wsh|north\s+american(?:\s+hymnal)?|nah|ancient\s+and\s+modern|christ\s+in\s+song|chants?\s+joyeux|himnos|redemption\s+hymn(?:al|book)?|redeemed\s+hymn|baptist\s+hymn(?:al|\s*book)?|methodist\s+hymn(?:al|\s*book)?|catholic\s+hymn(?:al|\s*book)?|deeper\s+life\s+hymn(?:al|\s*book)?|cac\s+hymn(?:al|\s*book)?|ecwa\s+hymn(?:al|\s*book)?|advent\s+hymn(?:al|\s*book)?|anglican\s+hymn(?:al|\s*book)?|gospel\s+hymns?|favorite\s+hymns?|hausa\s+hymn(?:al)?|living\s+god\s+hymn(?:al)?|world\s+classic\s+hymn(?:al)?|mhb|rch)\b/i.test(
+      normalized
+    )
+  ) {
+    return true;
+  }
+  return Boolean(songStore.detectHymnalEdition(text));
+}
+
+interface ModeDetectionPolicy {
+  sermonModeActive: boolean;
+  isHymnOrSongMode: boolean;
+  isScreenProtected: boolean;
+  allowParaphraseAndStory: boolean;
+  allowRadar: boolean;
+  verbatimInterruptMinScore: number;
+}
+
+/**
+ * Mode-Gated Auto-Detection & Screen Lock Policy:
+ * - Sermon Mode: full Bible detection (references, verbatim quotes, paraphrases, and stories).
+ * - Hymn / Song Mode: explicit references & high-confidence verbatim quotes ONLY (no paraphrases/stories/radar),
+ *   plus hymn/song detection & live singing verse tracking. Display stays locked on the active hymn.
+ * - All Other Modes (Prepared Slides, Announcements, Prayer, Choir, Welcome): explicit references & high-confidence
+ *   verbatim quotes ONLY. Paraphrases, stories, and radar are completely disabled to prevent accidental overrides.
+ */
+function getModeDetectionPolicy(s: ServiceState): ModeDetectionPolicy {
+  const sermonModeActive = computeSermonModeActive(s);
+  const mode = s.activeListeningMode || 'auto';
+  const liveType = s.liveSlide?.type;
+  const isHymnOrSongMode =
+    mode === 'hymn' ||
+    mode === 'song' ||
+    liveType === 'hymn' ||
+    liveType === 'lyric' ||
+    Boolean(s.singingDetected);
+  const isPreparedOrOtherSlide =
+    liveType === 'prepared' || liveType === 'announcement' || liveType === 'welcome';
+  const isOtherLockedMode = mode === 'prayer' || mode === 'announcements';
+
+  const allowParaphraseAndStory =
+    sermonModeActive && !isHymnOrSongMode && !isPreparedOrOtherSlide && !isOtherLockedMode;
+  const isScreenProtected = isHymnOrSongMode || isPreparedOrOtherSlide || isOtherLockedMode;
+
+  return {
+    sermonModeActive,
+    isHymnOrSongMode,
+    isScreenProtected,
+    allowParaphraseAndStory,
+    allowRadar: allowParaphraseAndStory,
+    verbatimInterruptMinScore: isScreenProtected ? 0.86 : 0.8,
+  };
+}
+
+function detectServicePresetTransitionCue(text: string): {
+  presetKey: import('../shared/types.ts').PreparedSlidePresetKey;
+  mode: ListeningMode;
+  stage: ServiceStage;
+  label: string;
+  confidence: number;
+} | null {
+  const clean = (text || '').trim();
+  if (clean.length < 6) return null;
+
+  // High-confidence intentional service transition cues only (noise-guarded so casual remarks never trigger)
+  if (
+    /\b(?:time\s+for\s+(?:the\s+|our\s+)?choir(?:\s+(?:selection|ministration|special))?|choir\s+(?:selection|ministration|special\s+number)|welcome\s+(?:the\s+)?(?:sanctuary\s+)?choir|invite\s+(?:the\s+)?(?:sanctuary\s+)?choir(?:\s+to\s+minister|\s+forward)?|sanctuary\s+choir\s+please\s+(?:come|minister))\b/i.test(
+      clean
+    )
+  ) {
+    return {
+      presetKey: 'choir_selection',
+      mode: 'song',
+      stage: 'Choir ministration',
+      label: 'Choir Selection',
+      confidence: 0.94,
+    };
+  }
+
+  if (
+    /\b(?:time\s+for\s+(?:our\s+)?(?:high\s+)?praise\s+and\s+worship|praise\s+and\s+worship\s+(?:session|team)|welcome\s+(?:the\s+)?(?:praise\s+and\s+worship|worship)\s+team|enter\s+into\s+(?:a\s+time\s+of\s+)?praise\s+and\s+worship|lead\s+us\s+in\s+praise\s+and\s+worship)\b/i.test(
+      clean
+    )
+  ) {
+    return {
+      presetKey: 'praise_worship',
+      mode: 'song',
+      stage: 'High-energy praise',
+      label: 'Praise and Worship',
+      confidence: 0.93,
+    };
+  }
+
+  if (
+    /\b(?:time\s+for\s+(?:our\s+|the\s+)?announcements?|church\s+announcements?|family\s+announcements?|here\s+are\s+(?:today'?s|our|the)\s+announcements?|take\s+the\s+following\s+announcements?|listen\s+to\s+the\s+(?:following\s+)?announcements?)\b/i.test(
+      clean
+    )
+  ) {
+    return {
+      presetKey: 'announcements',
+      mode: 'announcements',
+      stage: 'Announcements',
+      label: 'Announcements',
+      confidence: 0.94,
+    };
+  }
+
+  if (
+    /\b(?:time\s+for\s+(?:our\s+|a\s+)?prayer\s+session|prayer\s+session|enter\s+into\s+(?:a\s+time\s+of\s+|our\s+)?(?:corporate\s+|intercessory\s+)?prayer|time\s+(?:of|for)\s+(?:opening|intercessory|corporate)\s+prayer|shall\s+we\s+(?:all\s+)?rise\s+(?:up\s+)?(?:for|to)\s+pray(?:er)?|let\s+us\s+go\s+into\s+prayer)\b/i.test(
+      clean
+    )
+  ) {
+    return {
+      presetKey: 'prayer_session',
+      mode: 'prayer',
+      stage: 'Intercessory prayer',
+      label: 'Prayer Session',
+      confidence: 0.93,
+    };
+  }
+
+  return null;
 }
 
 const PARAPHRASE_AUTO_THRESHOLD = 0.8;
@@ -312,6 +437,8 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
     edition: null,
     atMs: 0,
   };
+  let lastAutoServicePresetAtMs = 0;
+  let lastAutoServicePresetKey = '';
 
   // Bootstrap Saved Transcript Archive from any existing session lines on first startup
   transcriptArchiveStore.seedFromExistingTranscriptsIfEmpty(engine.getStore().transcripts, {
@@ -327,115 +454,134 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
     opts: { allowAutoStage?: boolean } = {}
   ) {
     const store = engine.getStore();
+    const inSermonMode = computeSermonModeActive(store.serviceState);
     const nowIso = new Date().toISOString();
     const speakerAttr = formatAttributionSubtitle(store.sermon.speaker, store.serviceState.churchName);
     const metaAttr = formatAttributionMeta(store.serviceState.churchName, store.sermon.title);
     let newestAutoStageCandidate: ProjectionSlide | null = null;
     let changedAnything = false;
 
-    if (analysis.summary && analysis.lineCountAnalyzed > 0) {
-      const prevSummary = (store.sermon.liveSummary || '').trim();
-      const rawNextSummary = analysis.summary
-        .trim()
-        .replace(
-          /^(?:based\s+on|from)\s+(?:the\s+)?(?:\d+\s+)?(?:saved\s+)?(?:service\s+)?transcript(?:\s+lines?|\s+log)?[,:\s-]*/i,
-          ''
-        )
-        .trim();
-      const nextSummary = rawNextSummary
-        ? rawNextSummary.charAt(0).toUpperCase() + rawNextSummary.slice(1)
-        : '';
-      if (nextSummary && nextSummary !== prevSummary) {
-        store.sermon.liveSummary = nextSummary;
-        changedAnything = true;
-      }
-      if (analysis.lineCountAnalyzed >= 2 && nextSummary.length >= 24) {
-        const recapSlide: ProjectionSlide = {
-          id: `slide-ai-recap-${analysis.lineCountAnalyzed}-${Date.now()}`,
-          type: 'sermon_recap',
-          title: analysis.centralTheme || store.sermon.title || 'Live Sermon Summary',
-          body: nextSummary,
-          subtitle: `${speakerAttr} · AI Summary`,
-          metadataLine: metaAttr,
-          themeId: 'theme-broadcast-clean',
-          verifiedSource: `Auto Summary AI (${analysis.engineUsed})`,
-          confidence: 0.92,
-          timestamp: nowIso,
-        };
-        engine.enqueueSuggestion(recapSlide);
-        newestAutoStageCandidate = recapSlide;
-        changedAnything = true;
-      }
-    }
-
-    if (analysis.centralTheme && analysis.lineCountAnalyzed >= 2) {
-      store.sermon.centralTheme = analysis.centralTheme;
-    }
-
-    // Push freshly distilled AI Key Points into BOTH Director's Key Points panel (sermon.quotes + keyTakeaways) AND Suggestions!
-    if (analysis.keyPoints.length > 0) {
-      const existingQuoteTexts = store.sermon.quotes.map((q) => q.text);
-      for (const kp of [...analysis.keyPoints].reverse()) {
-        const clean = kp.trim();
-        if (clean.length < 10) continue;
-
-        if (!isNearDuplicateText(clean, store.sermon.keyTakeaways)) {
-          store.sermon.keyTakeaways.unshift(clean);
+    // Strict Mode Separation: Sermon summary, key points & punchlines ONLY during Sermon Mode
+    if (inSermonMode) {
+      if (analysis.summary && analysis.lineCountAnalyzed > 0) {
+        const prevSummary = (store.sermon.liveSummary || '').trim();
+        const rawNextSummary = analysis.summary
+          .trim()
+          .replace(
+            /^(?:based\s+on|from)\s+(?:the\s+)?(?:\d+\s+)?(?:saved\s+)?(?:service\s+)?transcript(?:\s+lines?|\s+log)?[,:\s-]*/i,
+            ''
+          )
+          .trim();
+        const nextSummary = rawNextSummary
+          ? rawNextSummary.charAt(0).toUpperCase() + rawNextSummary.slice(1)
+          : '';
+        if (nextSummary && nextSummary !== prevSummary) {
+          store.sermon.liveSummary = nextSummary;
           changedAnything = true;
         }
-
-        if (!isNearDuplicateText(clean, existingQuoteTexts)) {
-          existingQuoteTexts.unshift(clean);
-          const kpQuoteId = `kp-ai-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-          store.sermon.quotes.unshift({
-            id: kpQuoteId,
-            text: clean,
-            speaker: store.sermon.speaker || 'Pastor',
-            churchName: store.serviceState.churchName,
-            sermonTitle: store.sermon.title,
-            confidence: 0.91,
-            timestamp: nowIso,
-            status: 'pending',
-            contentType: 'key_point',
-          });
-          const kpSlide: ProjectionSlide = {
-            id: `slide-ai-kp-${kpQuoteId}`,
-            type: 'key_point',
-            title: 'Key Point',
-            body: clean,
-            subtitle: speakerAttr,
-            metadataLine: `${metaAttr} · Auto Key Point`,
+        if (analysis.lineCountAnalyzed >= 2 && nextSummary.length >= 24) {
+          const recapSlide: ProjectionSlide = {
+            id: `slide-ai-recap-${analysis.lineCountAnalyzed}-${Date.now()}`,
+            type: 'sermon_recap',
+            title: analysis.centralTheme || store.sermon.title || 'Live Sermon Summary',
+            body: nextSummary,
+            subtitle: `${speakerAttr} · AI Summary`,
+            metadataLine: metaAttr,
             themeId: 'theme-broadcast-clean',
             verifiedSource: `Auto Summary AI (${analysis.engineUsed})`,
-            confidence: 0.91,
+            confidence: 0.92,
             timestamp: nowIso,
           };
-          engine.enqueueSuggestion(kpSlide);
-          newestAutoStageCandidate = kpSlide;
+          engine.enqueueSuggestion(recapSlide);
+          newestAutoStageCandidate = recapSlide;
           changedAnything = true;
         }
       }
-      if (store.sermon.keyTakeaways.length > 30) {
-        store.sermon.keyTakeaways = store.sermon.keyTakeaways.slice(0, 30);
+
+      if (analysis.centralTheme && analysis.lineCountAnalyzed >= 2) {
+        store.sermon.centralTheme = analysis.centralTheme;
       }
-      if (store.sermon.quotes.length > 40) {
-        store.sermon.quotes = store.sermon.quotes.slice(0, 40);
+
+      // Push freshly distilled AI Key Points into BOTH Director's Key Points panel (sermon.quotes + keyTakeaways) AND Suggestions!
+      if (analysis.keyPoints.length > 0) {
+        const existingQuoteTexts = store.sermon.quotes.map((q) => q.text);
+        for (const kp of [...analysis.keyPoints].reverse()) {
+          const clean = kp.trim();
+          if (clean.length < 10) continue;
+
+          if (!isNearDuplicateText(clean, store.sermon.keyTakeaways)) {
+            store.sermon.keyTakeaways.unshift(clean);
+            changedAnything = true;
+          }
+
+          if (!isNearDuplicateText(clean, existingQuoteTexts)) {
+            existingQuoteTexts.unshift(clean);
+            const kpQuoteId = `kp-ai-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+            store.sermon.quotes.unshift({
+              id: kpQuoteId,
+              text: clean,
+              speaker: store.sermon.speaker || 'Pastor',
+              churchName: store.serviceState.churchName,
+              sermonTitle: store.sermon.title,
+              confidence: 0.91,
+              timestamp: nowIso,
+              status: 'pending',
+              contentType: 'key_point',
+            });
+            const kpSlide: ProjectionSlide = {
+              id: `slide-ai-kp-${kpQuoteId}`,
+              type: 'key_point',
+              title: 'Key Point',
+              body: clean,
+              subtitle: speakerAttr,
+              metadataLine: `${metaAttr} · Auto Key Point`,
+              themeId: 'theme-broadcast-clean',
+              verifiedSource: `Auto Summary AI (${analysis.engineUsed})`,
+              confidence: 0.91,
+              timestamp: nowIso,
+            };
+            engine.enqueueSuggestion(kpSlide);
+            newestAutoStageCandidate = kpSlide;
+            changedAnything = true;
+          }
+        }
+        if (store.sermon.keyTakeaways.length > 30) {
+          store.sermon.keyTakeaways = store.sermon.keyTakeaways.slice(0, 30);
+        }
+        if (store.sermon.quotes.length > 40) {
+          store.sermon.quotes = store.sermon.quotes.slice(0, 40);
+        }
+      }
+
+      // Store Agent 3's Running Summary & Pastor's Punchlines (exact quote + [HH:MM:SS] + caption)
+      if (analysis.summary && analysis.lineCountAnalyzed > 0) {
+        const cleanedRunning = analysis.summary
+          .trim()
+          .replace(
+            /^(?:based\s+on|from)\s+(?:the\s+)?(?:\d+\s+)?(?:saved\s+)?(?:service\s+)?transcript(?:\s+lines?|\s+log)?[,:\s-]*/i,
+            ''
+          )
+          .trim();
+        store.sermon.runningSummary = cleanedRunning
+          ? cleanedRunning.charAt(0).toUpperCase() + cleanedRunning.slice(1)
+          : '';
+      }
+
+      if (analysis.punchlines && analysis.punchlines.length > 0) {
+        if (!Array.isArray(store.sermon.punchlines)) store.sermon.punchlines = [];
+        const existingPunchTexts = store.sermon.punchlines.map((p) => p.exactQuote);
+        for (const pl of analysis.punchlines) {
+          if (!pl.exactQuote || isNearDuplicateText(pl.exactQuote, existingPunchTexts)) continue;
+          existingPunchTexts.unshift(pl.exactQuote);
+          store.sermon.punchlines.unshift(pl);
+          changedAnything = true;
+        }
+        if (store.sermon.punchlines.length > 30) {
+          store.sermon.punchlines = store.sermon.punchlines.slice(0, 30);
+        }
       }
     }
 
-    // Store Agent 3's Running Summary & Pastor's Punchlines (exact quote + [HH:MM:SS] + caption)
-    if (analysis.summary && analysis.lineCountAnalyzed > 0) {
-      const cleanedRunning = analysis.summary
-        .trim()
-        .replace(
-          /^(?:based\s+on|from)\s+(?:the\s+)?(?:\d+\s+)?(?:saved\s+)?(?:service\s+)?transcript(?:\s+lines?|\s+log)?[,:\s-]*/i,
-          ''
-        )
-        .trim();
-      store.sermon.runningSummary = cleanedRunning
-        ? cleanedRunning.charAt(0).toUpperCase() + cleanedRunning.slice(1)
-        : '';
-    }
     store.sermon.lastAgent3RunAt = analysis.analyzedAt || nowIso;
     store.sermon.lastAnalyzedLineCount = analysis.lineCountAnalyzed;
     const intervalMin =
@@ -446,21 +592,8 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
       intervalMin > 0 ? new Date(Date.now() + intervalMin * 60_000).toISOString() : null;
     agentEventBus.updateAgent('agent3_sermon', { nextRunAt: store.sermon.nextAgent3RunAt });
 
-    if (analysis.punchlines && analysis.punchlines.length > 0) {
-      if (!Array.isArray(store.sermon.punchlines)) store.sermon.punchlines = [];
-      const existingPunchTexts = store.sermon.punchlines.map((p) => p.exactQuote);
-      for (const pl of analysis.punchlines) {
-        if (!pl.exactQuote || isNearDuplicateText(pl.exactQuote, existingPunchTexts)) continue;
-        existingPunchTexts.unshift(pl.exactQuote);
-        store.sermon.punchlines.unshift(pl);
-        changedAnything = true;
-      }
-      if (store.sermon.punchlines.length > 30) {
-        store.sermon.punchlines = store.sermon.punchlines.slice(0, 30);
-      }
-    }
-
-    if (analysis.draftedAnnouncements.length > 0) {
+    // Strict Mode Separation: Zero announcement callouts or drafts while Sermon Mode is active
+    if (!inSermonMode && analysis.draftedAnnouncements.length > 0) {
       const existingCheck = store.announcements.flatMap((a) => [
         a.title,
         a.summary,
@@ -471,24 +604,17 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
         if (isNearDuplicateText(probe, existingCheck)) continue;
         existingCheck.push(probe);
         store.announcements.unshift(ann);
-        const annSlide: ProjectionSlide = {
-          id: `slide-ann-${ann.id}`,
-          type: 'announcement',
-          title: ann.broadcastTitle || ann.title,
-          body: ann.draftCopy || ann.summary,
-          subtitle: `${ann.dateText} · ${ann.timeText} · ${ann.venue}`,
-          metadataLine: `${store.serviceState.churchName} · ${ann.targetGroup}${ann.isImplicit ? ' · Contextual Draft' : ''}`,
-          themeId: 'theme-broadcast-clean',
-          verifiedSource: ann.isImplicit
-            ? 'Agent 3 Contextual Announcement'
-            : 'Church Announcement AI',
-          confidence: ann.confidence ?? 0.88,
-          timestamp: ann.createdAt,
-        };
+        const annSlide = buildAnnouncementCardSlide(
+          ann,
+          store.serviceState.churchName,
+          ann.isImplicit ? 'Agent 3 Contextual Announcement' : 'Church Announcement AI'
+        );
         engine.enqueueSuggestion(annSlide);
-        // Only auto-stage announcements if announcementPolicy allows approved auto-projection
         const annPolicy = store.serviceState.announcementPolicy || 'approval_required';
-        if (annPolicy === 'approved_auto_project' && ann.status === 'approved') {
+        if (
+          (annPolicy === 'approved_auto_project' && ann.status === 'approved') ||
+          store.serviceState.activeListeningMode === 'announcements'
+        ) {
           newestAutoStageCandidate = annSlide;
         }
         changedAnything = true;
@@ -498,16 +624,19 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
       }
     }
 
-    // Automatically load freshly generated Summary / Key Point to Live Stage in Autonomous mode
-    // ONLY when scripture isn't locked/paused and no active Bible reading is in progress
+    const candidateIsAnnouncement = newestAutoStageCandidate?.type === 'announcement';
     const allowAutoStage =
       opts.allowAutoStage !== false &&
       store.serviceState.autonomyMode === 'autonomous' &&
-      !store.serviceState.scriptureLocked &&
-      !store.serviceState.autoScripturePaused &&
-      store.serviceState.autoKeyPointBroadcastEnabled !== false &&
-      !NON_KEYPOINT_STAGES.has(store.serviceState.currentStage) &&
-      !store.serviceState.singingDetected;
+      !store.serviceState.displayFrozen &&
+      !store.serviceState.activeHymnLocked &&
+      !store.serviceState.singingDetected &&
+      (candidateIsAnnouncement
+        ? !inSermonMode && store.serviceState.autoBroadcastAnnouncements !== false
+        : inSermonMode &&
+          !store.serviceState.scriptureLocked &&
+          !store.serviceState.autoScripturePaused &&
+          store.serviceState.autoKeyPointBroadcastEnabled !== false);
 
     if (allowAutoStage && newestAutoStageCandidate) {
       const nowMs = Date.now();
@@ -709,6 +838,190 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
     }
   }
 
+  function lockActiveHymn(song: SongRecord, reason: string) {
+    const s = engine.getStore().serviceState;
+    s.activeHymnLocked = true;
+    s.lockedHymnId = song.id;
+    s.lockedHymnTitle = song.hymnNumber ? `#${song.hymnNumber} ${song.title}` : song.title;
+    s.lockedHymnReason = reason;
+    liveTickVersion++;
+  }
+
+  function unlockActiveHymn() {
+    const s = engine.getStore().serviceState;
+    lastSpokenHymnalContext = { edition: null, atMs: 0 };
+    if (!s.activeHymnLocked && !s.lockedHymnId) return;
+    s.activeHymnLocked = false;
+    s.lockedHymnId = null;
+    s.lockedHymnTitle = null;
+    s.lockedHymnReason = null;
+    liveTickVersion++;
+  }
+
+  function buildAnnouncementCardSlide(
+    ann: AnnouncementItem,
+    churchName: string,
+    verifiedSource = 'Live Announcement Card'
+  ): ProjectionSlide {
+    const detailParts = [
+      ann.dateText && ann.dateText !== 'Upcoming' ? ann.dateText : ann.dateText || '',
+      ann.timeText && ann.timeText !== 'TBA' ? ann.timeText : '',
+      ann.venue || '',
+    ].filter(Boolean);
+    return {
+      id: `slide-ann-${ann.id}-${Date.now()}`,
+      type: 'announcement',
+      title: ann.broadcastTitle || ann.title,
+      body: ann.draftCopy || ann.summary,
+      subtitle: detailParts.join(' · ') || 'Upcoming · Main Sanctuary',
+      metadataLine: [churchName, ann.targetGroup].filter(Boolean).join(' · '),
+      themeId: 'theme-sermon',
+      verifiedSource,
+      confidence: ann.confidence ?? 0.94,
+      timestamp: new Date().toISOString(),
+    };
+  }
+
+  function buildAnnouncementRecapSlide(
+    announcements: AnnouncementItem[],
+    churchName: string
+  ): ProjectionSlide | null {
+    const active = (announcements || []).filter((a) => a.status !== 'archived');
+    if (active.length === 0) return null;
+    const top = active.slice(0, 5);
+    const lines = top.map((ann, idx) => {
+      const whenParts = [
+        ann.dateText && ann.dateText !== 'Upcoming' ? ann.dateText : '',
+        ann.timeText && ann.timeText !== 'TBA' ? ann.timeText : '',
+      ].filter(Boolean);
+      const wherePart = ann.venue && ann.venue !== 'Main Sanctuary' ? ann.venue : ann.venue || '';
+      const meta = [whenParts.join(', '), wherePart].filter(Boolean).join(' · ');
+      return `${idx + 1}. ${ann.broadcastTitle || ann.title}${meta ? ` — ${meta}` : ''}`;
+    });
+    return {
+      id: `slide-ann-recap-${Date.now()}`,
+      type: 'announcement',
+      title: 'Announcement Summary',
+      body: lines.join('\n'),
+      subtitle: `${active.length} Active Notice${active.length === 1 ? '' : 's'} · ${churchName}`,
+      metadataLine: 'Periodic Announcement Recap',
+      themeId: 'theme-sermon',
+      verifiedSource: 'Periodic Announcement Recap',
+      confidence: 0.96,
+      timestamp: new Date().toISOString(),
+    };
+  }
+
+  function broadcastAnnouncementRecap(forceLive = true) {
+    const store = engine.getStore();
+    const s = store.serviceState;
+    if (computeSermonModeActive(s)) {
+      return {
+        ok: false as const,
+        status: 409,
+        error: 'Announcements are disabled while Sermon Mode is active.',
+      };
+    }
+    const recapSlide = buildAnnouncementRecapSlide(store.announcements, s.churchName);
+    if (!recapSlide) {
+      return {
+        ok: false as const,
+        status: 404,
+        error: 'No active announcements available for recap.',
+      };
+    }
+    const nowIso = new Date().toISOString();
+    if (forceLive) {
+      engine.applySlideToPreviewOrLive(recapSlide, true);
+      notifyStageStateChanged();
+    } else {
+      s.previewSlide = recapSlide;
+      engine.enqueueSuggestion(recapSlide);
+    }
+    s.lastAnnouncementRecapAt = nowIso;
+    s.lastAnnouncementBroadcastAt = nowIso;
+    liveTickVersion++;
+    engine.persist();
+    return {
+      ok: true as const,
+      slide: recapSlide,
+      announcements: store.announcements,
+      serviceState: engine.getState(),
+    };
+  }
+
+  function handleSermonModeBoundaryTransition(wasSermon: boolean, nowSermon: boolean) {
+    if (wasSermon === nowSermon) return;
+    const store = engine.getStore();
+    const s = store.serviceState;
+    const nowIso = new Date().toISOString();
+
+    if (!wasSermon && nowSermon) {
+      // Entering Sermon Mode: guarantee ZERO announcement callouts or summary lists remain queued or displayed
+      s.queuedSuggestions = s.queuedSuggestions.filter((item) => item.type !== 'announcement');
+      if (s.previewSlide?.type === 'announcement') {
+        s.previewSlide = s.liveSlide?.type !== 'announcement'
+          ? s.liveSlide
+          : {
+              id: `slide-sermon-cover-${Date.now()}`,
+              type: 'welcome',
+              title: store.sermon.title || s.serviceTitle || 'Sermon',
+              body: store.sermon.speaker || s.churchName,
+              subtitle: s.churchName,
+              themeId: 'theme-sermon',
+              verifiedSource: 'Sermon Mode Active',
+              timestamp: nowIso,
+            };
+      }
+      if (s.liveSlide?.type === 'announcement') {
+        engine.applySlideToPreviewOrLive(
+          {
+            id: `slide-sermon-cover-${Date.now()}`,
+            type: 'welcome',
+            title: store.sermon.title || s.serviceTitle || 'Sermon',
+            body: store.sermon.speaker || s.churchName,
+            subtitle: s.churchName,
+            themeId: 'theme-sermon',
+            verifiedSource: 'Sermon Mode Active',
+            timestamp: nowIso,
+          },
+          true
+        );
+        notifyStageStateChanged();
+      }
+      liveTickVersion++;
+      return;
+    }
+
+    if (wasSermon && !nowSermon) {
+      // Leaving Sermon Mode: clear sermon insights from queue & automatically re-enable announcements + surface recap
+      s.queuedSuggestions = s.queuedSuggestions.filter(
+        (item) => item.type !== 'key_point' && item.type !== 'quotation' && item.type !== 'sermon_recap'
+      );
+      const recapSlide = buildAnnouncementRecapSlide(store.announcements, s.churchName);
+      if (recapSlide) {
+        engine.enqueueSuggestion(recapSlide);
+        s.previewSlide = recapSlide;
+        if (
+          s.autonomyMode === 'autonomous' &&
+          !s.displayFrozen &&
+          !s.activeHymnLocked &&
+          !s.singingDetected &&
+          s.autoBroadcastAnnouncements !== false &&
+          s.activeListeningMode !== 'song' &&
+          s.activeListeningMode !== 'hymn' &&
+          s.activeListeningMode !== 'prayer'
+        ) {
+          engine.applySlideToPreviewOrLive(recapSlide, true);
+          s.lastAnnouncementRecapAt = nowIso;
+          s.lastAnnouncementBroadcastAt = nowIso;
+          notifyStageStateChanged();
+        }
+      }
+      liveTickVersion++;
+    }
+  }
+
   function setListeningMode(
     mode: ListeningMode,
     reason: string | null,
@@ -717,6 +1030,7 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
   ) {
     const store = engine.getStore();
     const s = store.serviceState;
+    const wasSermon = computeSermonModeActive(s);
     const prev = s.activeListeningMode || 'auto';
     if (prev !== mode) {
       s.activeListeningMode = mode;
@@ -733,7 +1047,9 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
       const intervalMin = Math.min(10, Math.max(1, Number(s.keyPointBroadcastIntervalMin) || 5));
       s.nextKeyPointBroadcastAt = new Date(Date.now() + intervalMin * 60_000).toISOString();
     }
-    s.sermonModeActive = computeSermonModeActive(s);
+    const nowSermon = computeSermonModeActive(s);
+    s.sermonModeActive = nowSermon;
+    handleSermonModeBoundaryTransition(wasSermon, nowSermon);
   }
 
   async function executeKeyPointBroadcast(opts: { forceManual?: boolean }) {
@@ -742,6 +1058,13 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
     }
     const store = engine.getStore();
     const s = store.serviceState;
+    if (!computeSermonModeActive(s)) {
+      return {
+        ok: false as const,
+        status: 409,
+        error: 'Key points, punchlines, and sermon summaries are enabled exclusively during Sermon Mode.',
+      };
+    }
     keyPointBroadcastInFlight = true;
     try {
       const excludeTexts = [
@@ -847,10 +1170,7 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
   }
 
   function isKeyPointModeAllowed(s: ServiceState): boolean {
-    const mode = s.activeListeningMode || 'auto';
-    if (mode === 'sermon') return true;
-    if (mode === 'auto' && !NON_KEYPOINT_STAGES.has(s.currentStage)) return true;
-    return false;
+    return computeSermonModeActive(s) && !s.singingDetected;
   }
 
   function releaseAutoSongModeIfExpired(nowMs: number, maxAgeMs: number): boolean {
@@ -963,6 +1283,13 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
   function broadcastNextAnnouncement() {
     const store = engine.getStore();
     const s = store.serviceState;
+    if (computeSermonModeActive(s)) {
+      return {
+        ok: false as const,
+        status: 409,
+        error: 'Announcements are disabled while Sermon Mode is active.',
+      };
+    }
     const active = (store.announcements || []).filter((a) => a.status !== 'archived');
     if (active.length === 0) {
       return { ok: false as const, status: 404, error: 'No announcements available to broadcast.' };
@@ -973,19 +1300,9 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
       active[active.length - 1];
     target.status = 'projected';
     const nowIso = new Date().toISOString();
-    const slide: ProjectionSlide = {
-      id: `slide-ann-${target.id}-${Date.now()}`,
-      type: 'announcement',
-      title: target.title,
-      body: target.summary,
-      subtitle: `${target.dateText} · ${target.timeText} · ${target.venue}`,
-      metadataLine: `${s.churchName} · ${target.targetGroup}`,
-      themeId: 'theme-broadcast-clean',
-      verifiedSource: 'Church Announcement',
-      confidence: 0.96,
-      timestamp: nowIso,
-    };
+    const slide = buildAnnouncementCardSlide(target, s.churchName, 'Church Announcement');
     engine.applySlideToPreviewOrLive(slide, true);
+    notifyStageStateChanged();
     s.lastAnnouncementBroadcastAt = nowIso;
     liveTickVersion++;
     engine.persist();
@@ -2252,14 +2569,24 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
       raw.template === 'announcement' ||
       raw.template === 'pastor_quote' ||
       raw.template === 'photo' ||
-      raw.template === 'welcome'
+      raw.template === 'welcome' ||
+      raw.template === 'custom'
         ? raw.template
         : base.template;
+
+    const presetKey =
+      raw.presetKey === 'prayer_session' ||
+      raw.presetKey === 'choir_selection' ||
+      raw.presetKey === 'praise_worship' ||
+      raw.presetKey === 'announcements'
+        ? raw.presetKey
+        : base.presetKey;
 
     return {
       ...base,
       name: str(raw.name, base.name, 100).trim() || base.name,
       template,
+      presetKey,
       kicker: str(raw.kicker, base.kicker, 120),
       title: str(raw.title, base.title, 400),
       body: str(raw.body, base.body, 2500),
@@ -2273,6 +2600,12 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
             ? raw.backgroundImageUrl
             : undefined
           : base.backgroundImageUrl,
+      backgroundVideoUrl:
+        'backgroundVideoUrl' in raw
+          ? isSafeVideoUrl(raw.backgroundVideoUrl)
+            ? raw.backgroundVideoUrl
+            : undefined
+          : base.backgroundVideoUrl,
       backgroundColor:
         'backgroundColor' in raw
           ? raw.backgroundColor
@@ -2358,6 +2691,7 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
     if (clean.customLayout) {
       const l = { ...clean.customLayout };
       l.backgroundImageUrl = isSafeMediaUrl(l.backgroundImageUrl) ? l.backgroundImageUrl : undefined;
+      l.backgroundVideoUrl = isSafeVideoUrl(l.backgroundVideoUrl) ? l.backgroundVideoUrl : undefined;
       l.logoUrl = isSafeMediaUrl(l.logoUrl) ? l.logoUrl : undefined;
       l.portraitUrl = isSafeMediaUrl(l.portraitUrl) ? l.portraitUrl : undefined;
       if (l.backgroundColor) l.backgroundColor = sanitizeHexColor(l.backgroundColor, '#0B0D11');
@@ -2380,6 +2714,7 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
       songs: songStore.getFeaturedSongs(150),
       totalSongCount: songStore.getTotalCount(),
       hymnalEditions: songStore.getEditions(),
+      uploadedHymnals: songStore.getUploadedHymnals(),
       bibleTranslations: bibleStore.getTranslations(),
       bibleCatalog: bibleStore.getTranslationCatalog(),
       bibleBooks: bibleStore.getBooks(),
@@ -2505,6 +2840,7 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
       primaryOfflineSttModelId,
       secondaryOfflineSttModelId,
       scriptureLocked,
+      activeHymnLocked,
       autoScripturePaused,
       agent3IntervalMin,
       announcementPolicy,
@@ -2558,6 +2894,7 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
       primaryOfflineSttModelId?: string;
       secondaryOfflineSttModelId?: string;
       scriptureLocked?: boolean;
+      activeHymnLocked?: boolean;
       autoScripturePaused?: boolean;
       agent3IntervalMin?: 0 | 3 | 5 | 10;
       announcementPolicy?: AnnouncementAutomationPolicy;
@@ -2565,6 +2902,7 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
     };
 
     const s = store.serviceState;
+    const wasSermonMode = computeSermonModeActive(s);
     if (autonomyMode) s.autonomyMode = autonomyMode;
     if (engineMode) s.engineMode = engineMode;
     if (activeChannel) s.activeChannel = activeChannel;
@@ -2615,6 +2953,14 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
       s.scriptureLocked = scriptureLocked;
       liveTickVersion++;
     }
+    if (typeof activeHymnLocked === 'boolean') {
+      if (!activeHymnLocked) {
+        unlockActiveHymn();
+      } else {
+        s.activeHymnLocked = true;
+        liveTickVersion++;
+      }
+    }
     if (typeof autoScripturePaused === 'boolean') {
       s.autoScripturePaused = autoScripturePaused;
       liveTickVersion++;
@@ -2660,6 +3006,7 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
     }
     if (sermonModeManual === 'auto' || sermonModeManual === 'on' || sermonModeManual === 'off') {
       s.sermonModeManual = sermonModeManual;
+      if (sermonModeManual === 'on') unlockActiveHymn();
       liveTickVersion++;
     }
     if (typeof autoDetectTranslation === 'boolean') {
@@ -2675,11 +3022,18 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
     }
     const validListeningModes: ListeningMode[] = ['auto', 'sermon', 'prayer', 'song', 'hymn', 'announcements'];
     if (activeListeningMode && validListeningModes.includes(activeListeningMode)) {
+      if (activeListeningMode !== s.activeListeningMode) {
+        // Manual mode switch always releases the active hymn lock
+        unlockActiveHymn();
+      }
       setListeningMode(
         activeListeningMode,
         activeListeningMode === 'auto' ? 'Automatic service detection' : 'Selected by operator'
       );
     }
+    const nowSermonMode = computeSermonModeActive(s);
+    s.sermonModeActive = nowSermonMode;
+    handleSermonModeBoundaryTransition(wasSermonMode, nowSermonMode);
     if (typeof autoKeyPointBroadcastEnabled === 'boolean') {
       s.autoKeyPointBroadcastEnabled = autoKeyPointBroadcastEnabled;
       if (autoKeyPointBroadcastEnabled && !s.nextKeyPointBroadcastAt) {
@@ -3451,7 +3805,10 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
     if (!Array.isArray(store.preparedSlides)) store.preparedSlides = [];
     const body = (req.body || {}) as Partial<PreparedSlide>;
     const template: SlideTemplateType =
-      body.template === 'pastor_quote' || body.template === 'photo' || body.template === 'welcome'
+      body.template === 'pastor_quote' ||
+      body.template === 'photo' ||
+      body.template === 'welcome' ||
+      body.template === 'custom'
         ? body.template
         : 'announcement';
     const base = createDefaultPreparedSlide(
@@ -3920,6 +4277,16 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
     const s = engine.getState();
     if (!slide) {
       engine.promotePreviewToLive();
+      const liveNow = engine.getState().liveSlide;
+      if (liveNow.type === 'hymn' || liveNow.type === 'lyric') {
+        const song = liveNow.songId ? songStore.getSongById(liveNow.songId) : null;
+        if (song) {
+          lockActiveHymn(song, 'Loaded manually by operator');
+        }
+      } else {
+        unlockActiveHymn();
+      }
+      engine.persist();
       notifyStageStateChanged();
     } else {
       const safeSlide = sanitizeProjectionSlide(slide);
@@ -3927,6 +4294,14 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
         s.previewSlide = safeSlide;
         engine.persist();
       } else {
+        if (safeSlide.type === 'hymn' || safeSlide.type === 'lyric') {
+          const song = safeSlide.songId ? songStore.getSongById(safeSlide.songId) : null;
+          if (song) {
+            lockActiveHymn(song, 'Loaded manually by operator');
+          }
+        } else {
+          unlockActiveHymn();
+        }
         engine.applySlideToPreviewOrLive(safeSlide, true);
         notifyStageStateChanged();
       }
@@ -4194,8 +4569,13 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
     // Expire stale singing flag so a missed stop signal cannot trap the app in Song mode
     releaseAutoSongModeIfExpired(Date.now(), 20_000);
 
+    const hymnLocked = Boolean(
+      store.serviceState.activeHymnLocked && store.serviceState.lockedHymnId
+    );
+
     // Automatic listening mode switching (sermon / prayer / song / hymn / announcements)
-    if (store.serviceState.autoModeSwitchingEnabled !== false) {
+    // Never auto-switch away while an active hymn is hard-locked
+    if (store.serviceState.autoModeSwitchingEnabled !== false && !hymnLocked) {
       const modeHit = detectListeningModeFromText(
         text,
         store.serviceState.activeListeningMode || 'auto',
@@ -4228,16 +4608,62 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
     }
 
     // Fast deterministic stage hints
-    if (/\b(open your bibles?|turn (?:your bibles? )?to)\b/i.test(lowerText)) {
-      engine.proposeStageTransition('Scripture reading', 0.88, activeChannel, null);
-    } else if (explicitHymnal) {
-      engine.proposeStageTransition('Congregational hymns', 0.88, activeChannel, null);
-    } else if (/\b(take our offering|time for offering|tithes? and offering)\b/i.test(lowerText)) {
-      engine.proposeStageTransition('Offering', 0.88, activeChannel, null);
-    } else if (/\b(share the grace|may the grace|benediction)\b/i.test(lowerText)) {
-      engine.proposeStageTransition('Benediction', 0.88, activeChannel, null);
-    } else if (/\b(give your life to christ|altar call|come forward for prayer)\b/i.test(lowerText)) {
-      engine.proposeStageTransition('Altar call', 0.88, activeChannel, null);
+    if (!hymnLocked) {
+      if (/\b(open your bibles?|turn (?:your bibles? )?to)\b/i.test(lowerText)) {
+        engine.proposeStageTransition('Scripture reading', 0.88, activeChannel, null);
+      } else if (explicitHymnal) {
+        engine.proposeStageTransition('Congregational hymns', 0.88, activeChannel, null);
+      } else if (/\b(take our offering|time for offering|tithes? and offering)\b/i.test(lowerText)) {
+        engine.proposeStageTransition('Offering', 0.88, activeChannel, null);
+      } else if (/\b(share the grace|may the grace|benediction)\b/i.test(lowerText)) {
+        engine.proposeStageTransition('Benediction', 0.88, activeChannel, null);
+      } else if (/\b(give your life to christ|altar call|come forward for prayer)\b/i.test(lowerText)) {
+        engine.proposeStageTransition('Altar call', 0.88, activeChannel, null);
+      }
+    }
+
+    // Context-aware automatic service transition to built-in Prepared Slides
+    // (Prayer Session, Choir Selection, Praise and Worship, Announcements) with Noise & False-Trigger Guard
+    if (
+      !hymnLocked &&
+      !directParsedRef &&
+      !explicitHymnal &&
+      store.serviceState.autoModeSwitchingEnabled !== false &&
+      store.serviceState.autonomyMode !== 'manual'
+    ) {
+      const presetCue = detectServicePresetTransitionCue(text);
+      const nowMs = Date.now();
+      const presetCooldownOk =
+        presetCue &&
+        (presetCue.presetKey !== lastAutoServicePresetKey || nowMs - lastAutoServicePresetAtMs > 25_000) &&
+        nowMs - lastAutoServicePresetAtMs > 12_000;
+      const activeHymnProtected =
+        (store.serviceState.liveSlide.type === 'hymn' || store.serviceState.liveSlide.type === 'lyric') &&
+        Boolean(store.serviceState.singingDetected);
+      if (presetCue && presetCooldownOk && (!activeHymnProtected || presetCue.confidence >= 0.94)) {
+        const matchedPrepared = (store.preparedSlides || []).find(
+          (ps) =>
+            ps.presetKey === presetCue.presetKey ||
+            ps.name.trim().toLowerCase() === presetCue.label.toLowerCase()
+        );
+        if (matchedPrepared) {
+          setListeningMode(presetCue.mode, `Service transition: ${presetCue.label}`, presetCue.stage, activeChannel);
+          const presetSlide = preparedSlideToProjectionSlide(
+            matchedPrepared,
+            store.serviceState.churchName,
+            store.serviceState.churchLogoUrl
+          );
+          presetSlide.confidence = presetCue.confidence;
+          presetSlide.verifiedSource = `Auto Service Transition (${presetCue.label})`;
+          const shouldAutoProjectPreset =
+            store.serviceState.autonomyMode === 'autonomous' && !store.serviceState.displayFrozen;
+          engine.applySlideToPreviewOrLive(presetSlide, shouldAutoProjectPreset);
+          lastAutoServicePresetAtMs = nowMs;
+          lastAutoServicePresetKey = presetCue.presetKey;
+          liveTickVersion++;
+          entry.detectedIntent = `Service Transition: ${presetCue.label}`;
+        }
+      }
     }
 
     const channelTranscripts = store.transcripts.filter((t) => t.channel === activeChannel);
@@ -4255,19 +4681,16 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
     const preferredHymnalEdition =
       songStore.detectHymnalEdition(text) ||
       (recentHymnalContext ? lastSpokenHymnalContext.edition : null);
-    // Allow hymnal lookup when explicit hymnal keywords were spoken, Hymns listening mode is active,
-    // or a hymnal book was just announced in the previous turn.
-    const rawDirectHymn =
-      allowHymnalLookup && !directParsedRef
+    // Tier 1 Spoken Cue Trigger: works uniformly across ALL hymnals for "congregational hymn",
+    // <hymnal> + <number>, or <hymn title> + <number>. Ignored completely when a hymn is locked.
+    const hasPotentialTitleWithNumber = /\b\d{1,4}\b/.test(text) && !/\b(?:chapter|verse|vs\.?)\b/i.test(lowerText);
+    const directSpokenHymn =
+      !hymnLocked && (allowHymnalLookup || hasPotentialTitleWithNumber) && !directParsedRef
         ? songStore.findHymnBySpokenInstruction(text, {
             allowBareNumber: hymnModeActive || recentHymnalContext,
             preferredEdition: preferredHymnalEdition,
             hymnModeActive: hymnModeActive || recentHymnalContext,
           })
-        : null;
-    const directSpokenHymn =
-      rawDirectHymn && (allowHymnalLookup || rawDirectHymn.song.category !== 'hymn')
-        ? rawDirectHymn
         : null;
 
     const isRelativeHymnNav =
@@ -4275,7 +4698,7 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
       !directParsedRef &&
       (store.serviceState.liveSlide.type === 'hymn' || store.serviceState.liveSlide.type === 'lyric') &&
       Boolean(store.serviceState.lyricSync.songId) &&
-      /\b(?:next\s+(?:stanza|verse|slide)|previous\s+(?:stanza|verse|slide)|go\s+(?:back\s+)?to\s+(?:the\s+)?(?:chorus|refrain|bridge|stanza|verse)|(?:first|second|third|fourth|fifth|last|final)\s+(?:stanza|verse)|(?:stanza|verse)\s+(?:\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten)|^(?:the\s+)?(?:refrain|chorus|bridge)$)\b/i.test(
+      /\b(?:next\s+(?:line|stanza|verse|slide)|previous\s+(?:line|stanza|verse|slide)|go\s+(?:back\s+)?to\s+(?:the\s+)?(?:chorus|refrain|bridge|stanza|verse)|(?:first|second|third|fourth|fifth|last|final)\s+(?:stanza|verse)|(?:stanza|verse)\s+(?:\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten)|^(?:the\s+)?(?:refrain|chorus|bridge)$)\b/i.test(
         lowerTrimmed
       );
 
@@ -4311,9 +4734,9 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
       }
     }
 
-    // Allow split-chunk hymnal cues for BOTH numbers AND titles
-    // (e.g. "Open Sacred Songs and Solos" followed by "120" OR "Amazing Grace")
+    // Allow split-chunk hymnal cues for BOTH numbers AND titles across all hymnals (ignored while locked)
     const allowRollingHymn =
+      !hymnLocked &&
       !directSpokenHymn &&
       !directParsedRef &&
       !isRelativeHymnNav &&
@@ -4329,7 +4752,7 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
         })
       : null;
 
-    // 1. Immediate Deterministic Hymnal Cue & Worship Lyric Sync
+    // 1. Two-Tier Hymn Detection Engine (Spoken Cue Trigger + 80% Live Singing Match + Hard Lock)
     const spokenHymn =
       directSpokenHymn ||
       (rollingSpokenHymn &&
@@ -4340,8 +4763,7 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
         ? rollingSpokenHymn
         : null);
 
-    // Focus listening on sermons, Bible references & quotations; unlock worship/hymn lyrics
-    // when in Song/Hymn listening mode, active acoustic singing is heard, or on a worship channel.
+    // Tier 2: Active singing unlocks full-database hymn & song lyric matching at >= 80% threshold
     const isExplicitWorshipSinging =
       store.serviceState.activeListeningMode === 'song' ||
       hymnModeActive ||
@@ -4352,42 +4774,55 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
         ));
 
     const shouldSkipLyricAlign =
+      hymnLocked ||
       isRelativeHymnNav ||
       isRelativeScriptureNav ||
       Boolean(directParsedRef) ||
       Boolean(spokenHymn) ||
-      (!allowHymnalLookup && !isExplicitWorshipSinging) ||
-      (directQuoteMatches.length > 0 && directQuoteMatches[0].score >= 0.58);
+      !isExplicitWorshipSinging ||
+      (directQuoteMatches.length > 0 && directQuoteMatches[0].score >= 0.72);
 
-    const rawLyricSync = shouldSkipLyricAlign
+    let lyricSyncResult = shouldSkipLyricAlign
       ? null
       : songStore.alignLiveLyrics(
           text,
           store.serviceState.lyricSync.songId,
           store.serviceState.lyricSync.sectionId
         );
-    // Allow hymnal lyrics whenever explicit hymnal keywords, Hymns mode, or recent hymnal context are active
-    const lyricSyncResult =
-      rawLyricSync && (allowHymnalLookup || rawLyricSync.song.category !== 'hymn')
-        ? rawLyricSync
-        : null;
+    // Also evaluate rolling 2-line singing window if single chunk didn't yet cross 80%
+    if (
+      !shouldSkipLyricAlign &&
+      (!lyricSyncResult || lyricSyncResult.confidence < 0.8) &&
+      lastTwoWindowText.length > text.length + 6
+    ) {
+      const windowSync = songStore.alignLiveLyrics(
+        lastTwoWindowText,
+        store.serviceState.lyricSync.songId,
+        store.serviceState.lyricSync.sectionId
+      );
+      if (windowSync && (!lyricSyncResult || windowSync.confidence > lyricSyncResult.confidence)) {
+        lyricSyncResult = windowSync;
+      }
+    }
 
-    const minLyricConfidence = isExplicitWorshipSinging ? 0.62 : 0.78;
+    // Strict 80% singing match threshold to automatically load a hymn/song onto the display
+    const SINGING_MATCH_THRESHOLD = 0.8;
     const validLyricSync =
-      lyricSyncResult && lyricSyncResult.confidence >= minLyricConfidence ? lyricSyncResult : null;
+      lyricSyncResult && lyricSyncResult.confidence >= SINGING_MATCH_THRESHOLD
+        ? lyricSyncResult
+        : null;
 
     const preferSpokenHymn =
       Boolean(spokenHymn) &&
       (spokenHymn!.matchReason === 'number' ||
         spokenHymn!.matchReason === 'hymnal_title' ||
         spokenHymn!.matchReason === 'title_cue' ||
-        (spokenHymn!.matchReason === 'title_exact' && allowHymnalLookup) ||
+        spokenHymn!.matchReason === 'title_exact' ||
         spokenHymn!.requestedSectionIndex !== undefined ||
-        !validLyricSync ||
-        validLyricSync.confidence < 0.78);
+        !validLyricSync);
 
     let activeSongAction: Record<string, unknown> | null = null;
-    if (spokenHymn && preferSpokenHymn) {
+    if (!hymnLocked && spokenHymn && preferSpokenHymn) {
       const targetIdx = Math.min(
         spokenHymn.song.sections.length - 1,
         Math.max(0, spokenHymn.requestedSectionIndex ?? 0)
@@ -4416,8 +4851,11 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
         setListeningMode('hymn', `Hymn detected: ${spokenHymn.song.title}`, 'Congregational hymns', activeChannel);
       }
 
-      const shouldProject = store.serviceState.autonomyMode === 'autonomous';
+      const shouldProject =
+        store.serviceState.autonomyMode === 'autonomous' && !store.serviceState.displayFrozen;
       engine.applySlideToPreviewOrLive(slide, shouldProject);
+      // Hard Screen Lock: the instant a hymn is loaded via spoken cue, lock it until operator manually overrides
+      lockActiveHymn(spokenHymn.song, 'Spoken cue trigger');
       if (shouldProject && nextSection) {
         store.serviceState.previewSlide = buildSongSectionSlide(
           spokenHymn.song,
@@ -4427,54 +4865,67 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
         );
       }
       liveTickVersion++;
-      entry.detectedIntent = `Hymnal Cue: ${spokenHymn.song.title} (${targetSection.label})`;
+      entry.detectedIntent = `Hymnal Cue (Locked): ${spokenHymn.song.title} (${targetSection.label})`;
       activeSongAction = {
         songTitle: spokenHymn.song.title,
         section: targetSection.label,
         confidence: 0.96,
+        locked: true,
       };
-    } else if (lyricSyncResult && lyricSyncResult.confidence >= minLyricConfidence) {
+    } else if (!hymnLocked && validLyricSync) {
       const ls = store.serviceState.lyricSync;
       const isRepeatSection =
-        ls.songId === lyricSyncResult.song.id &&
-        ls.sectionId === lyricSyncResult.section.id;
-      const isMedleySwitch = Boolean(ls.songId && ls.songId !== lyricSyncResult.song.id);
+        ls.songId === validLyricSync.song.id &&
+        ls.sectionId === validLyricSync.section.id;
+      const isMedleySwitch = Boolean(ls.songId && ls.songId !== validLyricSync.song.id);
 
-      ls.songId = lyricSyncResult.song.id;
-      ls.songTitle = lyricSyncResult.song.title;
-      ls.sectionId = lyricSyncResult.section.id;
-      ls.sectionLabel = lyricSyncResult.section.label;
-      ls.lineIndex = lyricSyncResult.lineIndex;
-      ls.nextLineText = lyricSyncResult.nextLineText;
-      ls.confidence = lyricSyncResult.confidence;
+      ls.songId = validLyricSync.song.id;
+      ls.songTitle = validLyricSync.song.title;
+      ls.sectionId = validLyricSync.section.id;
+      ls.sectionLabel = validLyricSync.section.label;
+      ls.lineIndex = validLyricSync.lineIndex;
+      ls.nextLineText = validLyricSync.nextLineText;
+      ls.confidence = validLyricSync.confidence;
       ls.repetitionCount = isRepeatSection ? ls.repetitionCount + 1 : 1;
-      ls.matchedTokens = lyricSyncResult.matchedTokens;
+      ls.matchedTokens = validLyricSync.matchedTokens;
       ls.isSpontaneousOrMedley = isMedleySwitch;
-      if (!ls.songHistoryIds.includes(lyricSyncResult.song.id)) {
-        ls.songHistoryIds.push(lyricSyncResult.song.id);
+      if (!ls.songHistoryIds.includes(validLyricSync.song.id)) {
+        ls.songHistoryIds.push(validLyricSync.song.id);
       }
 
       const slide = buildSongSectionSlide(
-        lyricSyncResult.song,
-        lyricSyncResult.section,
-        lyricSyncResult.lineIndex,
-        lyricSyncResult.nextLineText
+        validLyricSync.song,
+        validLyricSync.section,
+        validLyricSync.lineIndex,
+        validLyricSync.nextLineText
       );
-      slide.confidence = lyricSyncResult.confidence;
-      const autoProjectHymnLyric =
-        store.serviceState.autonomyMode === 'autonomous' &&
-        lyricSyncResult.song.category === 'hymn' &&
-        allowHymnalLookup &&
-        lyricSyncResult.confidence >= 0.72;
-      engine.applySlideToPreviewOrLive(slide, autoProjectHymnLyric);
-      if (autoProjectHymnLyric) {
-        const curSecIdx = lyricSyncResult.song.sections.findIndex(
-          (sec) => sec.id === lyricSyncResult.section.id
+      slide.confidence = validLyricSync.confidence;
+
+      if (store.serviceState.autoModeSwitchingEnabled !== false && validLyricSync.song.category === 'hymn') {
+        setListeningMode(
+          'hymn',
+          `Live singing matched (${Math.round(validLyricSync.confidence * 100)}%): ${validLyricSync.song.title}`,
+          'Congregational hymns',
+          activeChannel
         );
-        const nextSec = curSecIdx >= 0 ? lyricSyncResult.song.sections[curSecIdx + 1] || null : null;
+      }
+
+      const autoProjectMatchedHymn =
+        store.serviceState.autonomyMode === 'autonomous' && !store.serviceState.displayFrozen;
+      engine.applySlideToPreviewOrLive(slide, autoProjectMatchedHymn);
+      // Hard Screen Lock: the instant a hymn reaches >=80% singing match and loads, lock it
+      lockActiveHymn(
+        validLyricSync.song,
+        `Live singing match (${Math.round(validLyricSync.confidence * 100)}%)`
+      );
+      if (autoProjectMatchedHymn) {
+        const curSecIdx = validLyricSync.song.sections.findIndex(
+          (sec) => sec.id === validLyricSync.section.id
+        );
+        const nextSec = curSecIdx >= 0 ? validLyricSync.song.sections[curSecIdx + 1] || null : null;
         if (nextSec) {
           store.serviceState.previewSlide = buildSongSectionSlide(
-            lyricSyncResult.song,
+            validLyricSync.song,
             nextSec,
             0,
             nextSec.lines[1] || null
@@ -4483,14 +4934,15 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
       }
       liveTickVersion++;
       entry.detectedIntent =
-        lyricSyncResult.song.category === 'hymn'
-          ? `Hymnal Cue: ${lyricSyncResult.song.title} (${lyricSyncResult.section.label})`
-          : `Lyric Sync: ${lyricSyncResult.song.title} (${lyricSyncResult.section.label})`;
+        validLyricSync.song.category === 'hymn'
+          ? `Live Singing Match (${Math.round(validLyricSync.confidence * 100)}%, Locked): ${validLyricSync.song.title} (${validLyricSync.section.label})`
+          : `Lyric Sync (${Math.round(validLyricSync.confidence * 100)}%, Locked): ${validLyricSync.song.title} (${validLyricSync.section.label})`;
       activeSongAction = {
-        songTitle: lyricSyncResult.song.title,
-        section: lyricSyncResult.section.label,
-        confidence: lyricSyncResult.confidence,
+        songTitle: validLyricSync.song.title,
+        section: validLyricSync.section.label,
+        confidence: validLyricSync.confidence,
         medleyDetected: isMedleySwitch,
+        locked: true,
       };
     }
 
@@ -4619,17 +5071,29 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
       !activeSongAction &&
       (store.serviceState.liveSlide.type === 'hymn' || store.serviceState.liveSlide.type === 'lyric') &&
       store.serviceState.lyricSync.songId &&
-      /\b(?:next\s+(?:stanza|verse|slide)|previous\s+(?:stanza|verse|slide)|go\s+(?:back\s+)?to\s+(?:chorus|refrain|bridge|stanza|verse)|(?:first|second|third|fourth|fifth|last|final)\s+(?:stanza|verse)|(?:stanza|verse)\s+(?:\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten)|refrain|chorus|bridge)\b/i.test(text)
+      /\b(?:next\s+(?:line|stanza|verse|slide)|previous\s+(?:line|stanza|verse|slide)|go\s+(?:back\s+)?to\s+(?:chorus|refrain|bridge|stanza|verse)|(?:first|second|third|fourth|fifth|last|final)\s+(?:stanza|verse)|(?:stanza|verse)\s+(?:\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten)|refrain|chorus|bridge)\b/i.test(text)
     ) {
       const activeSong = songStore.getSongById(store.serviceState.lyricSync.songId);
       if (activeSong && activeSong.sections.length > 0) {
+        const cues = buildChronologicalHymnCues(activeSong, 2);
+        const curCueIdx = findHymnCueIndexForSlide(
+          activeSong,
+          store.serviceState.liveSlide,
+          store.serviceState.lyricSync,
+          2
+        );
         const curIdx = Math.max(
           0,
           activeSong.sections.findIndex((sec) => sec.id === store.serviceState.lyricSync.sectionId)
         );
+        let targetCueIdx: number | null = null;
         let targetIdx = curIdx;
 
-        if (/\b(?:refrain|chorus)\b/i.test(lowerText)) {
+        if (/\b(?:next\s+(?:line|slide))\b/i.test(lowerText)) {
+          targetCueIdx = Math.min(cues.length - 1, curCueIdx + 1);
+        } else if (/\b(?:previous\s+(?:line|slide)|go\s+back)\b/i.test(lowerText) && !/\b(?:stanza|verse|chorus|refrain|bridge)\b/i.test(lowerText)) {
+          targetCueIdx = Math.max(0, curCueIdx - 1);
+        } else if (/\b(?:refrain|chorus)\b/i.test(lowerText)) {
           const idx = activeSong.sections.findIndex(
             (s) => s.type === 'refrain' || s.type === 'chorus' || /refrain|chorus/i.test(s.label)
           );
@@ -4671,27 +5135,31 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
           }
         }
 
-        const targetSec = activeSong.sections[targetIdx];
-        const nextSec = activeSong.sections[targetIdx + 1] || null;
-        const slide = buildSongSectionSlide(
-          activeSong,
-          targetSec,
-          0,
-          targetSec.lines[1] || nextSec?.lines[0] || null
-        );
+        const slide =
+          targetCueIdx !== null && cues.length > 0
+            ? buildChronologicalHymnSlide(activeSong, targetCueIdx, 2)!
+            : buildSongSectionSlide(
+                activeSong,
+                activeSong.sections[targetIdx],
+                0,
+                activeSong.sections[targetIdx].lines[1] || activeSong.sections[targetIdx + 1]?.lines[0] || null
+              );
         slide.confidence = 0.96;
-        store.serviceState.lyricSync.sectionId = targetSec.id;
-        store.serviceState.lyricSync.sectionLabel = targetSec.label;
-        store.serviceState.lyricSync.lineIndex = 0;
-        store.serviceState.lyricSync.nextLineText = nextSec?.lines[0] || null;
+        const resolvedCueIdx = typeof slide.hymnCueIndex === 'number' ? slide.hymnCueIndex : 0;
+        const resolvedCue = cues[resolvedCueIdx];
+        store.serviceState.lyricSync.sectionId = slide.sectionId || activeSong.sections[targetIdx].id;
+        store.serviceState.lyricSync.sectionLabel = resolvedCue?.sectionLabel || activeSong.sections[targetIdx].label;
+        store.serviceState.lyricSync.lineIndex = slide.lineIndex ?? 0;
+        store.serviceState.lyricSync.nextLineText = slide.nextLinePreview || null;
 
         const shouldProject = store.serviceState.autonomyMode === 'autonomous';
         engine.applySlideToPreviewOrLive(slide, shouldProject);
-        if (shouldProject && nextSec) {
-          store.serviceState.previewSlide = buildSongSectionSlide(activeSong, nextSec, 0, nextSec.lines[1] || null);
+        if (shouldProject && resolvedCueIdx + 1 < cues.length) {
+          const nextCueSlide = buildChronologicalHymnSlide(activeSong, resolvedCueIdx + 1, 2);
+          if (nextCueSlide) store.serviceState.previewSlide = nextCueSlide;
         }
-        entry.detectedIntent = `Hymnal Nav: ${activeSong.title} (${targetSec.label})`;
-        activeSongAction = { songTitle: activeSong.title, section: targetSec.label, confidence: 0.96 };
+        entry.detectedIntent = `Hymnal Nav: ${activeSong.title} (${slide.subtitle?.split('·')[0].trim() || activeSong.sections[targetIdx].label})`;
+        activeSongAction = { songTitle: activeSong.title, section: slide.subtitle?.split('·')[0].trim() || '', confidence: 0.96 };
       }
     }
 
@@ -4810,8 +5278,10 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
       }
     }
 
-    // 3. Agent 2: Verbatim/Paraphrase/Story Detector + Strict 80% Auto-Broadcast Gate (<80% strictly Suggestions + Preview)
-    // Never let a casual non-hymnal lyric sync block Bible quote/paraphrase/story detection during preaching!
+    // 3. Agent 2: Mode-Gated Verbatim/Paraphrase/Story Detector + Screen Lock Guard
+    // - Sermon Mode: full detection (references, verbatim quotes, paraphrases, and stories)
+    // - Hymn / Song & All Other Modes (Slides, Prayer, Choir, Announcements): explicit refs & verbatim quotes ONLY!
+    const modePolicy = getModeDetectionPolicy(store.serviceState);
     const blockedByHighConfWorship =
       Boolean(spokenHymn) ||
       (Boolean(activeSongAction) &&
@@ -4849,15 +5319,26 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
         }
       }
 
+      // STRICT MODE GATE: outside Sermon Mode (Hymn/Song, Slides, Prayer, Choir, Announcements),
+      // keep ONLY verified verbatim quotes and drop all paraphrases completely!
+      if (!modePolicy.allowParaphraseAndStory) {
+        strongQuoteMatches = strongQuoteMatches.filter(
+          (m) =>
+            m.matchType === 'verbatim_quote' &&
+            (m.textualSimilarity ?? m.score) >= (modePolicy.isScreenProtected ? 0.76 : 0.72)
+        );
+      }
+
       const excludeRefs = new Set(
         strongQuoteMatches.map((m) => `${m.book}|${m.chapter}|${m.verse}`)
       );
 
-      // Check biblical story / parable cue across rolling multi-sentence window (e.g. "prodigal son", "valley of dry bones")
-      const storyCue =
-        matchBiblicalStoryCue(rawSpokenText) ||
-        matchBiblicalStoryCue(lastTwoWindowText || rawSpokenText) ||
-        matchBiblicalStoryCue(rollingWindowText || rawSpokenText);
+      // Biblical story / parable cue runs ONLY in Sermon Mode (disabled in Hymn/Song and all other modes)
+      const storyCue = modePolicy.allowParaphraseAndStory
+        ? matchBiblicalStoryCue(rawSpokenText) ||
+          matchBiblicalStoryCue(lastTwoWindowText || rawSpokenText) ||
+          matchBiblicalStoryCue(rollingWindowText || rawSpokenText)
+        : null;
       const storySlideList: ProjectionSlide[] = [];
       if (storyCue && !excludeRefs.has(`${storyCue.book}|${storyCue.chapter}|${storyCue.verse}`)) {
         const storySlide = await buildScriptureSlideAsync(
@@ -4882,7 +5363,7 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
 
       // If strong scripture quote or biblical story was spoken, release any accidental auto-detected Song mode
       if (
-        (strongQuoteMatches.length > 0 && strongQuoteMatches[0].score >= 0.72) ||
+        (strongQuoteMatches.length > 0 && strongQuoteMatches[0].score >= 0.78) ||
         storySlideList.length > 0
       ) {
         if (
@@ -4894,10 +5375,11 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
         }
       }
 
-      // Radar suggestions remain strictly < 80% so ONLY verified matches >= 80% ever auto-project live.
-      // Never spam low-confidence Bible Radar when the speaker is announcing a hymnal or actively in Hymns mode!
+      // Radar suggestions run ONLY in Sermon Mode (never interrupt Hymns, Prayer, Choir, or Prepared Slides)
       const suppressRadarForHymn =
-        explicitHymnal || (hymnModeActive && strongQuoteMatches.length === 0 && storySlideList.length === 0);
+        !modePolicy.allowRadar ||
+        explicitHymnal ||
+        (hymnModeActive && strongQuoteMatches.length === 0 && storySlideList.length === 0);
       const radarSource =
         !suppressRadarForHymn && rawSpokenText.trim().split(/\s+/).length >= 3
           ? rawSpokenText
@@ -5006,14 +5488,18 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
           const sermonModeActive = computeSermonModeActive(store.serviceState);
           store.serviceState.sermonModeActive = sermonModeActive;
 
-          // Section 5.2 — 80% Automatic Broadcast Routing Rule:
-          // >= 80% auto-projects live when Autonomous mode is active AND scripture is not locked/paused.
-          // < 80% stays strictly in the Suggestions Panel!
+          // Section 5.2 — 80% Automatic Broadcast Routing Rule + Noise & Screen Lock Guard:
+          // Outside Sermon Mode (active hymn or prepared slide), require higher confidence (>= 86%)
+          // verbatim quote before interrupting the display!
+          const effectiveAutoThreshold = modePolicy.isScreenProtected
+            ? Math.max(effectiveThreshold, modePolicy.verbatimInterruptMinScore)
+            : effectiveThreshold;
           const meets80Rule =
             strongQuoteMatches.length > 0 &&
+            (modePolicy.allowParaphraseAndStory || strongQuoteMatches[0].matchType === 'verbatim_quote') &&
             shouldAutoProjectBibleQuote(strongQuoteMatches, {
               sermonModeActive,
-              threshold: effectiveThreshold,
+              threshold: effectiveAutoThreshold,
             });
           const canAutoBroadcast =
             store.serviceState.autonomyMode === 'autonomous' &&
@@ -5060,13 +5546,11 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
       lastLiveScriptureAtMs = Date.now();
     }
 
-    // 4. Live Sermon Key Point, Punchline & Verbatim Quote Detector (works 100% offline during preaching)
+    // 4. Live Sermon Key Point, Punchline & Verbatim Quote Detector — STRICTLY Sermon Mode ONLY
     const isWorshipOnlyChannel = ['Worship leader', 'Choir', 'Instruments'].includes(activeChannel);
     const hasStrongBibleQuote = directQuoteMatches.length > 0 && directQuoteMatches[0].score >= 0.72;
-    const modeAllowsKeyPoints =
-      store.serviceState.activeListeningMode === 'auto' ||
-      store.serviceState.activeListeningMode === 'sermon' ||
-      !store.serviceState.activeListeningMode;
+    const inSermonModeNow = computeSermonModeActive(store.serviceState);
+    const modeAllowsKeyPoints = inSermonModeNow && !store.serviceState.singingDetected;
     if (
       modeAllowsKeyPoints &&
       !parsedRef &&
@@ -5150,20 +5634,27 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
       }
     }
 
-    // 5. Offline live announcement compiler (works automatically whenever announcements are spoken)
+    // 5. Live Announcement Callouts (Key-Point Style) — STRICTLY disabled during Sermon Mode
     if (
+      !inSermonModeNow &&
+      !hymnLocked &&
+      !store.serviceState.singingDetected &&
       !parsedRef &&
       !verifiedScriptureSlide &&
       !activeSongAction &&
       !explicitHymnal &&
-      store.serviceState.activeListeningMode !== 'prayer' &&
-      store.serviceState.activeListeningMode !== 'song'
+      store.serviceState.activeListeningMode !== 'song' &&
+      store.serviceState.activeListeningMode !== 'hymn'
     ) {
       const existingAnnTitles = [
         ...store.announcements.map((a) => a.title),
         ...store.announcements.map((a) => a.summary),
       ];
-      const extractedAnn = extractAnnouncementFromText(text, existingAnnTitles);
+      const extractedAnn =
+        extractAnnouncementFromText(text, existingAnnTitles) ||
+        (lastTwoWindowText.length > text.length + 8
+          ? extractAnnouncementFromText(lastTwoWindowText, existingAnnTitles)
+          : null);
       if (extractedAnn) {
         const newAnn: AnnouncementItem = {
           id: `ann-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
@@ -5172,26 +5663,37 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
           createdAt: timestamp,
         };
         store.announcements.unshift(newAnn);
-        engine.enqueueSuggestion({
-          id: `slide-ann-${newAnn.id}`,
-          type: 'announcement',
-          title: newAnn.title,
-          body: newAnn.summary,
-          subtitle: `${newAnn.dateText} · ${newAnn.timeText} · ${newAnn.venue}`,
-          metadataLine: `${store.serviceState.churchName} · ${newAnn.targetGroup}`,
-          themeId: 'theme-broadcast-clean',
-          verifiedSource: 'Live Announcement Capture',
-          confidence: 0.9,
-          timestamp,
-        });
+        const annCardSlide = buildAnnouncementCardSlide(
+          newAnn,
+          store.serviceState.churchName,
+          'Live Announcement Card'
+        );
+        engine.enqueueSuggestion(annCardSlide);
+        store.serviceState.previewSlide = annCardSlide;
+        const shouldAutoProjectAnnouncement =
+          store.serviceState.autonomyMode === 'autonomous' &&
+          !store.serviceState.displayFrozen &&
+          store.serviceState.autoBroadcastAnnouncements !== false &&
+          (store.serviceState.activeListeningMode === 'announcements' ||
+            store.serviceState.currentStage === 'Announcements' ||
+            store.serviceState.announcementPolicy === 'approved_auto_project' ||
+            store.serviceState.announcementPolicy === 'scheduled_auto_display');
+        if (shouldAutoProjectAnnouncement) {
+          newAnn.status = 'projected';
+          engine.applySlideToPreviewOrLive(annCardSlide, true);
+          store.serviceState.lastAnnouncementBroadcastAt = timestamp;
+          notifyStageStateChanged();
+        }
         if (!entry.detectedIntent) {
-          entry.detectedIntent = `Announcement: ${newAnn.title}`;
+          entry.detectedIntent = `Announcement Card: ${newAnn.title}`;
         }
         liveTickVersion++;
       }
     }
 
-    void maybeDistillRollingKeyPoint();
+    if (inSermonModeNow) {
+      void maybeDistillRollingKeyPoint();
+    }
 
     engine.persist();
     return {
@@ -5349,7 +5851,10 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
         return;
       }
 
-      // 2. Spoken hymnal cue — works on explicit hymnal keywords, Hymns mode, or rolling context
+      // 2. Spoken hymnal cue — works uniformly across all hymnals (ignored while active hymn is locked)
+      const interimHymnLocked = Boolean(
+        store.serviceState.activeHymnLocked && store.serviceState.lockedHymnId
+      );
       const isInterimRelativeHymnNav =
         (store.serviceState.liveSlide.type === 'hymn' || store.serviceState.liveSlide.type === 'lyric') &&
         Boolean(store.serviceState.lyricSync.songId) &&
@@ -5359,14 +5864,18 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
       const interimPrefEdition =
         songStore.detectHymnalEdition(clean) ||
         (interimRecentHymnal ? lastSpokenHymnalContext.edition : null);
-      const rawSpokenHymn =
-        allowInterimHymnal && !isInterimRelativeHymnNav
+      const interimHasTitleWithNumber =
+        /\b\d{1,4}\b/.test(clean) && !/\b(?:chapter|verse|vs\.?)\b/i.test(clean);
+      const spokenHymn =
+        !interimHymnLocked &&
+        (allowInterimHymnal || interimHasTitleWithNumber) &&
+        !isInterimRelativeHymnNav
           ? songStore.findHymnBySpokenInstruction(clean, {
               allowBareNumber: interimHymnMode || interimRecentHymnal,
               preferredEdition: interimPrefEdition,
               hymnModeActive: interimHymnMode || interimRecentHymnal,
             }) ||
-            (prevChannelLine
+            (prevChannelLine && allowInterimHymnal
               ? songStore.findHymnBySpokenInstruction(`${prevChannelLine} ${clean}`, {
                   allowBareNumber: interimHymnMode || interimRecentHymnal,
                   preferredEdition: interimPrefEdition,
@@ -5374,26 +5883,14 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
                 })
               : null)
           : null;
-      const spokenHymn =
-        rawSpokenHymn && (allowInterimHymnal || rawSpokenHymn.song.category !== 'hymn')
-          ? rawSpokenHymn
-          : null;
-
-      const isExplicitWorshipSinging =
-        store.serviceState.activeListeningMode === 'song' ||
-        interimHymnMode ||
-        Boolean(store.serviceState.singingDetected) ||
-        (['Worship leader', 'Choir'].includes(activeChannel) &&
-          ['High-energy praise', 'Slow worship', 'Choir ministration', 'Congregational hymns'].includes(
-            store.serviceState.currentStage
-          ));
 
       if (
+        !interimHymnLocked &&
         spokenHymn &&
         (spokenHymn.matchReason === 'number' ||
           spokenHymn.matchReason === 'hymnal_title' ||
           spokenHymn.matchReason === 'title_cue' ||
-          (spokenHymn.matchReason === 'title_exact' && allowInterimHymnal))
+          spokenHymn.matchReason === 'title_exact')
       ) {
         const targetIdx = Math.min(
           spokenHymn.song.sections.length - 1,
@@ -5423,8 +5920,10 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
           if (store.serviceState.autoModeSwitchingEnabled !== false && spokenHymn.song.category === 'hymn') {
             setListeningMode('hymn', `Hymn detected: ${spokenHymn.song.title}`, 'Congregational hymns', activeChannel);
           }
-          const shouldProject = store.serviceState.autonomyMode === 'autonomous';
+          const shouldProject =
+            store.serviceState.autonomyMode === 'autonomous' && !store.serviceState.displayFrozen;
           engine.applySlideToPreviewOrLive(slide, shouldProject);
+          lockActiveHymn(spokenHymn.song, 'Spoken cue trigger');
           if (shouldProject && nextSec) {
             store.serviceState.previewSlide = buildSongSectionSlide(
               spokenHymn.song,
@@ -5436,8 +5935,15 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
           changed = true;
         }
       } else if (!explicitHymnal) {
-        // 3. Fast Bible quotation / paraphrase candidate detection (no reference required)
-        const quoteMatches = interimQuotes;
+        // 3. Mode-Gated Bible quotation / paraphrase candidate detection
+        const interimPolicy = getModeDetectionPolicy(store.serviceState);
+        const quoteMatches = interimPolicy.allowParaphraseAndStory
+          ? interimQuotes
+          : interimQuotes.filter(
+              (m) =>
+                m.matchType === 'verbatim_quote' &&
+                (m.textualSimilarity ?? m.score) >= (interimPolicy.isScreenProtected ? 0.78 : 0.72)
+            );
         if (quoteMatches.length > 0) {
           const top = quoteMatches[0];
           const sig = `quote:${top.book}:${top.chapter}:${top.verse}`;
@@ -5490,15 +5996,19 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
               }
               const sermonModeActive = computeSermonModeActive(store.serviceState);
               store.serviceState.sermonModeActive = sermonModeActive;
+              const baseThreshold =
+                typeof store.serviceState.paraphraseAutoThreshold === 'number'
+                  ? store.serviceState.paraphraseAutoThreshold
+                  : PARAPHRASE_AUTO_THRESHOLD;
+              const effectiveInterimThreshold = interimPolicy.isScreenProtected
+                ? Math.max(baseThreshold, interimPolicy.verbatimInterruptMinScore)
+                : baseThreshold;
               if (
                 store.serviceState.autonomyMode === 'autonomous' &&
                 !manualOverrideBlocking &&
                 shouldAutoProjectBibleQuote(quoteMatches, {
                   sermonModeActive,
-                  threshold:
-                    typeof store.serviceState.paraphraseAutoThreshold === 'number'
-                      ? store.serviceState.paraphraseAutoThreshold
-                      : PARAPHRASE_AUTO_THRESHOLD,
+                  threshold: effectiveInterimThreshold,
                 })
               ) {
                 engine.applySlideToPreviewOrLive(builtSlides[0], true);
@@ -5507,8 +6017,8 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
             changed = true;
           }
         } else {
-          // 3b. Check biblical story / parable cue even on interim speech so continuous streams still detect stories
-          const interimStory = matchBiblicalStoryCue(clean);
+          // 3b. Biblical story / parable cue runs ONLY in Sermon Mode
+          const interimStory = interimPolicy.allowParaphraseAndStory ? matchBiblicalStoryCue(clean) : null;
           if (interimStory) {
             const sig = `story:${interimStory.book}:${interimStory.chapter}:${interimStory.verse}`;
             if (sig !== lastInterimSig || Date.now() - lastInterimAt >= 2800) {
@@ -5538,17 +6048,22 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
                 changed = true;
               }
             }
-          } else if (isExplicitWorshipSinging || allowInterimHymnal) {
+          } else if (
+            !interimHymnLocked &&
+            (store.serviceState.activeListeningMode === 'song' ||
+              interimHymnMode ||
+              Boolean(store.serviceState.singingDetected) ||
+              (['Worship leader', 'Choir'].includes(activeChannel) &&
+                ['High-energy praise', 'Slow worship', 'Choir ministration', 'Congregational hymns'].includes(
+                  store.serviceState.currentStage
+                )))
+          ) {
             const lyricMatch = songStore.alignLiveLyrics(
               clean,
               store.serviceState.lyricSync.songId,
               store.serviceState.lyricSync.sectionId
             );
-            if (
-              lyricMatch &&
-              (allowInterimHymnal || lyricMatch.song.category !== 'hymn') &&
-              lyricMatch.confidence >= 0.64
-            ) {
+            if (lyricMatch && lyricMatch.confidence >= 0.8) {
               const sig = `lyric:${lyricMatch.song.id}:${lyricMatch.section.id}:${lyricMatch.lineIndex}`;
               if (sig !== lastInterimSig || Date.now() - lastInterimAt >= 2000) {
                 lastInterimSig = sig;
@@ -5570,11 +6085,12 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
                 ls.nextLineText = lyricMatch.nextLineText;
                 ls.confidence = lyricMatch.confidence;
                 const autoProjectHymnLyric =
-                  store.serviceState.autonomyMode === 'autonomous' &&
-                  lyricMatch.song.category === 'hymn' &&
-                  allowInterimHymnal &&
-                  lyricMatch.confidence >= 0.72;
+                  store.serviceState.autonomyMode === 'autonomous' && !store.serviceState.displayFrozen;
                 engine.applySlideToPreviewOrLive(slide, autoProjectHymnLyric);
+                lockActiveHymn(
+                  lyricMatch.song,
+                  `Live singing match (${Math.round(lyricMatch.confidence * 100)}%)`
+                );
                 changed = true;
               }
             }
@@ -5727,8 +6243,10 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
       }
     }
 
-    // 2. Check biblical story / parable cue across rolling window
-    const storyCue = matchBiblicalStoryCue(rollingWindow);
+    const safetyPolicy = getModeDetectionPolicy(store.serviceState);
+
+    // 2. Check biblical story / parable cue across rolling window (ONLY in Sermon Mode)
+    const storyCue = safetyPolicy.allowParaphraseAndStory ? matchBiblicalStoryCue(rollingWindow) : null;
     if (storyCue) {
       const storySlide = await buildScriptureSlideAsync(
         storyCue.book,
@@ -5757,10 +6275,17 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
       }
     }
 
-    // 3. Check rolling quote / paraphrase match
-    const quoteHits = bibleStore.findPossibleVersesFromQuote(rollingWindow, primaryTrans, 3, {
+    // 3. Check rolling quote / paraphrase match (strictly verbatim-only outside Sermon Mode)
+    const rawQuoteHits = bibleStore.findPossibleVersesFromQuote(rollingWindow, primaryTrans, 3, {
       strictLiveMode: true,
     });
+    const quoteHits = safetyPolicy.allowParaphraseAndStory
+      ? rawQuoteHits
+      : rawQuoteHits.filter(
+          (m) =>
+            m.matchType === 'verbatim_quote' &&
+            (m.textualSimilarity ?? m.score) >= (safetyPolicy.isScreenProtected ? 0.78 : 0.72)
+        );
     if (quoteHits.length > 0) {
       let updated = false;
       for (let i = quoteHits.length - 1; i >= 0; i--) {
@@ -6288,19 +6813,25 @@ Latest Utterance (${activeChannel}):
         Boolean(store.serviceState.scriptureLocked) || Boolean(store.serviceState.autoScripturePaused);
       let stateMutated = false;
 
+      const deepPolicy = getModeDetectionPolicy(store.serviceState);
+
       if (analysis.scriptureReference && !alreadyMatchedScripture) {
         const ref = analysis.scriptureReference;
+        const isStory = ref.matchCategory === 'biblical_story';
+        const isVerbatim = ref.matchCategory === 'verbatim_quote';
+        const isParaphrase = ref.matchCategory === 'paraphrase' || (Boolean(ref.isImplicitQuote) && !isVerbatim && !isStory);
+        const blockedByModeGate = !deepPolicy.allowParaphraseAndStory && (isStory || isParaphrase);
         const targetTrans = ref.translation || getPrimaryTranslation();
-        const slide = await buildScriptureSlideAsync(
-          ref.book,
-          ref.chapter,
-          ref.verse,
-          targetTrans,
-          getDualTranslation()
-        );
+        const slide = blockedByModeGate
+          ? null
+          : await buildScriptureSlideAsync(
+              ref.book,
+              ref.chapter,
+              ref.verse,
+              targetTrans,
+              getDualTranslation()
+            );
         if (slide) {
-          const isStory = ref.matchCategory === 'biblical_story';
-          const isVerbatim = ref.matchCategory === 'verbatim_quote';
           const isImplicit = Boolean(ref.isImplicitQuote) || isStory || ref.matchCategory === 'paraphrase';
 
           if (isImplicit) {
@@ -6395,6 +6926,10 @@ Latest Utterance (${activeChannel}):
           .sort((a, b) => (b.confidence ?? 0.7) - (a.confidence ?? 0.7))
           .slice(0, 3);
         for (const sug of [...rankedSuggestions].reverse()) {
+          const isSugStory = sug.matchCategory === 'biblical_story';
+          const isSugVerbatim = sug.matchCategory === 'verbatim_quote';
+          const isSugRef = sug.matchCategory === 'reference';
+          if (!deepPolicy.allowParaphraseAndStory && !isSugVerbatim && !isSugRef) continue;
           const targetTrans = sug.translation || getPrimaryTranslation();
           const sugSlide = await buildScriptureSlideAsync(
             sug.book,
@@ -6405,8 +6940,8 @@ Latest Utterance (${activeChannel}):
           );
           if (sugSlide) {
             if (sugSlide.title.trim().toLowerCase() === liveTitleLower) continue;
-            const isStory = sug.matchCategory === 'biblical_story';
-            const isVerbatim = sug.matchCategory === 'verbatim_quote';
+            const isStory = isSugStory;
+            const isVerbatim = isSugVerbatim;
             const rawConf =
               typeof sug.confidence === 'number' && Number.isFinite(sug.confidence)
                 ? Math.max(0.35, Math.min(0.95, sug.confidence))
@@ -6461,11 +6996,16 @@ Latest Utterance (${activeChannel}):
         }
       }
 
+      const deepHymnLocked = Boolean(
+        store.serviceState.activeHymnLocked && store.serviceState.lockedHymnId
+      );
+      const deepInSermonMode = computeSermonModeActive(store.serviceState);
       const deepAllowHymnal =
         hasExplicitHymnalKeyword(text) ||
         store.serviceState.activeListeningMode === 'hymn' ||
         Date.now() - lastSpokenHymnalContext.atMs <= 45_000;
       if (
+        !deepHymnLocked &&
         analysis.songOrHymnCue &&
         deepAllowHymnal &&
         !alreadyMatchedScripture &&
@@ -6513,8 +7053,10 @@ Latest Utterance (${activeChannel}):
           store.serviceState.lyricSync.songTitle = matchedHymn.song.title;
           store.serviceState.lyricSync.sectionId = sec.id;
           store.serviceState.lyricSync.sectionLabel = sec.label;
-          const shouldProject = store.serviceState.autonomyMode === 'autonomous';
+          const shouldProject =
+            store.serviceState.autonomyMode === 'autonomous' && !store.serviceState.displayFrozen;
           engine.applySlideToPreviewOrLive(slide, shouldProject);
+          lockActiveHymn(matchedHymn.song, 'Spoken cue trigger (AI)');
           if (shouldProject && nextSec) {
             store.serviceState.previewSlide = buildSongSectionSlide(
               matchedHymn.song,
@@ -6523,12 +7065,13 @@ Latest Utterance (${activeChannel}):
               nextSec.lines[1] || null
             );
           }
-          if (entry) entry.detectedIntent = `Hymnal Cue: ${matchedHymn.song.title} (${sec.label})`;
+          if (entry) entry.detectedIntent = `Hymnal Cue (Locked): ${matchedHymn.song.title} (${sec.label})`;
           stateMutated = true;
         }
       }
 
-      if (analysis.sermonPoint) {
+      // Strict Mode Separation: Sermon Points & Live Summary ONLY in Sermon Mode
+      if (deepInSermonMode && analysis.sermonPoint) {
         const sp = analysis.sermonPoint;
         if (sp.sermonThemeUpdate) store.sermon.centralTheme = sp.sermonThemeUpdate;
         if (sp.outlineTitle) {
@@ -6615,11 +7158,12 @@ Latest Utterance (${activeChannel}):
         }
       }
 
-      if (analysis.liveSummaryUpdate) {
+      if (deepInSermonMode && analysis.liveSummaryUpdate) {
         store.sermon.liveSummary = analysis.liveSummaryUpdate;
       }
 
-      if (analysis.announcements && analysis.announcements.length > 0) {
+      // Strict Mode Separation: Announcements ONLY outside Sermon Mode
+      if (!deepInSermonMode && analysis.announcements && analysis.announcements.length > 0) {
         for (const ann of analysis.announcements) {
           const duplicate = store.announcements.some(
             (existing) => existing.title.toLowerCase() === ann.title.toLowerCase()
@@ -6640,18 +7184,12 @@ Latest Utterance (${activeChannel}):
               createdAt: timestamp,
             };
             store.announcements.unshift(newAnn);
-            engine.enqueueSuggestion({
-              id: `slide-ann-${newAnn.id}`,
-              type: 'announcement',
-              title: newAnn.title,
-              body: newAnn.summary,
-              subtitle: `${newAnn.dateText} · ${newAnn.timeText} · ${newAnn.venue}`,
-              metadataLine: `Target: ${newAnn.targetGroup}`,
-              themeId: 'theme-broadcast-clean',
-              verifiedSource: 'AI Announcement Extraction',
-              confidence: 0.9,
-              timestamp,
-            });
+            const annCardSlide = buildAnnouncementCardSlide(
+              newAnn,
+              store.serviceState.churchName,
+              'AI Announcement Card'
+            );
+            engine.enqueueSuggestion(annCardSlide);
             stateMutated = true;
           }
         }
@@ -6960,8 +7498,9 @@ Latest Utterance (${activeChannel}):
         }
       }
 
-      // Apply Sermon Intelligence (Outline, Punchline Policy, Takeaways, Prayers)
-      if (analysis.sermonPoint) {
+      // Apply Sermon Intelligence (Outline, Punchline Policy, Takeaways, Prayers) — STRICTLY Sermon Mode ONLY
+      const syncInSermonMode = computeSermonModeActive(store.serviceState);
+      if (syncInSermonMode && analysis.sermonPoint) {
         const sp = analysis.sermonPoint;
         if (sp.sermonThemeUpdate) store.sermon.centralTheme = sp.sermonThemeUpdate;
         if (sp.outlineTitle) {
@@ -7031,12 +7570,12 @@ Latest Utterance (${activeChannel}):
         }
       }
 
-      if (analysis.liveSummaryUpdate) {
+      if (syncInSermonMode && analysis.liveSummaryUpdate) {
         store.sermon.liveSummary = analysis.liveSummaryUpdate;
       }
 
-      // Apply Automatic Announcements Extraction
-      if (analysis.announcements && analysis.announcements.length > 0) {
+      // Apply Automatic Announcements Extraction — STRICTLY outside Sermon Mode
+      if (!syncInSermonMode && analysis.announcements && analysis.announcements.length > 0) {
         for (const ann of analysis.announcements) {
           const duplicate = store.announcements.some(
             (existing) => existing.title.toLowerCase() === ann.title.toLowerCase()
@@ -7057,18 +7596,9 @@ Latest Utterance (${activeChannel}):
               createdAt: timestamp,
             };
             store.announcements.unshift(newAnn);
-            engine.enqueueSuggestion({
-              id: `slide-ann-${newAnn.id}`,
-              type: 'announcement',
-              title: newAnn.title,
-              body: newAnn.summary,
-              subtitle: `${newAnn.dateText} · ${newAnn.timeText} · ${newAnn.venue}`,
-              metadataLine: `Target: ${newAnn.targetGroup}`,
-              themeId: 'theme-broadcast-clean',
-              verifiedSource: 'AI Announcement Extraction',
-              confidence: 0.9,
-              timestamp,
-            });
+            engine.enqueueSuggestion(
+              buildAnnouncementCardSlide(newAnn, store.serviceState.churchName, 'AI Announcement Card')
+            );
           }
         }
         entry.detectedIntent = `Extracted ${analysis.announcements.length} Announcement(s)`;
@@ -8101,6 +8631,93 @@ Current Stage: ${s.currentStage}`,
     });
   });
 
+  // Uploaded Hymnals management (JSON, XML, TXT)
+  function runHymnalImport(
+    res: express.Response,
+    params: { format?: string; hymnalName?: string; content?: string; fileName?: string }
+  ) {
+    const rawFormat = (params.format || 'auto').trim().toLowerCase();
+    const format: 'auto' | 'json' | 'xml' | 'txt' =
+      rawFormat === 'json' || rawFormat === 'xml' || rawFormat === 'txt' ? rawFormat : 'auto';
+    const hymnalName = (params.hymnalName || '').trim();
+    const content = typeof params.content === 'string' ? params.content : '';
+    const fileName = params.fileName ? params.fileName.slice(0, 180) : undefined;
+
+    if (!hymnalName || !content.trim()) {
+      res.status(400).json({ error: 'Hymnal book name and file content are required.' });
+      return;
+    }
+    try {
+      const result = songStore.importHymnalFromContent(format, hymnalName, content, fileName);
+      liveTickVersion++;
+      res.json({
+        info: result.info,
+        importedCount: result.importedCount,
+        songs: songStore.getFeaturedSongs(150),
+        totalSongCount: songStore.getTotalCount(),
+        hymnalEditions: songStore.getEditions(),
+        uploadedHymnals: songStore.getUploadedHymnals(),
+      });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to parse hymnal file.',
+      });
+    }
+  }
+
+  router.get('/songs/uploaded-hymnals', (_req, res) => {
+    res.json({
+      uploadedHymnals: songStore.getUploadedHymnals(),
+      hymnalEditions: songStore.getEditions(),
+      totalSongCount: songStore.getTotalCount(),
+    });
+  });
+
+  router.post('/songs/upload-hymnal', (req, res) => {
+    const { format = 'auto', hymnalName, content, fileName } = (req.body || {}) as {
+      format?: string;
+      hymnalName?: string;
+      content?: string;
+      fileName?: string;
+    };
+    runHymnalImport(res, { format, hymnalName, content, fileName });
+  });
+
+  router.post(
+    '/songs/upload-hymnal-raw',
+    express.text({ type: () => true, limit: '25mb' }),
+    (req, res) => {
+      const format = typeof req.query.format === 'string' ? req.query.format : 'auto';
+      const hymnalName = typeof req.query.hymnalName === 'string' ? req.query.hymnalName : '';
+      const fileName = typeof req.query.fileName === 'string' ? req.query.fileName : undefined;
+      const content = typeof req.body === 'string' ? req.body : '';
+      runHymnalImport(res, { format, hymnalName, content, fileName });
+    }
+  );
+
+  router.delete('/songs/uploaded-hymnal/:id', (req, res) => {
+    const packId = decodeURIComponent(req.params.id || '').trim();
+    if (!packId) {
+      res.status(400).json({ error: 'Hymnal pack ID is required.' });
+      return;
+    }
+    try {
+      const result = songStore.deleteUploadedHymnal(packId);
+      liveTickVersion++;
+      res.json({
+        ...result,
+        songs: songStore.getFeaturedSongs(150),
+        totalSongCount: songStore.getTotalCount(),
+        hymnalEditions: songStore.getEditions(),
+        uploadedHymnals: songStore.getUploadedHymnals(),
+      });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to delete uploaded hymnal.',
+      });
+    }
+  });
+
   router.post('/songs/align', (req, res) => {
     const { sungPhrase, songId } = req.body as { sungPhrase: string; songId?: string };
     const match = songStore.alignLiveLyrics(sungPhrase || '', songId || null, null);
@@ -8156,20 +8773,19 @@ Current Stage: ${s.currentStage}`,
       agentEventBus.emit('announcement.approved', { id: target.id, title: target.broadcastTitle || target.title });
     }
     if (body.status === 'projected') {
+      if (computeSermonModeActive(store.serviceState)) {
+        res.status(409).json({
+          error: 'Announcements cannot be displayed while Sermon Mode is active.',
+          announcements: store.announcements,
+          serviceState: store.serviceState,
+        });
+        return;
+      }
       engine.applySlideToPreviewOrLive(
-        {
-          id: `slide-ann-${target.id}`,
-          type: 'announcement',
-          title: target.broadcastTitle || target.title,
-          body: target.draftCopy || target.summary,
-          subtitle: `${target.dateText} · ${target.timeText} · ${target.venue}`,
-          metadataLine: `${target.organizer} · ${target.targetGroup}`,
-          themeId: 'theme-broadcast-clean',
-          verifiedSource: 'Verified Church Announcement',
-          timestamp: new Date().toISOString(),
-        },
+        buildAnnouncementCardSlide(target, store.serviceState.churchName, 'Verified Church Announcement'),
         true
       );
+      store.serviceState.lastAnnouncementBroadcastAt = new Date().toISOString();
       agentEventBus.emit('announcement.broadcast.triggered', {
         id: target.id,
         title: target.broadcastTitle || target.title,
@@ -8278,6 +8894,16 @@ Current Stage: ${s.currentStage}`,
     res.json(result);
   });
 
+  // Broadcast the running Announcement Summary List (Periodic Announcement Recap) to Live
+  router.post('/announcements/broadcast-recap', (_req, res) => {
+    const result = broadcastAnnouncementRecap(true);
+    if (!result.ok) {
+      res.status(result.status).json(result);
+      return;
+    }
+    res.json(result);
+  });
+
   // Lightweight live-tick endpoint polled every ~6s while actively listening
   router.get('/director/live-tick', (_req, res) => {
     const store = engine.getStore();
@@ -8288,15 +8914,17 @@ Current Stage: ${s.currentStage}`,
       engine.persist();
     }
 
-    const mode = s.activeListeningMode || 'auto';
+    const inSermonMode = computeSermonModeActive(s);
+    s.sermonModeActive = inSermonMode;
 
-    // Non-blocking rolling key-point capture into Suggestions / Key Points panel
-    if (!s.singingDetected && isKeyPointModeAllowed(s)) {
+    // Non-blocking rolling key-point capture — STRICTLY Sermon Mode ONLY
+    if (inSermonMode && !s.singingDetected && isKeyPointModeAllowed(s)) {
       void maybeDistillRollingKeyPoint();
     }
 
-    // Periodic key-point broadcast (every 1–10 min during sermon or non-worship/prayer auto mode)
+    // Periodic key-point broadcast — STRICTLY Sermon Mode ONLY
     if (
+      inSermonMode &&
       s.autoKeyPointBroadcastEnabled &&
       isKeyPointModeAllowed(s) &&
       !keyPointBroadcastInFlight &&
@@ -8311,19 +8939,39 @@ Current Stage: ${s.currentStage}`,
       }
     }
 
-    // Periodic announcement broadcast during Announcements stage / mode (when unprojected items exist)
+    // Periodic announcement callouts & running Announcement Summary List recap
+    // STRICTLY outside Sermon Mode, during natural lulls across non-sermon segments
     if (
-      s.autoBroadcastAnnouncements &&
-      (mode === 'announcements' || s.currentStage === 'Announcements')
+      !inSermonMode &&
+      s.autoBroadcastAnnouncements !== false &&
+      !s.displayFrozen &&
+      !s.singingDetected &&
+      !s.activeHymnLocked &&
+      s.liveSlide.type !== 'hymn' &&
+      s.liveSlide.type !== 'lyric' &&
+      now - lastLiveScriptureAtMs >= 15_000
     ) {
-      const hasPendingAnn = (store.announcements || []).some(
-        (a) => a.status === 'approved' || a.status === 'detected'
-      );
-      if (hasPendingAnn) {
-        const lastMs = s.lastAnnouncementBroadcastAt ? Date.parse(s.lastAnnouncementBroadcastAt) : 0;
-        const ivMs = Math.min(30, Math.max(5, Number(s.announcementBroadcastIntervalMin) || 12)) * 60_000;
-        if (!lastMs || now - lastMs >= ivMs) {
+      const activeAnnouncements = (store.announcements || []).filter((a) => a.status !== 'archived');
+      if (activeAnnouncements.length > 0) {
+        const hasPendingAnn = activeAnnouncements.some(
+          (a) => a.status === 'approved' || a.status === 'detected'
+        );
+        const lastBroadcastMs = s.lastAnnouncementBroadcastAt
+          ? Date.parse(s.lastAnnouncementBroadcastAt)
+          : 0;
+        const lastRecapMs = s.lastAnnouncementRecapAt ? Date.parse(s.lastAnnouncementRecapAt) : 0;
+        const ivMs =
+          Math.min(30, Math.max(2, Number(s.announcementBroadcastIntervalMin) || 6)) * 60_000;
+        const recapIntervalMs = Math.max(120_000, ivMs);
+
+        if (hasPendingAnn && (!lastBroadcastMs || now - lastBroadcastMs >= Math.min(ivMs, 180_000))) {
           broadcastNextAnnouncement();
+        } else if (!lastRecapMs || now - lastRecapMs >= recapIntervalMs) {
+          if (s.autonomyMode === 'autonomous') {
+            broadcastAnnouncementRecap(true);
+          } else {
+            broadcastAnnouncementRecap(false);
+          }
         }
       }
     }

@@ -9,6 +9,11 @@ import type {
   UnfreezeBehavior,
 } from '../shared/types.ts';
 import { findCatalogThemeById } from '../shared/themeCatalog.ts';
+import {
+  buildChronologicalHymnCues,
+  buildChronologicalHymnSlide,
+  findHymnCueIndexForPosition,
+} from '../shared/slideUtils.ts';
 import { bibleStore } from './data/bibleStore.ts';
 import { songStore } from './data/hymnAndSongStore.ts';
 import {
@@ -161,6 +166,18 @@ export function buildSongSectionSlide(
   lineIndex = 0,
   nextLineText?: string | null
 ): ProjectionSlide {
+  const cues = buildChronologicalHymnCues(song, 2);
+  if (cues.length > 0) {
+    const cueIdx = findHymnCueIndexForPosition(cues, section.id, lineIndex);
+    const built = buildChronologicalHymnSlide(song, cueIdx, 2);
+    if (built) {
+      if (nextLineText && !built.nextLinePreview) {
+        built.nextLinePreview = nextLineText;
+      }
+      return built;
+    }
+  }
+
   const isHymn = song.category === 'hymn';
   const editionMeta = isHymn && song.hymnalEdition
     ? `${song.hymnalEdition}${song.hymnNumber ? ` #${song.hymnNumber}` : ''}`
@@ -177,6 +194,9 @@ export function buildSongSectionSlide(
     verifiedSource: song.source,
     themeId: isHymn ? 'theme-scripture' : song.tempoBpm && song.tempoBpm > 95 ? 'theme-praise' : 'theme-worship',
     confidence: 0.96,
+    songId: song.id,
+    sectionId: section.id,
+    lineIndex: Math.max(0, lineIndex),
     timestamp: new Date().toISOString(),
   };
 }
@@ -234,6 +254,25 @@ export class ServiceContextEngine {
       }
     }
     return null;
+  }
+
+  recordLiveSong(slide: ProjectionSlide) {
+    if (slide.type !== 'hymn' && slide.type !== 'lyric') return;
+    if (!slide.songId) return;
+    const ls = this.store.serviceState.lyricSync;
+    ls.songId = slide.songId;
+    ls.songTitle = slide.title;
+    if (slide.sectionId) ls.sectionId = slide.sectionId;
+    if (slide.subtitle) {
+      ls.sectionLabel = slide.subtitle.split('·')[0].trim();
+    }
+    if (typeof slide.lineIndex === 'number' && Number.isFinite(slide.lineIndex)) {
+      ls.lineIndex = Math.max(0, slide.lineIndex);
+    }
+    ls.nextLineText = slide.nextLinePreview || null;
+    if (!ls.songHistoryIds.includes(slide.songId)) {
+      ls.songHistoryIds.push(slide.songId);
+    }
   }
 
   recordLiveScripture(slide: ProjectionSlide) {
@@ -494,12 +533,40 @@ export class ServiceContextEngine {
         );
       }
       this.recordLiveScripture(slide);
+      this.recordLiveSong(slide);
       this.lastSlideChangeMs = now;
       this.persist();
       return { projectedLive: true };
     }
 
     if (s.autonomyMode === 'autonomous') {
+      const inSermonMode = computeSermonModeActive(s);
+
+      // Strict Mode Separation Guard:
+      // 1. Key points, punchlines, and sermon summaries ONLY project during Sermon Mode.
+      if (
+        (slide.type === 'key_point' || slide.type === 'quotation' || slide.type === 'sermon_recap') &&
+        !inSermonMode
+      ) {
+        return { projectedLive: false };
+      }
+
+      // 2. Zero announcement callouts or summary lists while Sermon Mode is active.
+      if (slide.type === 'announcement' && inSermonMode) {
+        return { projectedLive: false };
+      }
+
+      // 3. Hard Active Hymn Lock: never allow an automatic trigger to overwrite a locked hymn with another song/slide.
+      if (
+        s.activeHymnLocked &&
+        s.lockedHymnId &&
+        (slide.type === 'hymn' || slide.type === 'lyric') &&
+        slide.songId &&
+        slide.songId !== s.lockedHymnId
+      ) {
+        return { projectedLive: false };
+      }
+
       // Structural guard: paraphrases auto-project when similarity >= configured threshold
       // and listening mode is not explicitly locked to worship/prayer/announcements.
       if (slide.type === 'scripture' && slide.scriptureMatchKind === 'paraphrase') {
@@ -515,7 +582,7 @@ export class ServiceContextEngine {
           s.activeListeningMode === 'prayer' ||
           s.activeListeningMode === 'announcements';
         const allowParaphraseLive =
-          (computeSermonModeActive(s) || !modeBlocked) && !isProtectedStage && sim >= threshold;
+          (inSermonMode || !modeBlocked) && !isProtectedStage && sim >= threshold;
         if (!allowParaphraseLive) {
           this.enqueueSuggestion(slide);
           this.persist();
@@ -556,6 +623,7 @@ export class ServiceContextEngine {
         );
       }
       this.recordLiveScripture(slide);
+      this.recordLiveSong(slide);
       this.lastSlideChangeMs = now;
       this.persist();
       return { projectedLive: true };
@@ -619,6 +687,7 @@ export class ServiceContextEngine {
     }
     s.liveSlide = candidate;
     this.recordLiveScripture(s.liveSlide);
+    this.recordLiveSong(s.liveSlide);
     this.lastSlideChangeMs = Date.now();
     this.persist();
   }

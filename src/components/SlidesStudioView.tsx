@@ -5,6 +5,7 @@ import {
   ArrowUp,
   Copy,
   Eye,
+  Film,
   Image as ImageIcon,
   Layers,
   Plus,
@@ -15,14 +16,17 @@ import {
   User,
 } from 'lucide-react';
 import {
+  createBuiltInServicePresetSlides,
   createDefaultPreparedSlide,
   findThemeById,
+  isAnimatedTheme,
   preparedSlideToProjectionSlide,
 } from '../../shared/slideUtils.ts';
 import type {
   LogoCornerPosition,
   MediaCategory,
   PreparedSlide,
+  PreparedSlidePresetKey,
   ProjectionSlide,
   ServiceState,
   SlideFontFamily,
@@ -55,9 +59,11 @@ const TEMPLATE_LABELS: Record<SlideTemplateType, string> = {
   pastor_quote: 'Pastor Quote',
   photo: 'Photo / Flyer',
   welcome: 'Welcome',
+  custom: 'Custom Slide',
 };
 
 const RASTER_ACCEPT = 'image/png,image/jpeg,image/webp,image/gif';
+const BG_MEDIA_ACCEPT = 'image/png,image/jpeg,image/webp,image/gif,video/mp4,video/webm';
 
 export function SlidesStudioView({
   slides,
@@ -122,6 +128,20 @@ export function SlidesStudioView({
     () => uploadedMedia.filter((m) => m.category === 'logo'),
     [uploadedMedia]
   );
+  const sharedBackgroundMedia = useMemo(
+    () =>
+      uploadedMedia.filter(
+        (m) =>
+          m.category === 'background' ||
+          m.category === 'flyer' ||
+          m.mimeType?.toLowerCase().startsWith('video/')
+      ),
+    [uploadedMedia]
+  );
+  const servicePresets = useMemo(
+    () => createBuiltInServicePresetSlides(churchName, churchLogoUrl),
+    [churchName, churchLogoUrl]
+  );
 
   function updateDraft(patch: Partial<PreparedSlide>) {
     setDraft((prev) => ({ ...prev, ...patch }));
@@ -160,6 +180,41 @@ export function SlidesStudioView({
       setStatusMsg(`Created ${TEMPLATE_LABELS[template]} slide.`);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to create slide.');
+    }
+  }
+
+  async function handleSelectOrCreatePreset(presetKey: PreparedSlidePresetKey) {
+    const existing = slides.find((s) => s.presetKey === presetKey);
+    if (existing) {
+      selectSlide(existing);
+      setStatusMsg(`Opened preset "${existing.name}".`);
+      return;
+    }
+    const blueprint = servicePresets.find((p) => p.presetKey === presetKey);
+    if (!blueprint) return;
+    setErrorMsg(null);
+    setStatusMsg(null);
+    try {
+      const { id: _id, updatedAt: _u, order: _o, ...rest } = blueprint;
+      const resp = await fetch('/api/slides', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(rest),
+      });
+      const json = (await resp.json()) as {
+        slide?: PreparedSlide;
+        preparedSlides?: PreparedSlide[];
+        error?: string;
+      };
+      if (!resp.ok || !json.slide || !json.preparedSlides) {
+        setErrorMsg(json.error || 'Could not create preset slide.');
+        return;
+      }
+      onSlidesChange(json.preparedSlides);
+      selectSlide(json.slide);
+      setStatusMsg(`Added "${json.slide.name}" preset.`);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to add preset slide.');
     }
   }
 
@@ -344,6 +399,7 @@ export function SlidesStudioView({
         <div className="grid grid-cols-2 gap-1.5">
           {(
             [
+              ['custom', 'Custom Slide'],
               ['announcement', 'Announcement'],
               ['pastor_quote', 'Pastor Quote'],
               ['photo', 'Photo / Flyer'],
@@ -354,7 +410,9 @@ export function SlidesStudioView({
               key={tpl}
               type="button"
               onClick={() => void handleCreateTemplate(tpl)}
-              className="px-2.5 py-1.5 rounded bg-[#0B0D11] hover:bg-white/10 border border-white/10 text-[11px] font-medium text-neutral-200 inline-flex items-center justify-center gap-1 whitespace-nowrap"
+              className={`px-2.5 py-1.5 rounded bg-[#0B0D11] hover:bg-white/10 border border-white/10 text-[11px] font-medium text-neutral-200 inline-flex items-center justify-center gap-1 whitespace-nowrap ${
+                tpl === 'custom' ? 'col-span-2 border-[#D4A853]/35 text-[#F4D58D]' : ''
+              }`}
             >
               <Plus className="w-3 h-3 text-[#D4A853]" />
               {label}
@@ -362,16 +420,52 @@ export function SlidesStudioView({
           ))}
         </div>
 
-        <div className="divide-y divide-white/8 max-h-[560px] overflow-y-auto pr-1 border-t border-white/8 pt-1">
+        {/* Built-in Service Presets (1-click select or restore) */}
+        <div className="pt-2 border-t border-white/8 space-y-1.5">
+          <p className="text-[10px] font-semibold uppercase tracking-wider text-neutral-400">
+            Service Presets
+          </p>
+          <div className="grid grid-cols-2 gap-1">
+            {(
+              [
+                ['prayer_session', 'Prayer Session'],
+                ['choir_selection', 'Choir Selection'],
+                ['praise_worship', 'Praise & Worship'],
+                ['announcements', 'Announcements'],
+              ] as const
+            ).map(([presetKey, label]) => {
+              const existing = slides.find((s) => s.presetKey === presetKey);
+              const active = existing && existing.id === selectedId;
+              return (
+                <button
+                  key={presetKey}
+                  type="button"
+                  onClick={() => void handleSelectOrCreatePreset(presetKey)}
+                  className={`px-2 py-1 rounded text-[10px] font-medium border truncate text-left transition-colors ${
+                    active
+                      ? 'bg-[#D4A853]/20 border-[#D4A853] text-[#F6D379]'
+                      : 'bg-[#0B0D11] hover:bg-white/10 border-white/10 text-neutral-300'
+                  }`}
+                  title={existing ? `Open ${label}` : `Restore ${label} preset`}
+                >
+                  {label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="divide-y divide-white/8 max-h-[500px] overflow-y-auto pr-1 border-t border-white/8 pt-1">
           {slides.length === 0 ? (
             <p className="text-xs text-neutral-500 py-8 text-center">
-              Prepare announcements, pastor quote cards, wedding flyers, or welcome slides here. Pick a template above to create your first slide.
+              Prepare announcements, pastor quote cards, wedding flyers, or custom slides here. Pick a template above to create your first slide.
             </p>
           ) : (
             slides.map((sl, idx) => {
               const isSelected = sl.id === selectedId;
               const th = findThemeById(sl.themeId, themes);
               const thumb = sl.backgroundImageUrl || sl.portraitUrl;
+              const hasVideoBg = Boolean(sl.backgroundVideoUrl || th?.videoUrl);
               return (
                 <div
                   key={sl.id}
@@ -389,6 +483,11 @@ export function SlidesStudioView({
                     ) : !sl.backgroundColor && th ? (
                       <ThemeBackdrop theme={th} isThumbnail />
                     ) : null}
+                    {hasVideoBg && (
+                      <span className="absolute bottom-0.5 right-0.5 bg-black/75 rounded px-0.5 text-[8px] text-[#D4A853]">
+                        <Film className="w-2.5 h-2.5" />
+                      </span>
+                    )}
                   </div>
                   <div className="min-w-0 flex-1">
                     <p className={`text-xs font-semibold truncate ${isSelected ? 'text-[#D4A853]' : 'text-white'}`}>
@@ -548,6 +647,7 @@ export function SlidesStudioView({
                   }}
                   className="w-full bg-[#0B0D11] border border-white/10 rounded px-2.5 py-1.5 text-white"
                 >
+                  <option value="custom">Custom Slide (Flexible)</option>
                   <option value="announcement">Announcement</option>
                   <option value="pastor_quote">Pastor Quote / Portrait</option>
                   <option value="photo">Photo / Event Flyer</option>
@@ -988,23 +1088,27 @@ export function SlidesStudioView({
 
           {inspectorTab === 'style' && (
             <>
-              <div className="space-y-2">
-                <div className="flex items-center justify-between">
-                  <label className="text-[11px] font-semibold text-[#D4A853]">Background Theme</label>
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-[11px] font-semibold text-[#D4A853]">
+                    Shared Background Library
+                  </label>
                   <input
                     ref={bgInputRef}
                     type="file"
-                    accept={RASTER_ACCEPT}
+                    accept={BG_MEDIA_ACCEPT}
                     className="hidden"
                     onChange={async (e) => {
                       const f = e.target.files?.[0];
                       e.target.value = '';
                       if (!f) return;
+                      const isVideo = f.type.toLowerCase().startsWith('video/');
                       const res = await uploadImage(f, 'background', 'addAsTheme=1');
                       if (res) {
                         updateDraft({
                           themeId: res.theme?.id || draft.themeId,
-                          backgroundImageUrl: res.item.url,
+                          backgroundVideoUrl: isVideo ? res.item.url : undefined,
+                          backgroundImageUrl: isVideo ? undefined : res.item.url,
                           backgroundColor: undefined,
                         });
                       }
@@ -1017,37 +1121,138 @@ export function SlidesStudioView({
                     className="px-2 py-1 rounded bg-white/10 hover:bg-white/15 text-[10px] font-medium text-white inline-flex items-center gap-1"
                   >
                     <Upload className="w-3 h-3" />
-                    {uploadingSlot === 'background' ? 'Uploading…' : 'Upload from PC'}
+                    {uploadingSlot === 'background' ? 'Uploading…' : 'Upload Image / Video'}
                   </button>
                 </div>
 
-                <div className="grid grid-cols-3 gap-1.5 max-h-[140px] overflow-y-auto pr-0.5">
-                  {themes.map((t) => {
-                    const active = draft.themeId === t.id && !draft.backgroundColor && !draft.backgroundImageUrl;
-                    return (
-                      <button
-                        key={t.id}
-                        type="button"
-                        onClick={() =>
-                          updateDraft({
-                            themeId: t.id,
-                            backgroundImageUrl: undefined,
-                            backgroundColor: undefined,
-                          })
-                        }
-                        className={`rounded overflow-hidden border text-left ${
-                          active ? 'border-[#D4A853]' : 'border-white/10 hover:border-white/30'
-                        }`}
-                      >
-                        <div className="h-9 relative overflow-hidden bg-[#080A0F]" style={{ background: t.gradientCss }}>
-                          <ThemeBackdrop theme={t} isThumbnail />
-                        </div>
-                        <p className="text-[9px] text-neutral-200 truncate px-1 py-0.5 bg-[#0B0D11]">
-                          {t.name}
-                        </p>
-                      </button>
-                    );
-                  })}
+                {sharedBackgroundMedia.length > 0 && (
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-[10px] text-neutral-400">
+                      <span>Uploaded Images &amp; Motion Videos ({sharedBackgroundMedia.length})</span>
+                      {(draft.backgroundImageUrl || draft.backgroundVideoUrl) && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateDraft({
+                              backgroundImageUrl: undefined,
+                              backgroundVideoUrl: undefined,
+                            })
+                          }
+                          className="text-[10px] text-neutral-400 hover:text-white"
+                        >
+                          Use Theme Instead
+                        </button>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-3 gap-1.5 max-h-[120px] overflow-y-auto pr-0.5">
+                      {sharedBackgroundMedia.map((m) => {
+                        const isVideo =
+                          m.mimeType?.toLowerCase().startsWith('video/') ||
+                          /\.(mp4|webm)$/i.test(m.url);
+                        const active = isVideo
+                          ? draft.backgroundVideoUrl === m.url
+                          : draft.backgroundImageUrl === m.url;
+                        return (
+                          <button
+                            key={m.id}
+                            type="button"
+                            onClick={() =>
+                              updateDraft(
+                                isVideo
+                                  ? {
+                                      backgroundVideoUrl: m.url,
+                                      backgroundImageUrl: undefined,
+                                      backgroundColor: undefined,
+                                    }
+                                  : {
+                                      backgroundImageUrl: m.url,
+                                      backgroundVideoUrl: undefined,
+                                      backgroundColor: undefined,
+                                    }
+                              )
+                            }
+                            className={`rounded overflow-hidden border text-left ${
+                              active ? 'border-[#D4A853]' : 'border-white/10 hover:border-white/30'
+                            }`}
+                          >
+                            <div className="h-9 relative overflow-hidden bg-[#080A0F]">
+                              {isVideo ? (
+                                <video
+                                  src={m.url}
+                                  muted
+                                  playsInline
+                                  preload="metadata"
+                                  className="w-full h-full object-cover"
+                                />
+                              ) : (
+                                <img
+                                  src={m.url}
+                                  alt={m.name}
+                                  className="w-full h-full object-cover"
+                                />
+                              )}
+                              {isVideo && (
+                                <span className="absolute top-0.5 right-0.5 bg-black/75 text-[#D4A853] rounded px-1 text-[8px] font-semibold">
+                                  MP4
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-[9px] text-neutral-200 truncate px-1 py-0.5 bg-[#0B0D11]">
+                              {m.name}
+                            </p>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                <div className="space-y-1">
+                  <p className="text-[10px] text-neutral-400">
+                    Motion &amp; Static Themes ({themes.length})
+                  </p>
+                  <div className="grid grid-cols-3 gap-1.5 max-h-[160px] overflow-y-auto pr-0.5">
+                    {themes.map((t) => {
+                      const active =
+                        draft.themeId === t.id &&
+                        !draft.backgroundColor &&
+                        !draft.backgroundImageUrl &&
+                        !draft.backgroundVideoUrl;
+                      const isMotion = isAnimatedTheme(t);
+                      return (
+                        <button
+                          key={t.id}
+                          type="button"
+                          onClick={() =>
+                            updateDraft({
+                              themeId: t.id,
+                              backgroundImageUrl: undefined,
+                              backgroundVideoUrl: undefined,
+                              backgroundColor: undefined,
+                            })
+                          }
+                          className={`rounded overflow-hidden border text-left ${
+                            active ? 'border-[#D4A853]' : 'border-white/10 hover:border-white/30'
+                          }`}
+                        >
+                          <div
+                            className="h-9 relative overflow-hidden bg-[#080A0F]"
+                            style={{ background: t.gradientCss }}
+                          >
+                            <ThemeBackdrop theme={t} isThumbnail />
+                            {isMotion && (
+                              <span className="absolute top-0.5 right-0.5 bg-black/70 text-[#D4A853] rounded px-1 text-[8px] font-semibold">
+                                Motion
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-[9px] text-neutral-200 truncate px-1 py-0.5 bg-[#0B0D11]">
+                            {t.name}
+                          </p>
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
               </div>
 
@@ -1062,6 +1267,7 @@ export function SlidesStudioView({
                         updateDraft({
                           backgroundColor: e.target.value,
                           backgroundImageUrl: undefined,
+                          backgroundVideoUrl: undefined,
                         })
                       }
                       className="w-8 h-7 rounded bg-transparent border border-white/15 cursor-pointer"

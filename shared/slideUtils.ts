@@ -119,6 +119,8 @@ export function createDefaultPreparedSlide(
         ? 'Pastor Quote'
         : template === 'photo'
         ? 'Event Photo / Flyer'
+        : template === 'custom'
+        ? 'Custom Slide'
         : 'Welcome Slide',
     template,
     kicker:
@@ -128,6 +130,8 @@ export function createDefaultPreparedSlide(
         ? 'Word For Today'
         : template === 'photo'
         ? 'Special Celebration'
+        : template === 'custom'
+        ? ''
         : 'Welcome',
     title:
       template === 'announcement'
@@ -136,6 +140,8 @@ export function createDefaultPreparedSlide(
         ? '“Faith is obedience in the presence of uncertainty.”'
         : template === 'photo'
         ? 'Congratulations on Your Wedding!'
+        : template === 'custom'
+        ? 'Custom Slide Title'
         : `Welcome to ${churchName || 'Our Sanctuary'}`,
     body:
       template === 'announcement'
@@ -144,6 +150,8 @@ export function createDefaultPreparedSlide(
         ? 'When you step out on God’s Word, heaven backs your obedience.'
         : template === 'photo'
         ? 'May the Lord bless and establish your home in joy and peace.'
+        : template === 'custom'
+        ? 'Type your custom message, prayer point, or service cue here.'
         : 'We are delighted to worship the Lord with you today.',
     footer:
       template === 'announcement'
@@ -160,6 +168,7 @@ export function createDefaultPreparedSlide(
         ? 'theme-broadcast-clean'
         : 'theme-worship',
     backgroundImageUrl: undefined,
+    backgroundVideoUrl: undefined,
     backgroundColor: undefined,
     scrimOpacity: template === 'photo' ? 0.38 : 0.62,
     photoMode: template === 'photo' ? 'plain' : 'overlay',
@@ -187,6 +196,90 @@ export function createDefaultPreparedSlide(
   return base;
 }
 
+export function createBuiltInServicePresetSlides(
+  churchName: string,
+  defaultLogoUrl?: string | null
+): PreparedSlide[] {
+  const now = new Date().toISOString();
+  const safeLogo = isSafeMediaUrl(defaultLogoUrl) ? defaultLogoUrl : undefined;
+  const cleanChurch = (churchName || 'Grace Covenant Sanctuary').trim();
+
+  return [
+    {
+      ...createDefaultPreparedSlide('custom', 0, cleanChurch, safeLogo),
+      id: 'preset-prayer-session',
+      presetKey: 'prayer_session',
+      name: 'Prayer Session',
+      template: 'custom',
+      kicker: 'Corporate Intercession',
+      title: 'Prayer Session',
+      body: 'Let us lift our hearts and voices before the Lord in united prayer.',
+      footer: cleanChurch,
+      themeId: 'theme-altar',
+      fontFamily: 'serif',
+      titleSizePx: 92,
+      bodySizePx: 40,
+      scrimOpacity: 0.62,
+      order: 0,
+      updatedAt: now,
+    },
+    {
+      ...createDefaultPreparedSlide('custom', 1, cleanChurch, safeLogo),
+      id: 'preset-choir-selection',
+      presetKey: 'choir_selection',
+      name: 'Choir Selection',
+      template: 'custom',
+      kicker: 'Special Ministration',
+      title: 'Choir Selection',
+      body: 'Preparing our hearts to receive the ministry of the Sanctuary Choir.',
+      footer: cleanChurch,
+      themeId: 'theme-praise',
+      fontFamily: 'display',
+      titleSizePx: 92,
+      bodySizePx: 40,
+      scrimOpacity: 0.6,
+      order: 1,
+      updatedAt: now,
+    },
+    {
+      ...createDefaultPreparedSlide('custom', 2, cleanChurch, safeLogo),
+      id: 'preset-praise-worship',
+      presetKey: 'praise_worship',
+      name: 'Praise and Worship',
+      template: 'custom',
+      kicker: 'Worship & Adoration',
+      title: 'Praise & Worship',
+      body: 'Enter into His gates with thanksgiving, and into His courts with praise.',
+      footer: cleanChurch,
+      themeId: 'theme-worship',
+      fontFamily: 'sans',
+      titleSizePx: 94,
+      bodySizePx: 40,
+      scrimOpacity: 0.58,
+      order: 2,
+      updatedAt: now,
+    },
+    {
+      ...createDefaultPreparedSlide('announcement', 3, cleanChurch, safeLogo),
+      id: 'preset-announcements',
+      presetKey: 'announcements',
+      name: 'Announcements',
+      template: 'announcement',
+      kicker: 'Church Family News',
+      title: 'Announcements',
+      body: 'Stay connected with upcoming fellowships, midweek services, and ministry updates.',
+      footer: cleanChurch,
+      themeId: 'theme-broadcast-clean',
+      fontFamily: 'sans',
+      titleSizePx: 88,
+      bodySizePx: 40,
+      scrimOpacity: 0.45,
+      order: 3,
+      updatedAt: now,
+    },
+  ];
+}
+
 export function preparedSlideToProjectionSlide(
   ps: PreparedSlide,
   churchName: string,
@@ -199,6 +292,7 @@ export function preparedSlideToProjectionSlide(
     : undefined;
   const effectiveChurch = (ps.churchNameOverride || churchName || '').trim();
   const safeBg = isSafeMediaUrl(ps.backgroundImageUrl) ? ps.backgroundImageUrl : undefined;
+  const safeVideo = isSafeVideoUrl(ps.backgroundVideoUrl) ? ps.backgroundVideoUrl : undefined;
   const safePortrait = isSafeMediaUrl(ps.portraitUrl) ? ps.portraitUrl : undefined;
 
   return {
@@ -215,11 +309,13 @@ export function preparedSlideToProjectionSlide(
     timestamp: new Date().toISOString(),
     customLayout: {
       template: ps.template,
+      presetKey: ps.presetKey,
       kicker: ps.kicker || undefined,
       footer: ps.footer || undefined,
       speakerName: ps.speakerName || undefined,
       speakerRole: ps.speakerRole || undefined,
       backgroundImageUrl: safeBg,
+      backgroundVideoUrl: safeVideo,
       backgroundColor: ps.backgroundColor ? sanitizeHexColor(ps.backgroundColor, '#0B0D11') : undefined,
       scrimOpacity: typeof ps.scrimOpacity === 'number' ? Math.min(0.92, Math.max(0, ps.scrimOpacity)) : 0.58,
       photoMode: ps.photoMode === 'plain' ? 'plain' : 'overlay',
@@ -254,3 +350,185 @@ export function preparedSlideToProjectionSlide(
     },
   };
 }
+
+export interface ChronologicalHymnCue {
+  cueIndex: number;
+  totalCues: number;
+  songId: string;
+  sectionId: string;
+  sectionIndex: number;
+  sectionLabel: string;
+  chunkIndex: number;
+  chunkCount: number;
+  startLineIndex: number;
+  lines: string[];
+  nextLinePreview: string | null;
+}
+
+/**
+ * Flattens a hymn/song chronologically into readable 2-line chunks across all sections.
+ * Long verses/stanzas split cleanly into sequential cues (e.g. Stanza 1 (1/3), (2/3), (3/3))
+ * before advancing smoothly into the next stanza or chorus.
+ */
+export function buildChronologicalHymnCues(
+  song: import('./types.ts').SongRecord,
+  maxLinesPerCue = 2
+): ChronologicalHymnCue[] {
+  const safeMax = Math.max(1, Math.min(4, Math.round(maxLinesPerCue)));
+  const rawCues: Array<Omit<ChronologicalHymnCue, 'cueIndex' | 'totalCues' | 'nextLinePreview'>> = [];
+
+  for (let sectionIndex = 0; sectionIndex < song.sections.length; sectionIndex++) {
+    const section = song.sections[sectionIndex];
+    const cleanLines = (section.lines || []).map((l) => l.trim()).filter(Boolean);
+    if (cleanLines.length === 0) continue;
+
+    const chunks: Array<{ startLineIndex: number; lines: string[] }> = [];
+    for (let i = 0; i < cleanLines.length; i += safeMax) {
+      chunks.push({
+        startLineIndex: i,
+        lines: cleanLines.slice(i, i + safeMax),
+      });
+    }
+
+    const chunkCount = chunks.length;
+    for (let chunkIndex = 0; chunkIndex < chunkCount; chunkIndex++) {
+      rawCues.push({
+        songId: song.id,
+        sectionId: section.id,
+        sectionIndex,
+        sectionLabel: section.label,
+        chunkIndex,
+        chunkCount,
+        startLineIndex: chunks[chunkIndex].startLineIndex,
+        lines: chunks[chunkIndex].lines,
+      });
+    }
+  }
+
+  const totalCues = rawCues.length;
+  return rawCues.map((cue, idx) => ({
+    ...cue,
+    cueIndex: idx,
+    totalCues,
+    nextLinePreview: rawCues[idx + 1]?.lines[0] || null,
+  }));
+}
+
+export function findHymnCueIndexForPosition(
+  cues: ChronologicalHymnCue[],
+  sectionId?: string | null,
+  lineIndex = 0
+): number {
+  if (cues.length === 0) return 0;
+  if (!sectionId) return 0;
+  const matching = cues.filter((c) => c.sectionId === sectionId);
+  if (matching.length === 0) return 0;
+  const safeLine = Math.max(0, Number.isFinite(lineIndex) ? Math.floor(lineIndex) : 0);
+  for (const c of matching) {
+    const endLine = c.startLineIndex + c.lines.length - 1;
+    if (safeLine >= c.startLineIndex && safeLine <= endLine) {
+      return c.cueIndex;
+    }
+  }
+  return matching[0].cueIndex;
+}
+
+export function findHymnCueIndexForSlide(
+  song: import('./types.ts').SongRecord,
+  slide: ProjectionSlide | null | undefined,
+  lyricSync?: { songId?: string | null; sectionId?: string | null; lineIndex?: number } | null,
+  maxLinesPerCue = 2
+): number {
+  const cues = buildChronologicalHymnCues(song, maxLinesPerCue);
+  if (cues.length === 0) return 0;
+
+  if (
+    slide &&
+    slide.songId === song.id &&
+    typeof slide.hymnCueIndex === 'number' &&
+    slide.hymnCueIndex >= 0 &&
+    slide.hymnCueIndex < cues.length
+  ) {
+    return slide.hymnCueIndex;
+  }
+
+  if (slide && slide.songId === song.id && slide.sectionId) {
+    return findHymnCueIndexForPosition(cues, slide.sectionId, slide.lineIndex ?? 0);
+  }
+
+  if (slide?.body) {
+    const slideFirstLine = slide.body
+      .split('\n')
+      .map((l) => l.trim().toLowerCase())
+      .find(Boolean);
+    if (slideFirstLine) {
+      const exactBody = slide.body.trim().toLowerCase();
+      const bodyMatch = cues.find((c) => c.lines.join('\n').trim().toLowerCase() === exactBody);
+      if (bodyMatch) return bodyMatch.cueIndex;
+
+      // Also match when slide subtitle names the section + first line
+      const subLabel = (slide.subtitle || '').split('·')[0].replace(/\s*\(\d+\/\d+\)\s*$/, '').trim().toLowerCase();
+      const lineMatch = cues.find(
+        (c) =>
+          (!subLabel || c.sectionLabel.toLowerCase() === subLabel) &&
+          c.lines.some((l) => l.trim().toLowerCase() === slideFirstLine)
+      );
+      if (lineMatch) return lineMatch.cueIndex;
+    }
+  }
+
+  if (lyricSync && lyricSync.songId === song.id && lyricSync.sectionId) {
+    return findHymnCueIndexForPosition(cues, lyricSync.sectionId, lyricSync.lineIndex ?? 0);
+  }
+
+  if (slide?.subtitle) {
+    const subLabel = slide.subtitle.split('·')[0].replace(/\s*\(\d+\/\d+\)\s*$/, '').trim().toLowerCase();
+    const secMatch = cues.find((c) => c.sectionLabel.toLowerCase() === subLabel);
+    if (secMatch) return secMatch.cueIndex;
+  }
+
+  return 0;
+}
+
+export function buildChronologicalHymnSlide(
+  song: import('./types.ts').SongRecord,
+  cueIndex: number,
+  maxLinesPerCue = 2
+): ProjectionSlide | null {
+  const cues = buildChronologicalHymnCues(song, maxLinesPerCue);
+  if (cues.length === 0) return null;
+  const clampedIdx = Math.max(0, Math.min(cues.length - 1, cueIndex));
+  const cue = cues[clampedIdx];
+  const isHymn = song.category === 'hymn';
+  const editionMeta =
+    isHymn && song.hymnalEdition
+      ? `${song.hymnalEdition}${song.hymnNumber ? ` #${song.hymnNumber}` : ''}`
+      : song.artistOrAuthor;
+  const partSuffix = cue.chunkCount > 1 ? ` (${cue.chunkIndex + 1}/${cue.chunkCount})` : '';
+
+  return {
+    id: `slide-song-${song.id}-${cue.sectionId}-c${cue.chunkIndex}-${Date.now()}`,
+    type: isHymn ? 'hymn' : 'lyric',
+    title: song.title,
+    body: cue.lines.join('\n'),
+    subtitle: `${cue.sectionLabel}${partSuffix} · ${song.title}`,
+    nextLinePreview: cue.nextLinePreview || undefined,
+    metadataLine: editionMeta,
+    verifiedSource: song.source,
+    themeId: isHymn
+      ? 'theme-scripture'
+      : song.tempoBpm && song.tempoBpm > 95
+      ? 'theme-praise'
+      : 'theme-worship',
+    confidence: 0.96,
+    songId: song.id,
+    sectionId: cue.sectionId,
+    lineIndex: cue.startLineIndex,
+    chunkIndex: cue.chunkIndex,
+    chunkCount: cue.chunkCount,
+    hymnCueIndex: cue.cueIndex,
+    hymnTotalCues: cue.totalCues,
+    timestamp: new Date().toISOString(),
+  };
+}
+

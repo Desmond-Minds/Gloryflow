@@ -192,17 +192,20 @@ export interface UploadedMediaItem {
   createdAt: string;
 }
 
-export type SlideTemplateType = 'announcement' | 'pastor_quote' | 'photo' | 'welcome';
+export type SlideTemplateType = 'announcement' | 'pastor_quote' | 'photo' | 'welcome' | 'custom';
+export type PreparedSlidePresetKey = 'prayer_session' | 'choir_selection' | 'praise_worship' | 'announcements';
 export type LogoCornerPosition = 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right';
 export type SlideFontFamily = 'sans' | 'serif' | 'display' | 'mono';
 
 export interface SlideCustomLayout {
   template: SlideTemplateType;
+  presetKey?: PreparedSlidePresetKey;
   kicker?: string;
   footer?: string;
   speakerName?: string;
   speakerRole?: string;
   backgroundImageUrl?: string;
+  backgroundVideoUrl?: string;
   backgroundColor?: string;
   scrimOpacity?: number; // 0 to 0.92
   photoMode?: 'plain' | 'overlay';
@@ -230,6 +233,7 @@ export interface PreparedSlide {
   id: string;
   name: string;
   template: SlideTemplateType;
+  presetKey?: PreparedSlidePresetKey;
   kicker: string;
   title: string;
   body: string;
@@ -238,6 +242,7 @@ export interface PreparedSlide {
   speakerRole: string;
   themeId: string;
   backgroundImageUrl?: string;
+  backgroundVideoUrl?: string;
   backgroundColor?: string;
   scrimOpacity: number;
   photoMode: 'plain' | 'overlay';
@@ -289,6 +294,13 @@ export interface ProjectionSlide {
   customSvgBackdrop?: string;
   customLayout?: SlideCustomLayout;
   preparedSlideId?: string;
+  songId?: string;
+  sectionId?: string;
+  lineIndex?: number;
+  chunkIndex?: number;
+  chunkCount?: number;
+  hymnCueIndex?: number;
+  hymnTotalCues?: number;
   isVerbatimQuote?: boolean;
   scriptureMatchKind?: ScriptureMatchKind;
   similarityScore?: number;
@@ -297,6 +309,15 @@ export interface ProjectionSlide {
   confidence?: number;
   matchReason?: string;
   timestamp: string;
+}
+
+export interface UploadedHymnalInfo {
+  id: string;
+  name: string;
+  format: 'json' | 'xml' | 'txt';
+  fileName: string;
+  songCount: number;
+  uploadedAt: string;
 }
 
 export interface BibleVerseRecord {
@@ -694,6 +715,7 @@ export interface ServiceState {
   autoBroadcastAnnouncements?: boolean;
   announcementBroadcastIntervalMin?: number; // 5 to 30 (default 12)
   lastAnnouncementBroadcastAt?: string | null;
+  lastAnnouncementRecapAt?: string | null;
   showLiveTranscriptionOnStage?: boolean;
   liveTranscriptionPosition?: 'bottom' | 'top';
   liveTranscriptionFontScale?: number; // 0.6 to 2.0 (default 1.0)
@@ -706,6 +728,10 @@ export interface ServiceState {
   secondaryOfflineSttModelId?: string;
   scriptureLocked?: boolean;
   autoScripturePaused?: boolean;
+  activeHymnLocked?: boolean;
+  lockedHymnId?: string | null;
+  lockedHymnTitle?: string | null;
+  lockedHymnReason?: string | null;
   agent3IntervalMin?: 0 | 3 | 5 | 10;
   announcementPolicy?: AnnouncementAutomationPolicy;
   autoGenerateVisualsEnabled?: boolean;
@@ -751,6 +777,7 @@ export interface DirectorBootstrapPayload {
   songs: SongRecord[];
   totalSongCount: number;
   hymnalEditions: Array<{ name: string; count: number }>;
+  uploadedHymnals?: UploadedHymnalInfo[];
   bibleTranslations: string[];
   bibleCatalog: BibleTranslationCatalogItem[];
   bibleBooks: string[];

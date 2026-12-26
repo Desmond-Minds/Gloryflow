@@ -1,9 +1,9 @@
 ====================================================================
 SAVED SERVICE TRANSCRIPT ARCHIVE
 Title:   New Service Session
-Speaker: Pastor
+Speaker: Pastor David Adeyemi
 Date:    2026-12-24
-Lines:   538 | Words: 45271
+Lines:   550 | Words: 45402
 ====================================================================
 
 --- AI SERMON SUMMARY (Lightweight Offline Extractive Analyst) ---
@@ -14,10 +14,16 @@ The message centers on spirit, promises, second in the word. Jesus to fulfill th
 1. Jesus to fulfill the promises is not God made under the Old Testament Genesis to Mal.
 2. It means Christ is the fulfillment of all of God's.
 3. It means Christ is the one all the promises were.
-4. That God Gave on the Old Testament was made for.
-5. Eternal life was not God reacting to the fall of Adam.
-6. Getting in the world we began to look at him the Spirit by the spirit second.
-7. Corinthians the first chapter the 20th second Corinthians chapter 1 verse.
+4. Point number one: Delay is never denial when you walk in faith and obedience.
+5. That God Gave on the Old Testament was made for.
+6. Eternal life was not God reacting to the fall of Adam.
+7. Getting in the world we began to look at him the Spirit by the spirit second.
+
+--- DRAFTED CHURCH ANNOUNCEMENTS (IMPLICIT & EXPLICIT) ---
+1. [IMPLICIT] Youth & Young Adults Meeting
+   When/Where: Upcoming | 5 PM | Youth Hall (Youth & Young Adults)
+   Draft Copy: Attention Youth & Young Adults: Please take note, this coming Friday youth meeting at 5 PM in the Youth Hall.
+   Heard In Transcript: "Please take note, this coming Friday youth meeting at 5 PM in the Youth Hall."
 
 --- FULL SAVED TRANSCRIPTION LOG ---
 [14:03:35] (Master sound mixer) that God Gave on the Old Testament was made for
@@ -558,3 +564,15 @@ The message centers on spirit, promises, second in the word. Jesus to fulfill th
 [14:29:42] (Master sound mixer) Ezekiel, I give you a new spirit will I put within you and I will take away the stony heart out of your flesh and I will give you a heart of flesh. Next verse. And I will put my spirit within you and cause you to walk in my statutes and you shall keep my judgments and do them. I will. I will. I will. Demanding nothing from you. That's the new covenant. I will. I will. I will put. I will take. I will
 [14:29:45] (Master sound mixer) Ezekiel, I give you a new spirit will I put within you and I will take away the stony heart out of your flesh and I will give you a heart of flesh. Next verse. And I will put my spirit within you and cause you to walk in my statutes and you shall keep my judgments and do them. I will. I will. I will. Demanding nothing from you. That's the new covenant. I will. I will. I will put. I will take. I will cause.
 [14:29:47] (Master sound mixer) Ezekiel, I give you a new spirit will I put within you and I will take away the stony heart out of your flesh and I will give you a heart of flesh. Next verse. And I will put my spirit within you and cause you to walk in my statutes and you shall keep my judgments and do them. I will. I will. I will. Demanding nothing from you. That's the new covenant. I will. I will. I will put. I will take. I will cause. I will
+[14:45:34] (Pastor) Please take note, this coming Friday youth meeting at 5 PM in the Youth Hall.
+[14:45:35] (Pastor) Point number one: Delay is never denial when you walk in faith and obedience.
+[14:45:35] (Worship leader) Let us sing Baptist Hymnal 200
+[14:45:35] (Worship leader) Open SS&S 517 right now
+[14:45:35] (Worship leader) What a friend we have in Jesus all our sins and griefs to bear
+[14:46:03] (Pastor) Please take note, this coming Thursday leadership meeting at 7 PM in the Conference Hall.
+[14:46:04] (Pastor) Point number one: Faith is trusting God before you see the answer.
+[14:46:04] (Pastor) Point number two: Obedience unlocks every covenant blessing of God.
+[14:46:04] (MC) Dont forget our choir rehearsal this coming Thursday at 6:30 PM in the Main Sanctuary.
+[14:46:04] (Worship leader) Let us sing Baptist Hymnal 200
+[14:46:04] (Worship leader) Open SS&S 517 right now
+[14:46:04] (Worship leader) What a friend we have in Jesus all our sins and griefs to bear

@@ -2486,10 +2486,27 @@ export default function App() {
             songs={data.songs}
             totalSongCount={data.totalSongCount || data.songs.length}
             hymnalEditions={data.hymnalEditions || []}
+            uploadedHymnals={data.uploadedHymnals || []}
             activeSongId={serviceState.lyricSync.songId}
             activeSectionId={serviceState.lyricSync.sectionId}
             onProjectSlide={handleProjectAndReturn}
             onCreateSong={handleCreateSong}
+            onHymnLibraryChanged={(payload) => {
+              setData((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      songs: payload.songs || prev.songs,
+                      totalSongCount:
+                        typeof payload.totalSongCount === 'number'
+                          ? payload.totalSongCount
+                          : prev.totalSongCount,
+                      hymnalEditions: payload.hymnalEditions || prev.hymnalEditions,
+                      uploadedHymnals: payload.uploadedHymnals || prev.uploadedHymnals,
+                    }
+                  : prev
+              );
+            }}
           />
         )}
 

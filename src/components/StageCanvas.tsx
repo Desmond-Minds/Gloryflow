@@ -1,5 +1,5 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { isAnimatedTheme, isSafeMediaUrl } from '../../shared/slideUtils.ts';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { isAnimatedTheme, isSafeMediaUrl, isSafeVideoUrl } from '../../shared/slideUtils.ts';
 import type {
   ProjectionSlide,
   StageTypographySettings,
@@ -132,7 +132,7 @@ export function StageCanvas({
 
   // EasyWorship-style bold auto-fit: binary search the largest crisp size that fills the stage box without clipping
   useLayoutEffect(() => {
-    if (blackout || clearTextOnly || lowerThirdMode) return;
+    if (blackout || clearTextOnly || lowerThirdMode || slide.customLayout) return;
 
     if (typo.fontSizeMode === 'custom') {
       const target = Math.max(9, Math.round(clamp(typo.customFontSizePx, 28, 180) * scale));
@@ -200,9 +200,24 @@ export function StageCanvas({
     liveCaptionPosition,
   ]);
 
-  const isLightTheme = theme.tone === 'light' || (!theme.tone && isHexDark(theme.textColor));
-  const textColorResolved = theme.textColor || (isLightTheme ? '#0F172A' : '#F8FAFC');
-  const accentColorResolved = theme.accentColor || (isLightTheme ? '#92400E' : '#F0C76E');
+  const layout = slide.customLayout;
+  const customVideoSrc =
+    layout && isSafeVideoUrl(layout.backgroundVideoUrl) ? layout.backgroundVideoUrl : undefined;
+  const customBgSrc =
+    layout && !customVideoSrc && isSafeMediaUrl(layout.backgroundImageUrl)
+      ? layout.backgroundImageUrl
+      : undefined;
+  const effectiveTheme = useMemo<VisualTheme>(() => {
+    if (customVideoSrc) {
+      return { ...theme, videoUrl: customVideoSrc, backdropType: 'video' };
+    }
+    return theme;
+  }, [theme, customVideoSrc]);
+
+  const isLightTheme =
+    effectiveTheme.tone === 'light' || (!effectiveTheme.tone && isHexDark(effectiveTheme.textColor));
+  const textColorResolved = effectiveTheme.textColor || (isLightTheme ? '#0F172A' : '#F8FAFC');
+  const accentColorResolved = effectiveTheme.accentColor || (isLightTheme ? '#92400E' : '#F0C76E');
 
   const outerShapeClass = isStageOutput
     ? `relative w-full h-full overflow-hidden select-none ${isLightTheme ? 'bg-[#F5F2EB]' : 'bg-[#080A0F]'}`
@@ -255,7 +270,11 @@ export function StageCanvas({
   const bottomCuePx = Math.max(8, Math.round(24 * scale));
   const alignClass = typo.textAlign === 'left' ? 'items-start text-left' : 'items-center text-center';
   const scrimBoost = typo.textShadow === 'strong' ? 0.2 : 0.14;
-  const animatedBg = !slide.customSvgBackdrop && isAnimatedTheme(theme);
+  const animatedBg =
+    !slide.customSvgBackdrop &&
+    !customBgSrc &&
+    !(layout?.backgroundColor && !customVideoSrc) &&
+    isAnimatedTheme(effectiveTheme);
 
   const trimmedCaption =
     showLiveCaption && liveCaptionText && !blackout
@@ -300,19 +319,20 @@ export function StageCanvas({
     </div>
   ) : null;
 
-  // Custom prepared slide layout (WYSIWYG across Slides Studio, Preview, Live, and fullscreen HDMI Stage)
-  const layout = slide.customLayout;
-  if (layout) {
+  const layoutFontClass = layout
+    ? layout.fontFamily === 'serif'
+      ? 'font-stage-serif'
+      : layout.fontFamily === 'display'
+      ? 'font-display'
+      : layout.fontFamily === 'mono'
+      ? 'font-mono-tabular'
+      : ''
+    : '';
+
+  const renderCustomLayoutForeground = () => {
+    if (!layout) return null;
     const isPlainPhoto = layout.template === 'photo' && layout.photoMode === 'plain';
     const isPortrait = layout.template === 'pastor_quote' && Boolean(layout.portraitUrl);
-    const fontClass =
-      layout.fontFamily === 'serif'
-        ? 'font-stage-serif'
-        : layout.fontFamily === 'display'
-        ? 'font-display'
-        : layout.fontFamily === 'mono'
-        ? 'font-mono-tabular'
-        : '';
     const customWeightClass =
       layout.fontWeight === 'extrabold'
         ? 'font-extrabold'
@@ -325,8 +345,8 @@ export function StageCanvas({
         : layout.textAlign === 'right'
         ? 'items-end text-right'
         : 'items-center text-center';
-    const textColor = layout.textColor || theme.textColor || '#F8FAFC';
-    const accentColor = layout.accentColor || theme.accentColor || '#D4A853';
+    const textColor = layout.textColor || effectiveTheme.textColor || '#F8FAFC';
+    const accentColor = layout.accentColor || effectiveTheme.accentColor || '#D4A853';
     const titlePx = Math.max(11, Math.round(clamp(layout.titleSizePx ?? 74, 24, 160) * scale));
     const bodyPx = Math.max(9, Math.round(clamp(layout.bodySizePx ?? 40, 18, 120) * scale));
     const kickerPx = Math.max(8, Math.round(28 * scale));
@@ -358,9 +378,6 @@ export function StageCanvas({
       !lowerThirdMode &&
       ((layout.showLogo && Boolean(safeLogoUrl)) ||
         (layout.showChurchName && Boolean(layout.churchNameText)));
-    const customBgSrc = isSafeMediaUrl(layout.backgroundImageUrl)
-      ? layout.backgroundImageUrl
-      : undefined;
     const scrim = clamp(layout.scrimOpacity ?? (isPlainPhoto ? 0 : 0.6), 0, 0.92);
     const customShadow = `0 ${Math.max(1, Math.round(3 * scale))}px ${Math.max(6, Math.round(18 * scale))}px rgba(0,0,0,0.88)`;
     const overlayJustify =
@@ -371,34 +388,12 @@ export function StageCanvas({
           ? 'justify-center'
           : 'justify-end'
         : 'justify-center';
-    return (
-      <div
-        ref={containerRef}
-        className={`${outerShapeClass} ${fontClass} ${className}`}
-        style={{ background: layout.backgroundColor || theme.gradientCss }}
-      >
-        {customBgSrc ? (
-          <img
-            src={customBgSrc}
-            alt={slide.title || 'Slide background'}
-            referrerPolicy="no-referrer"
-            className={`absolute inset-0 w-full h-full ${
-              layout.template === 'photo' && layout.photoFit === 'contain'
-                ? 'object-contain bg-black'
-                : 'object-cover'
-            }`}
-          />
-        ) : !layout.backgroundColor ? (
-          <ThemeBackdrop
-            theme={theme}
-            speed={motionSpeed}
-            paused={motionPaused}
-          />
-        ) : null}
 
+    return (
+      <>
         {!isPlainPhoto && scrim > 0 && (
           <div
-            className="absolute inset-0"
+            className="absolute inset-0 pointer-events-none"
             style={{
               background:
                 layout.template === 'photo' && layout.overlayPosition === 'bottom'
@@ -573,20 +568,34 @@ export function StageCanvas({
             )}
           </div>
         )}
-        {captionOverlay}
-      </div>
+      </>
     );
-  }
-
+  };
 
   return (
     <div
       ref={containerRef}
-      className={`${outerShapeClass} ${className}`}
-      style={{ background: theme.gradientCss }}
+      className={`${outerShapeClass} ${layoutFontClass} ${className}`}
+      style={{
+        background:
+          layout?.backgroundColor && !customVideoSrc && !customBgSrc
+            ? layout.backgroundColor
+            : effectiveTheme.gradientCss,
+      }}
     >
-      {/* Background visual image or custom AI-generated SVG composition */}
-      {slide.customSvgBackdrop ? (
+      {/* Persistent unified backdrop slot: keeps video/motion loops running seamlessly without restarting across slide changes */}
+      {customBgSrc ? (
+        <img
+          src={customBgSrc}
+          alt={slide.title || 'Slide background'}
+          referrerPolicy="no-referrer"
+          className={`absolute inset-0 w-full h-full ${
+            layout?.template === 'photo' && layout.photoFit === 'contain'
+              ? 'object-contain bg-black'
+              : 'object-cover'
+          }`}
+        />
+      ) : layout?.backgroundColor && !customVideoSrc ? null : !layout && slide.customSvgBackdrop ? (
         slide.customSvgBackdrop.startsWith('data:image/') ||
         slide.customSvgBackdrop.startsWith('/api/media/') ? (
           <img
@@ -602,38 +611,42 @@ export function StageCanvas({
         )
       ) : (
         <ThemeBackdrop
-          theme={theme}
+          theme={effectiveTheme}
           speed={motionSpeed}
           paused={motionPaused}
-          className={theme.id === 'theme-worship' ? 'blur-[2px] scale-105' : ''}
+          className={!layout && effectiveTheme.id === 'theme-worship' ? 'blur-[2px] scale-105' : ''}
         />
       )}
 
-      {/* Measured contrast scrim (lighter over motion/GIF/video so gentle animation glows through) */}
-      <div
-        className="absolute inset-0 pointer-events-none"
-        style={{
-          background: isLightTheme
-            ? animatedBg
-              ? `radial-gradient(circle at 50% 48%, rgba(248,250,252,${Math.min(
-                  0.62,
-                  Math.max(0.24, theme.scrimOpacity)
-                )}) 0%, rgba(248,250,252,${Math.min(0.46, Math.max(0.16, theme.scrimOpacity * 0.72))}) 100%)`
-              : `radial-gradient(circle at 50% 48%, rgba(248,250,252,${Math.min(
-                  0.92,
-                  theme.scrimOpacity + scrimBoost * 0.55
-                )}) 0%, rgba(248,250,252,${Math.min(0.9, theme.scrimOpacity)}) 100%)`
-            : animatedBg
-            ? `radial-gradient(circle at 50% 48%, rgba(4,6,12,${Math.min(
-                0.5,
-                Math.max(0.2, theme.scrimOpacity + 0.08)
-              )}) 0%, rgba(4,6,12,${Math.min(0.42, Math.max(0.14, theme.scrimOpacity * 0.7))}) 100%)`
-            : `radial-gradient(circle at 50% 48%, rgba(4,6,12,${Math.min(
-                0.94,
-                theme.scrimOpacity + scrimBoost
-              )}) 0%, rgba(4,6,12,${Math.min(0.92, theme.scrimOpacity + 0.06)}) 100%)`,
-        }}
-      />
+      {layout ? (
+        renderCustomLayoutForeground()
+      ) : (
+        <>
+          {/* Measured contrast scrim (lighter over motion/GIF/video so gentle animation glows through) */}
+          <div
+            className="absolute inset-0 pointer-events-none"
+            style={{
+              background: isLightTheme
+                ? animatedBg
+                  ? `radial-gradient(circle at 50% 48%, rgba(248,250,252,${Math.min(
+                      0.62,
+                      Math.max(0.24, effectiveTheme.scrimOpacity)
+                    )}) 0%, rgba(248,250,252,${Math.min(0.46, Math.max(0.16, effectiveTheme.scrimOpacity * 0.72))}) 100%)`
+                  : `radial-gradient(circle at 50% 48%, rgba(248,250,252,${Math.min(
+                      0.92,
+                      effectiveTheme.scrimOpacity + scrimBoost * 0.55
+                    )}) 0%, rgba(248,250,252,${Math.min(0.9, effectiveTheme.scrimOpacity)}) 100%)`
+                : animatedBg
+                ? `radial-gradient(circle at 50% 48%, rgba(4,6,12,${Math.min(
+                    0.5,
+                    Math.max(0.2, effectiveTheme.scrimOpacity + 0.08)
+                  )}) 0%, rgba(4,6,12,${Math.min(0.42, Math.max(0.14, effectiveTheme.scrimOpacity * 0.7))}) 100%)`
+                : `radial-gradient(circle at 50% 48%, rgba(4,6,12,${Math.min(
+                    0.94,
+                    effectiveTheme.scrimOpacity + scrimBoost
+                  )}) 0%, rgba(4,6,12,${Math.min(0.92, effectiveTheme.scrimOpacity + 0.06)}) 100%)`,
+            }}
+          />
 
       {!clearTextOnly && (
         <>
@@ -735,19 +748,43 @@ export function StageCanvas({
                   )}px`,
                 }}
               >
-                {slide.type === 'announcement' && (
-                  <p
-                    className="font-bold tracking-[0.14em] uppercase shrink-0"
-                    style={{
-                      fontSize: `${categoryPx}px`,
-                      marginBottom: `${Math.max(4, Math.round(20 * scale))}px`,
-                      color: accentColorResolved,
-                      textShadow: shadowValue,
-                    }}
-                  >
-                    Church Announcement
-                  </p>
-                )}
+                {slide.type === 'announcement' && (() => {
+                  const isRecapList =
+                    slide.verifiedSource?.toLowerCase().includes('recap') ||
+                    slide.title.toLowerCase().includes('summary');
+                  const showEventHeadline =
+                    !isRecapList &&
+                    Boolean(slide.title) &&
+                    slide.title.trim().toLowerCase() !== 'church announcement';
+                  return (
+                    <>
+                      <p
+                        className="font-extrabold tracking-[0.14em] uppercase shrink-0"
+                        style={{
+                          fontSize: `${categoryPx}px`,
+                          marginBottom: `${Math.max(4, Math.round((showEventHeadline ? 10 : 20) * scale))}px`,
+                          color: accentColorResolved,
+                          textShadow: shadowValue,
+                        }}
+                      >
+                        {isRecapList ? 'Announcement Summary' : 'Church Announcement'}
+                      </p>
+                      {showEventHeadline && (
+                        <p
+                          className="font-extrabold tracking-tight shrink-0"
+                          style={{
+                            fontSize: `${Math.max(9, Math.round(44 * scale * refScale))}px`,
+                            marginBottom: `${Math.max(4, Math.round(18 * scale))}px`,
+                            color: textColorResolved,
+                            textShadow: shadowValue,
+                          }}
+                        >
+                          {slide.title}
+                        </p>
+                      )}
+                    </>
+                  );
+                })()}
                 {slide.type === 'key_point' && (
                   <p
                     className="font-extrabold tracking-[0.14em] uppercase shrink-0"
@@ -821,6 +858,45 @@ export function StageCanvas({
                   </div>
                 )}
 
+                {slide.type === 'announcement' && (slide.subtitle || slide.metadataLine) && (
+                  <div
+                    className={`border-t w-full max-w-[90%] shrink-0 ${
+                      isLightTheme ? 'border-slate-900/20' : 'border-white/20'
+                    }`}
+                    style={{
+                      marginTop: `${Math.max(6, Math.round(24 * scale))}px`,
+                      paddingTop: `${Math.max(4, Math.round(16 * scale))}px`,
+                    }}
+                  >
+                    {slide.subtitle && (
+                      <p
+                        className="font-extrabold tracking-wide"
+                        style={{
+                          fontSize: `${Math.max(8, Math.round(32 * scale * refScale))}px`,
+                          color: accentColorResolved,
+                          textShadow: shadowValue,
+                        }}
+                      >
+                        {slide.subtitle}
+                      </p>
+                    )}
+                    {slide.metadataLine && (
+                      <p
+                        className={`font-semibold tracking-wide ${
+                          isLightTheme ? 'text-slate-800/80' : 'text-white/75'
+                        }`}
+                        style={{
+                          marginTop: `${Math.max(2, Math.round(6 * scale))}px`,
+                          fontSize: `${Math.max(7, Math.round(24 * scale * refScale))}px`,
+                          textShadow: shadowValue,
+                        }}
+                      >
+                        {slide.metadataLine}
+                      </p>
+                    )}
+                  </div>
+                )}
+
                 {(slide.type === 'quotation' ||
                   slide.type === 'scripture' ||
                   (slide.type === 'key_point' && slide.subtitle) ||
@@ -875,6 +951,8 @@ export function StageCanvas({
               )}
             </div>
           )}
+        </>
+      )}
         </>
       )}
       {captionOverlay}

@@ -19,6 +19,7 @@ import type {
   VoiceCueRule,
 } from '../../shared/types.ts';
 import { findCatalogThemeById } from '../../shared/themeCatalog.ts';
+import { createBuiltInServicePresetSlides } from '../../shared/slideUtils.ts';
 import { cloneDefaultVoiceCueRules } from '../voiceCueEngine.ts';
 
 export const DEFAULT_STAGE_TYPOGRAPHY: StageTypographySettings = {
@@ -140,6 +141,7 @@ export interface PersistedStoreData {
   uploadedMedia: UploadedMediaItem[];
   autonomyDefaultVersion?: number;
   voiceCueRulesVersion?: number;
+  preparedSlidePresetsVersion?: number;
 }
 
 export const DATA_DIR = process.env.GLORYFLOW_DATA_DIR
@@ -355,11 +357,11 @@ export function createInitialStoreData(): PersistedStoreData {
       {
         id: 'sched-4',
         order: 4,
-        title: 'Congregational Hymn (SS&S 120 — Amazing Grace)',
+        title: 'Congregational Hymn (SS&S 894 — Amazing Grace)',
         stage: 'Congregational hymns',
         durationMinutes: 6,
         assignee: 'Congregation',
-        linkedSongId: 'hymn-sss-120',
+        linkedSongId: 'hymn-sss-894',
         status: 'upcoming',
       },
       {
@@ -394,10 +396,11 @@ export function createInitialStoreData(): PersistedStoreData {
     customSongs: [],
     customVerses: [],
     customThemes: [],
-    preparedSlides: [],
+    preparedSlides: createBuiltInServicePresetSlides('Grace Covenant Sanctuary', null),
     uploadedMedia: [],
     autonomyDefaultVersion: 2,
     voiceCueRulesVersion: 2,
+    preparedSlidePresetsVersion: 1,
   };
 }
 
@@ -570,6 +573,28 @@ export function loadPersistedStore(): PersistedStoreData {
           autonomyMode: 'assisted',
         };
         merged.autonomyDefaultVersion = 2;
+        savePersistedStore(merged);
+      }
+      if ((parsed.preparedSlidePresetsVersion ?? 0) < 1) {
+        const defaults = createBuiltInServicePresetSlides(
+          merged.serviceState.churchName,
+          merged.serviceState.churchLogoUrl
+        );
+        const existingPresetKeys = new Set(
+          merged.preparedSlides.map((s) => s.presetKey || s.name.trim().toLowerCase())
+        );
+        const missing = defaults.filter(
+          (d) =>
+            !existingPresetKeys.has(d.presetKey || '') &&
+            !existingPresetKeys.has(d.name.trim().toLowerCase())
+        );
+        if (missing.length > 0) {
+          merged.preparedSlides = [...merged.preparedSlides, ...missing].map((s, idx) => ({
+            ...s,
+            order: idx,
+          }));
+        }
+        merged.preparedSlidePresetsVersion = 1;
         savePersistedStore(merged);
       }
       return merged;

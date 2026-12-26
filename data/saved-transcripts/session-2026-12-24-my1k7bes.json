@@ -1,14 +1,14 @@
 {
   "id": "session-2026-12-24-my1k7bes",
   "title": "New Service Session",
-  "speaker": "Pastor",
+  "speaker": "Pastor David Adeyemi",
   "serviceDate": "2026-12-24",
   "createdAt": "2026-12-24T12:50:09.412Z",
-  "updatedAt": "2026-12-24T14:29:47.707Z",
-  "lineCount": 538,
-  "wordCount": 45271,
+  "updatedAt": "2026-12-26T14:46:04.853Z",
+  "lineCount": 550,
+  "wordCount": 45402,
   "keyPointCount": 7,
-  "announcementCount": 0,
+  "announcementCount": 1,
   "lines": [
     {
       "id": "tr-1798121015735-6f3l",
@@ -4313,27 +4313,149 @@
       "timestamp": "2026-12-24T14:29:47.703Z",
       "elapsedFormatted": "[00:05:12]",
       "providerId": "gemini-transcribe-live-1"
+    },
+    {
+      "id": "tr-1798296334967-2c8j",
+      "text": "Please take note, this coming Friday youth meeting at 5 PM in the Youth Hall.",
+      "channel": "Pastor",
+      "timestamp": "2026-12-26T14:45:34.961Z",
+      "elapsedFormatted": "[00:00:27]",
+      "providerId": "gemini-live"
+    },
+    {
+      "id": "tr-1798296335493-1tz4",
+      "text": "Point number one: Delay is never denial when you walk in faith and obedience.",
+      "channel": "Pastor",
+      "timestamp": "2026-12-26T14:45:35.490Z",
+      "elapsedFormatted": "[00:00:28]",
+      "providerId": "gemini-live"
+    },
+    {
+      "id": "tr-1798296335793-8urt",
+      "text": "Let us sing Baptist Hymnal 200",
+      "channel": "Worship leader",
+      "timestamp": "2026-12-26T14:45:35.793Z",
+      "elapsedFormatted": "[00:00:28]",
+      "providerId": "gemini-live"
+    },
+    {
+      "id": "tr-1798296335813-to58",
+      "text": "Open SS&S 517 right now",
+      "channel": "Worship leader",
+      "timestamp": "2026-12-26T14:45:35.813Z",
+      "elapsedFormatted": "[00:00:28]",
+      "providerId": "gemini-live"
+    },
+    {
+      "id": "tr-1798296335835-np1j",
+      "text": "What a friend we have in Jesus all our sins and griefs to bear",
+      "channel": "Worship leader",
+      "timestamp": "2026-12-26T14:45:35.834Z",
+      "elapsedFormatted": "[00:00:28]",
+      "providerId": "gemini-live"
+    },
+    {
+      "id": "tr-1798296363844-hi05",
+      "text": "Please take note, this coming Thursday leadership meeting at 7 PM in the Conference Hall.",
+      "channel": "Pastor",
+      "timestamp": "2026-12-26T14:46:03.843Z",
+      "elapsedFormatted": "[00:00:56]",
+      "providerId": "gemini-live"
+    },
+    {
+      "id": "tr-1798296364202-kegs",
+      "text": "Point number one: Faith is trusting God before you see the answer.",
+      "channel": "Pastor",
+      "timestamp": "2026-12-26T14:46:04.201Z",
+      "elapsedFormatted": "[00:00:56]",
+      "providerId": "gemini-live"
+    },
+    {
+      "id": "tr-1798296364720-79gg",
+      "text": "Point number two: Obedience unlocks every covenant blessing of God.",
+      "channel": "Pastor",
+      "timestamp": "2026-12-26T14:46:04.719Z",
+      "elapsedFormatted": "[00:00:57]",
+      "providerId": "gemini-live"
+    },
+    {
+      "id": "tr-1798296364778-1zhz",
+      "text": "Dont forget our choir rehearsal this coming Thursday at 6:30 PM in the Main Sanctuary.",
+      "channel": "MC",
+      "timestamp": "2026-12-26T14:46:04.778Z",
+      "elapsedFormatted": "[00:00:57]",
+      "providerId": "gemini-live"
+    },
+    {
+      "id": "tr-1798296364815-xk53",
+      "text": "Let us sing Baptist Hymnal 200",
+      "channel": "Worship leader",
+      "timestamp": "2026-12-26T14:46:04.815Z",
+      "elapsedFormatted": "[00:00:57]",
+      "providerId": "gemini-live"
+    },
+    {
+      "id": "tr-1798296364833-7pf3",
+      "text": "Open SS&S 517 right now",
+      "channel": "Worship leader",
+      "timestamp": "2026-12-26T14:46:04.833Z",
+      "elapsedFormatted": "[00:00:57]",
+      "providerId": "gemini-live"
+    },
+    {
+      "id": "tr-1798296364847-vhks",
+      "text": "What a friend we have in Jesus all our sins and griefs to bear",
+      "channel": "Worship leader",
+      "timestamp": "2026-12-26T14:46:04.847Z",
+      "elapsedFormatted": "[00:00:57]",
+      "providerId": "gemini-live"
     }
   ],
   "analysis": {
-    "analyzedAt": "2026-12-24T14:25:33.673Z",
+    "analyzedAt": "2026-12-26T14:45:55.614Z",
     "engineUsed": "Lightweight Offline Extractive Analyst",
-    "lineCountAnalyzed": 488,
+    "lineCountAnalyzed": 543,
     "summary": "The message centers on spirit, promises, second in the word. Jesus to fulfill the promises is not God made under the Old Testament Genesis to Mal. It means Christ is the fulfillment of all of God's.",
     "centralTheme": "Spirit, Promises, Second in the Word",
     "keyPoints": [
       "Jesus to fulfill the promises is not God made under the Old Testament Genesis to Mal.",
       "It means Christ is the fulfillment of all of God's.",
       "It means Christ is the one all the promises were.",
+      "Point number one: Delay is never denial when you walk in faith and obedience.",
       "That God Gave on the Old Testament was made for.",
       "Eternal life was not God reacting to the fall of Adam.",
-      "Getting in the world we began to look at him the Spirit by the spirit second.",
-      "Corinthians the first chapter the 20th second Corinthians chapter 1 verse."
+      "Getting in the world we began to look at him the Spirit by the spirit second."
     ],
     "punchlines": [],
-    "draftedAnnouncements": []
+    "draftedAnnouncements": [
+      {
+        "id": "ann-ai-1798296355662-0-jzj",
+        "title": "Youth & Young Adults Meeting",
+        "broadcastTitle": "YOUTH & YOUNG ADULTS MEETING — 5 PM",
+        "dateText": "Upcoming",
+        "rawDatePhrase": "Upcoming",
+        "resolvedDate": "Upcoming",
+        "timeText": "5 PM",
+        "venue": "Youth Hall",
+        "organizer": "Youth & Young Adults",
+        "targetGroup": "Youth & Young Adults",
+        "summary": "Attention Youth & Young Adults: Please take note, this coming Friday youth meeting at 5 PM in the Youth Hall.",
+        "draftCopy": "Attention Youth & Young Adults: Please take note, this coming Friday youth meeting at 5 PM in the Youth Hall.",
+        "rawTranscript": "Please take note, this coming Friday youth meeting at 5 PM in the Youth Hall.",
+        "sourceExcerpt": "Please take note, this coming Friday youth meeting at 5 PM in the Youth Hall.",
+        "isImplicit": true,
+        "confidence": 0.84,
+        "uncertainFields": [
+          "date"
+        ],
+        "elapsedFormatted": "[00:00:48]",
+        "sessionId": "session-2026-12-24-my1k7bes",
+        "status": "detected",
+        "createdAt": "2026-12-26T14:45:55.662Z"
+      }
+    ]
   },
-  "lastAnalyzedAt": "2026-12-24T14:25:33.673Z",
+  "lastAnalyzedAt": "2026-12-26T14:45:55.614Z",
   "lastEngineUsed": "Lightweight Offline Extractive Analyst",
   "summaryPreview": "The message centers on spirit, promises, second in the word. Jesus to fulfill the promises is not God made under the Old Testament Genesis to Mal. It means Christ is the fulfillmen"
 }

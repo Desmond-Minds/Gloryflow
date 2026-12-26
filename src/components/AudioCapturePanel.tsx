@@ -4746,7 +4746,7 @@ export function AudioCapturePanel({
           type="text"
           value={manualCue}
           onChange={(e) => setManualCue(e.target.value)}
-          placeholder={`Speak or type a cue as ${activeChannel} (e.g. "Romans 8:28", "Plans I have to prosper you", or "SS&S 120 stanza 2")`}
+          placeholder={`Speak or type a cue as ${activeChannel} (e.g. "Romans 8:28", "Plans I have to prosper you", or "SS&S 517 stanza 2")`}
           className="flex-1 min-w-0 bg-[#0B0D11] border border-white/10 rounded-md px-3 py-1.5 text-xs text-white placeholder:text-neutral-500 focus:outline-none focus:border-[#D4A853]"
         />
         <button

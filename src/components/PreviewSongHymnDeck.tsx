@@ -11,6 +11,11 @@ import {
   Sparkles,
   Trash2,
 } from 'lucide-react';
+import {
+  buildChronologicalHymnCues,
+  buildChronologicalHymnSlide,
+  findHymnCueIndexForSlide,
+} from '../../shared/slideUtils.ts';
 import type { ProjectionSlide, SongRecord, SongSection } from '../../shared/types.ts';
 
 interface PreviewSongHymnDeckProps {
@@ -191,6 +196,7 @@ export function PreviewSongHymnDeck({
 }: PreviewSongHymnDeckProps) {
   const [deckMode, setDeckMode] = useState<'select' | 'paste'>('select');
   const [query, setQuery] = useState('');
+  const [hymnNumberQuery, setHymnNumberQuery] = useState('');
   const [editionFilter, setEditionFilter] = useState('all');
   const [searchResults, setSearchResults] = useState<SongRecord[]>(songs);
   const [selectedSong, setSelectedSong] = useState<SongRecord | null>(liveSyncedSong || songs[0] || null);
@@ -226,10 +232,12 @@ export function PreviewSongHymnDeck({
     }
   }, [liveSyncedSong, songs, selectedSong]);
 
-  // Live search across the entire hymn & song library
+  // Live search across the entire hymn & song library (supports dual search: Hymn # or Title/Lyrics)
   useEffect(() => {
-    const q = query.trim();
-    if (!q && editionFilter === 'all') {
+    const numQ = hymnNumberQuery.trim().replace(/^#/, '');
+    const textQ = query.trim();
+    const effectiveQ = numQ ? `#${numQ}${textQ ? ` ${textQ}` : ''}` : textQ;
+    if (!effectiveQ && editionFilter === 'all') {
       setSearchResults(songs);
       return;
     }
@@ -237,7 +245,7 @@ export function PreviewSongHymnDeck({
     const timer = setTimeout(async () => {
       try {
         const params = new URLSearchParams({
-          q,
+          q: effectiveQ,
           edition: editionFilter,
           limit: '40',
         });
@@ -245,18 +253,25 @@ export function PreviewSongHymnDeck({
         if (!resp.ok || cancelled) return;
         const json = (await resp.json()) as { songs: SongRecord[] };
         if (!cancelled) {
-          setSearchResults(json.songs || []);
+          const list = json.songs || [];
+          setSearchResults(list);
+          // Auto-select exact hymn number match when searching by number
+          if (numQ && list.length > 0) {
+            const exact = list.find((s) => String(s.hymnNumber || '') === numQ) || list[0];
+            if (exact) setSelectedSong(exact);
+          }
         }
       } catch {
-        // fallback to client filter
         if (!cancelled) {
-          const lower = q.toLowerCase();
+          const lower = textQ.toLowerCase();
           setSearchResults(
             songs.filter(
               (s) =>
-                s.title.toLowerCase().includes(lower) ||
-                String(s.hymnNumber || '').includes(lower) ||
-                s.openingLine.toLowerCase().includes(lower)
+                (!numQ || String(s.hymnNumber || '') === numQ) &&
+                (!lower ||
+                  s.title.toLowerCase().includes(lower) ||
+                  String(s.hymnNumber || '').includes(lower) ||
+                  s.openingLine.toLowerCase().includes(lower))
             )
           );
         }
@@ -266,20 +281,42 @@ export function PreviewSongHymnDeck({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [query, editionFilter, songs]);
+  }, [query, hymnNumberQuery, editionFilter, songs]);
 
   const activeSong = selectedSong || liveSyncedSong || searchResults[0] || songs[0] || null;
 
+  const activeSongCues = useMemo(
+    () => (activeSong ? buildChronologicalHymnCues(activeSong, 2) : []),
+    [activeSong]
+  );
+
+  const activeLiveCueIndex = useMemo(() => {
+    if (!activeSong) return -1;
+    const isSameSong =
+      liveSlide.songId === activeSong.id || liveSlide.title === activeSong.title;
+    if (!isSameSong) return -1;
+    return findHymnCueIndexForSlide(activeSong, liveSlide, undefined, 2);
+  }, [activeSong, liveSlide]);
+
   const activeLiveSectionIndex = useMemo(() => {
     if (!activeSong) return -1;
-    if (liveSlide.title !== activeSong.title) return -1;
+    const isSameSong =
+      liveSlide.songId === activeSong.id || liveSlide.title === activeSong.title;
+    if (!isSameSong) return -1;
+    if (liveSlide.sectionId) {
+      const byId = activeSong.sections.findIndex((sec) => sec.id === liveSlide.sectionId);
+      if (byId >= 0) return byId;
+    }
+    if (activeLiveCueIndex >= 0 && activeSongCues[activeLiveCueIndex]) {
+      return activeSongCues[activeLiveCueIndex].sectionIndex;
+    }
     return activeSong.sections.findIndex(
       (sec) =>
         sec.id === lastClickedSectionId ||
-        liveSlide.subtitle?.startsWith(`${sec.label} ·`) ||
+        liveSlide.subtitle?.startsWith(sec.label) ||
         liveSlide.body.trim() === sec.lines.join('\n').trim()
     );
-  }, [activeSong, liveSlide, lastClickedSectionId]);
+  }, [activeSong, liveSlide, lastClickedSectionId, activeLiveCueIndex, activeSongCues]);
 
   const handleTapStanzaLive = (song: SongRecord, idx: number) => {
     const sec = song.sections[idx];
@@ -290,10 +327,13 @@ export function PreviewSongHymnDeck({
   };
 
   const handleStepStanza = (delta: -1 | 1) => {
-    if (!activeSong || activeSong.sections.length === 0) return;
-    const cur = activeLiveSectionIndex >= 0 ? activeLiveSectionIndex : 0;
-    const nextIdx = Math.max(0, Math.min(activeSong.sections.length - 1, cur + delta));
-    handleTapStanzaLive(activeSong, nextIdx);
+    if (!activeSong || activeSongCues.length === 0) return;
+    const cur = activeLiveCueIndex >= 0 ? activeLiveCueIndex : 0;
+    const nextCueIdx = Math.max(0, Math.min(activeSongCues.length - 1, cur + delta));
+    const nextSlide = buildChronologicalHymnSlide(activeSong, nextCueIdx, 2);
+    if (!nextSlide) return;
+    if (nextSlide.sectionId) setLastClickedSectionId(nextSlide.sectionId);
+    void onProjectSlide(nextSlide, 'live');
   };
 
   const handleAutoArrangeRaw = (rawText = rawLyricsPaste) => {
@@ -456,15 +496,24 @@ export function PreviewSongHymnDeck({
       {/* MODE 1: SONG / HYMN SELECTOR + 1-CLICK LIVE STANZAS */}
       {deckMode === 'select' && (
         <div className="space-y-2 flex-1 flex flex-col">
-          {/* Search + Edition Filter */}
+          {/* Search (Title/Lyrics + Fast Hymn #) + Edition Filter */}
           <div className="flex items-center gap-1.5">
+            <input
+              type="text"
+              inputMode="numeric"
+              value={hymnNumberQuery}
+              onChange={(e) => setHymnNumberQuery(e.target.value.replace(/[^0-9#]/g, ''))}
+              placeholder="#No."
+              title="Jump by Hymn Number (e.g. 120)"
+              className="w-[58px] shrink-0 bg-[#0B0D11] border border-white/15 rounded px-1.5 py-1 text-[11px] font-mono-tabular text-[#D4A853] placeholder:text-neutral-500 focus:border-[#D4A853] focus:outline-none"
+            />
             <div className="relative flex-1 min-w-0">
               <Search className="w-3 h-3 text-neutral-500 absolute left-2 top-2" />
               <input
                 type="text"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder={`Search ${totalSongCount.toLocaleString()} hymns & songs (e.g. #120, Grace)…`}
+                placeholder={`Search ${totalSongCount.toLocaleString()} hymns & songs (title, lyrics)…`}
                 className="w-full bg-[#0B0D11] border border-white/15 rounded pl-7 pr-2 py-1 text-[11px] text-white placeholder:text-neutral-500 focus:border-[#D4A853] focus:outline-none"
               />
             </div>
@@ -473,7 +522,7 @@ export function PreviewSongHymnDeck({
                 aria-label="Filter by Hymnal"
                 value={editionFilter}
                 onChange={(e) => setEditionFilter(e.target.value)}
-                className="max-w-[105px] bg-[#0B0D11] border border-white/15 rounded px-1.5 py-1 text-[10px] text-neutral-300 focus:border-[#D4A853] focus:outline-none"
+                className="max-w-[110px] bg-[#0B0D11] border border-white/15 rounded px-1.5 py-1 text-[10px] text-neutral-300 focus:border-[#D4A853] focus:outline-none"
               >
                 <option value="all">All</option>
                 {hymnalEditions.map((ed) => (
@@ -528,19 +577,28 @@ export function PreviewSongHymnDeck({
                   <span className="text-emerald-400 font-semibold">Click any stanza to go LIVE</span>
                 </span>
                 <div className="flex items-center gap-1 shrink-0">
+                  {activeLiveCueIndex >= 0 && activeSongCues.length > 1 && (
+                    <span className="text-[10px] font-mono-tabular text-[#D4A853] mr-0.5">
+                      {activeLiveCueIndex + 1}/{activeSongCues.length}
+                    </span>
+                  )}
                   <button
                     type="button"
+                    disabled={activeLiveCueIndex === 0}
                     onClick={() => handleStepStanza(-1)}
-                    className="px-1.5 py-0.5 rounded bg-[#0B0D11] hover:bg-white/10 border border-white/10 text-neutral-200"
-                    title="Previous stanza (Live)"
+                    className="px-1.5 py-0.5 rounded bg-[#0B0D11] hover:bg-white/10 border border-white/10 text-neutral-200 disabled:opacity-40"
+                    title="Previous line (chronological)"
                   >
                     Prev
                   </button>
                   <button
                     type="button"
+                    disabled={
+                      activeLiveCueIndex >= 0 && activeLiveCueIndex >= activeSongCues.length - 1
+                    }
                     onClick={() => handleStepStanza(1)}
-                    className="px-1.5 py-0.5 rounded bg-[#0B0D11] hover:bg-white/10 border border-white/10 text-neutral-200"
-                    title="Next stanza (Live)"
+                    className="px-1.5 py-0.5 rounded bg-[#0B0D11] hover:bg-white/10 border border-white/10 text-neutral-200 disabled:opacity-40"
+                    title="Next line (chronological)"
                   >
                     Next
                   </button>

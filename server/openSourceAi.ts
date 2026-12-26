@@ -1211,16 +1211,16 @@ export function extractChurchNameFromTranscript(text: string): string | null {
 }
 
 const ANNOUNCEMENT_TRIGGER_RE =
-  /\b(?:announcement|announcements|take\s+note\s+of\s+(?:the\s+following|these)|please\s+be\s+reminded|this\s+is\s+to\s+(?:inform|remind|announce)|kindly\s+note|don'?t\s+forget\s+(?:that\s+)?(?:our|the|about)|remember\s+(?:that\s+)?(?:our|the)\s+(?:weekly|midweek|youth|choir|women|men|prayer|bible|workers|fasting|vigil|crusade|conference|convention|retreat|outreach|meeting|rehearsal|service|fellowship)|(?:holds?|will\s+(?:hold|take\s+place|be\s+held)|is\s+(?:coming\s+up|scheduled|happening|taking\s+place))\s+(?:this|next|on|every|tomorrow|today)|registration\s+(?:is\s+open|closes|ends|deadline)|all\s+(?:members|workers|choir|choristers|youths?|men|women|ushers|elders|deacons|parents|leaders|first[\s-]timers?|guests?)\s+(?:are\s+(?:expected|invited|requested|reminded)|should\s+(?:please\s+)?(?:wait|meet|gather|attend|register|stay|report)))\b/i;
+  /\b(?:announcement|announcements|church\s+notice|family\s+news|(?:please\s+|kindly\s+)?take\s+note|please\s+be\s+reminded|this\s+is\s+to\s+(?:inform|remind|announce)|kindly\s+note|this\s+coming\s+(?:sunday|monday|tuesday|wednesday|thursday|friday|saturday|week|month|weekend)|don'?t\s+forget|do\s+not\s+forget|remember\s+(?:that\s+|to\s+)?(?:our|the|we\s+have)|(?:meetings?|rehearsals?|practices?|fellowships?|retreats?|conferences?|conventions?|vigils?|outreach(?:es)?|seminars?|workshops?|trainings?)\s+(?:holds?|will\s+(?:hold|take\s+place|be\s+held|meet|start|begin)|is\s+(?:holding|coming\s+up|scheduled|happening|on|at|this|next)|takes\s+place|on\s+(?:sunday|monday|tuesday|wednesday|thursday|friday|saturday)|this\s+|next\s+|at\s+\d)|(?:holds?|will\s+(?:hold|take\s+place|be\s+held)|is\s+(?:coming\s+up|scheduled|happening|taking\s+place))\s+(?:this|next|on|every|tomorrow|today)|registration\s+(?:is\s+open|closes|ends|deadline)|(?:choir|youth|men'?s|women'?s|workers?|ushers?|teens?|children|singles?|couples?|elders?|deacons?|leaders?|protocol|media|evangelism|welfare|sanitation|hospitality|department)\s+(?:meeting|meetings|rehearsal|practice|fellowship|notice|department\s+meeting|members\s+should)|all\s+(?:members|workers|choir|choristers|youths?|men|women|ushers|elders|deacons|parents|leaders|departments?|first[\s-]timers?|guests?)\s+(?:are\s+(?:expected|invited|requested|reminded)|should\s+(?:please\s+)?(?:wait|meet|gather|attend|register|stay|report|note)))\b/i;
 
 const DAY_OR_DATE_RE =
-  /\b((?:this|next|every)\s+(?:Sunday|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday)|tomorrow|today(?:\s+after\s+service)?|(?:Sunday|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday)(?:\s+(?:morning|afternoon|evening|night))?|(?:January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)\.?\s+\d{1,2}(?:st|nd|rd|th)?(?:\s*,?\s*\d{4})?|\d{1,2}(?:st|nd|rd|th)?\s+(?:of\s+)?(?:January|February|March|April|May|June|July|August|September|October|November|December))\b/i;
+  /\b((?:this\s+coming|this|next|every)\s+(?:Sunday|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|week|weekend|month)|tomorrow|today(?:\s+after\s+service)?|(?:Sunday|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday)(?:\s+(?:morning|afternoon|evening|night))?|(?:January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)\.?\s+\d{1,2}(?:st|nd|rd|th)?(?:\s*,?\s*\d{4})?|\d{1,2}(?:st|nd|rd|th)?\s+(?:of\s+)?(?:January|February|March|April|May|June|July|August|September|October|November|December))\b/i;
 
 const TIME_RE =
   /\b(\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?|o'?clock)(?:\s*(?:to|–|-)\s*\d{1,2}(?::\d{2})?\s*(?:a\.?m\.?|p\.?m\.?))?(?:\s+prompt)?|immediately\s+(?:after|following)\s+(?:the\s+)?(?:service|benediction|worship))\b/i;
 
 const VENUE_RE =
-  /\b(?:at\s+the|in\s+the|venue(?:\s+is)?[:\s]+(?:the\s+)?)([A-Za-z0-9'&\-\s]{3,42}?(?:Sanctuary|Auditorium|Hall|Chapel|Gallery|Room|Grounds?|Field|Center|Centre|Park|Lounge|Arena|Court|Basement|Pavilion|Building|Livestream|Zoom|Online))\b/i;
+  /\b(?:(?:at|in)\s+(?:the\s+)?|venue(?:\s+is)?[:\s]+(?:the\s+)?)((?:[A-Za-z][A-Za-z'&\-]*\s+){0,3}(?:Sanctuary|Auditorium|Hall|Chapel|Gallery|Room|Annex|Office|Grounds?|Field|Center|Centre|Park|Lounge|Arena|Court|Basement|Pavilion|Building)|Livestream|Zoom|Online)\b/i;
 
 /**
  * Deterministic offline extractor for church announcements spoken during live listening.
@@ -1231,14 +1231,14 @@ export function extractAnnouncementFromText(
   existingTitles: string[]
 ): Omit<AnnouncementItem, 'id' | 'status' | 'createdAt'> | null {
   const raw = (text || '').trim();
-  if (raw.length < 24 || raw.length > 520) return null;
+  if (raw.length < 22 || raw.length > 520) return null;
 
   const hasTrigger = ANNOUNCEMENT_TRIGGER_RE.test(raw);
   const dayMatch = raw.match(DAY_OR_DATE_RE);
   const timeMatch = raw.match(TIME_RE);
   const venueMatch = raw.match(VENUE_RE);
 
-  // Require either an explicit announcement cue OR at least two scheduling signals (day + time/venue)
+  // Require either a natural announcement cue OR at least two scheduling signals (day + time/venue)
   if (!hasTrigger && !(dayMatch && (timeMatch || venueMatch))) return null;
   // Avoid mistaking a sermon Bible quote or prayer for an announcement
   if (/\b(?:in\s+jesus'?\s+name|heavenly\s+father|let\s+us\s+pray|chapter\s+\d+\s+verse)\b/i.test(raw)) {
@@ -1247,20 +1247,36 @@ export function extractAnnouncementFromText(
 
   const stripped = raw
     .replace(/^(?:(?:quick|special|important|church)\s+)?announcements?[:.,\-\s]+/i, '')
-    .replace(/^(?:please\s+(?:take\s+note|be\s+reminded|note)|this\s+is\s+to\s+(?:inform|remind|announce)\s+(?:everyone\s+|us\s+)?|kindly\s+note|remember|don'?t\s+forget)(?:\s+that)?[:.,\s]+/i, '')
+    .replace(
+      /^(?:please\s+(?:take\s+note|be\s+reminded|note)|take\s+note(?:\s+of\s+(?:the\s+following|this))?|this\s+is\s+to\s+(?:inform|remind|announce)\s+(?:everyone\s+|us\s+)?|kindly\s+(?:take\s+)?note|remember|don'?t\s+forget|do\s+not\s+forget)(?:\s+that)?[:.,\s]+/i,
+      ''
+    )
     .trim();
-  if (stripped.length < 16) return null;
+  if (stripped.length < 14) return null;
 
-  // Build concise, clean title from event subject
+  // Build concise, clean Event / Action headline
+  const titleSource = stripped
+    .replace(/^(?:notice\s+to\s+(?:all\s+)?[^:]{3,42}:\s*)/i, '')
+    .replace(
+      /^(?:(?:this\s+coming|this|next|every)\s+(?:Sunday|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday)|(?:tomorrow|tonight|today))\s*,?\s*/i,
+      ''
+    )
+    .trim();
   let title = '';
-  const subjectMatch = stripped.match(
-    /^([A-Za-z0-9&'\-\s]{4,56}?)\s+(?:holds?|will\s+(?:hold|take\s+place|be\s+held|meet|begin|start)|is\s+(?:holding|coming\s+up|scheduled|happening|taking\s+place)|takes\s+place|comes\s+up|starts?|begins?|every|this|next|on\s+(?:Sunday|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday))/i
+  const subjectMatch = titleSource.match(
+    /^([A-Za-z0-9&'\-\s]{4,56}?)\s+(?:holds?|will\s+(?:hold|take\s+place|be\s+held|meet|begin|start)|is\s+(?:holding|coming\s+up|scheduled|happening|taking\s+place)|takes\s+place|comes\s+up|starts?|begins?|at\s+\d|in\s+the\b|every|this\s+coming|this|next|on\s+(?:Sunday|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday))/i
   );
   if (subjectMatch?.[1]) {
-    title = subjectMatch[1].replace(/^(?:our|the|a|an|that)\s+/i, '').trim();
+    title = subjectMatch[1].replace(/^(?:our|the|a|an|that|all)\s+/i, '').trim();
   }
   if (!title || title.length < 4) {
-    title = stripped.split(/[.,;:]/)[0].split(/\s+/).slice(0, 7).join(' ').trim();
+    title = titleSource
+      .split(/[.,;:]/)[0]
+      .replace(/\s+(?:at\s+\d.*|in\s+the\s+.*)$/i, '')
+      .split(/\s+/)
+      .slice(0, 7)
+      .join(' ')
+      .trim();
   }
   title = title
     .replace(/\s+/g, ' ')
@@ -1275,28 +1291,30 @@ export function extractAnnouncementFromText(
     return null;
   }
 
-  let targetGroup = 'All Members & Guests';
+  let targetGroup = 'Entire Congregation';
   if (/\b(?:youths?|young\s+adults?|teens?|teenagers?)\b/i.test(raw)) targetGroup = 'Youth & Young Adults';
   else if (/\b(?:choir|choristers?|worship\s+team|singers?)\b/i.test(raw)) targetGroup = 'Choir & Worship Team';
   else if (/\b(?:women|sisters?|mothers?|ladies)\b/i.test(raw)) targetGroup = 'Women Fellowship';
   else if (/\b(?:men'?s?|brothers?|fathers?)\b/i.test(raw)) targetGroup = 'Men Fellowship';
-  else if (/\b(?:workers?|ushers?|ministers?|leaders?|deacons?|elders?|media)\b/i.test(raw)) targetGroup = 'Church Workers & Leaders';
+  else if (/\b(?:workers?|ushers?|ministers?|leaders?|deacons?|elders?|media|protocol|welfare|evangelism|department)\b/i.test(raw)) targetGroup = 'Church Workers & Departments';
   else if (/\b(?:children|kids|sunday\s+school)\b/i.test(raw)) targetGroup = 'Children & Parents';
   else if (/\b(?:first[\s-]timers?|new\s+comers?|guests?|visitors?)\b/i.test(raw)) targetGroup = 'First-Timers & Guests';
 
   const dateText = dayMatch ? dayMatch[1].replace(/\s+/g, ' ').trim() : 'Upcoming';
-  const timeText = timeMatch ? timeMatch[1].replace(/\s+/g, ' ').trim().toUpperCase().replace(/A\.?M\.?/, 'AM').replace(/P\.?M\.?/, 'PM') : 'See Details';
+  const timeText = timeMatch
+    ? timeMatch[1].replace(/\s+/g, ' ').trim().toUpperCase().replace(/A\.?M\.?/, 'AM').replace(/P\.?M\.?/, 'PM')
+    : 'See Details';
   const venue = venueMatch ? venueMatch[1].replace(/\s+/g, ' ').trim() : 'Main Sanctuary';
 
   const summary = polishGrammaticalSentence(stripped);
-  if (summary.length < 18) return null;
+  if (summary.length < 16) return null;
 
   return {
     title,
     dateText,
     timeText,
     venue,
-    organizer: 'Church Office',
+    organizer: targetGroup === 'Entire Congregation' ? 'Church Office' : targetGroup,
     targetGroup,
     summary,
     rawTranscript: raw.slice(0, 360),
