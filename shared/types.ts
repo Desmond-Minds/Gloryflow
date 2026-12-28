@@ -665,9 +665,40 @@ export interface DesktopLocalAiConfig {
   importedSdModels: Array<{ name: string; filePath: string; importedAt: string }>;
 }
 
+export type LiveLogoPosition =
+  | 'top-left'
+  | 'top-center'
+  | 'top-right'
+  | 'bottom-left'
+  | 'bottom-center'
+  | 'bottom-right';
+
+export type LiveLogoAnimation = 'none' | 'rotate' | 'spin3d' | 'pulse';
+export type LiveLogoShadow = 'none' | 'soft' | 'strong';
+export type LiveLogoGlow = 'none' | 'gold' | 'white' | 'custom';
+export type LiveLogoBackdrop = 'none' | 'glass' | 'circle';
+
+export interface LiveLogoOverlayConfig {
+  enabled: boolean;
+  position: LiveLogoPosition;
+  sizePx: number; // 40 to 280 (@1080p scale)
+  opacity: number; // 0.15 to 1.0
+  offsetXPercent: number; // 0 to 25
+  offsetYPercent: number; // 0 to 25
+  animation: LiveLogoAnimation;
+  animationSpeed: number; // 0.25 to 3.0 (default 1.0)
+  shadow: LiveLogoShadow;
+  glow: LiveLogoGlow;
+  glowColor: string; // hex color when glow === 'custom'
+  glowIntensity: number; // 0.2 to 1.5
+  backdrop: LiveLogoBackdrop;
+  showOnPreparedSlides: boolean;
+}
+
 export interface ServiceState {
   churchName: string;
   churchLogoUrl?: string | null;
+  liveLogoOverlay?: LiveLogoOverlayConfig;
   serviceTitle: string;
   currentStage: ServiceStage;
   previousStage: ServiceStage;

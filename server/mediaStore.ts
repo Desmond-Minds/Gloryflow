@@ -11,11 +11,23 @@ export const VALID_MEDIA_CATEGORIES = new Set<MediaCategory>([
   'flyer',
 ]);
 
-export const MAX_MEDIA_UPLOAD_BYTES = 15 * 1024 * 1024; // 15 MB for raster images & GIFs
-export const MAX_VIDEO_UPLOAD_BYTES = 45 * 1024 * 1024; // 45 MB for short looping MP4/WebM backgrounds
+export const MAX_MEDIA_UPLOAD_BYTES = 18 * 1024 * 1024; // 18 MB for images, GIFs, animated WebP, SVG
+export const MAX_VIDEO_UPLOAD_BYTES = 60 * 1024 * 1024; // 60 MB for looping motion videos (MP4/WebM/MOV/OGV)
 
-const ALLOWED_IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif']);
-const ALLOWED_VIDEO_EXTENSIONS = new Set(['.mp4', '.webm']);
+const ALLOWED_IMAGE_EXTENSIONS = new Set([
+  '.png',
+  '.jpg',
+  '.jpeg',
+  '.webp',
+  '.gif',
+  '.bmp',
+  '.avif',
+  '.ico',
+  '.tif',
+  '.tiff',
+  '.svg',
+]);
+const ALLOWED_VIDEO_EXTENSIONS = new Set(['.mp4', '.webm', '.mov', '.m4v', '.ogv', '.ogg']);
 const SAFE_FILENAME_RE = /^[a-zA-Z0-9._-]+$/;
 
 const EXT_TO_MIME: Record<string, string> = {
@@ -24,8 +36,18 @@ const EXT_TO_MIME: Record<string, string> = {
   '.jpeg': 'image/jpeg',
   '.webp': 'image/webp',
   '.gif': 'image/gif',
+  '.bmp': 'image/bmp',
+  '.avif': 'image/avif',
+  '.ico': 'image/x-icon',
+  '.tif': 'image/tiff',
+  '.tiff': 'image/tiff',
+  '.svg': 'image/svg+xml',
   '.mp4': 'video/mp4',
+  '.m4v': 'video/mp4',
   '.webm': 'video/webm',
+  '.mov': 'video/quicktime',
+  '.ogv': 'video/ogg',
+  '.ogg': 'video/ogg',
 };
 
 const ALLOWED_MP4_BRANDS = new Set([
@@ -43,7 +65,11 @@ const ALLOWED_MP4_BRANDS = new Set([
   'qt  ',
   'MSNV',
   'dash',
+  '3gp4',
+  '3gp5',
 ]);
+
+const AVIF_BRANDS = new Set(['avif', 'avis', 'mif1', 'msf1']);
 
 export function isValidMediaCategory(raw: unknown): raw is MediaCategory {
   return typeof raw === 'string' && VALID_MEDIA_CATEGORIES.has(raw as MediaCategory);
@@ -51,10 +77,11 @@ export function isValidMediaCategory(raw: unknown): raw is MediaCategory {
 
 export function detectImageTypeFromMagic(
   buf: Buffer
-): { ext: string; mimeType: string; isVideo: false } | null {
-  if (!buf || buf.length < 12) return null;
+): { ext: string; mimeType: string; isVideo: false; sanitizedSvg?: string } | null {
+  if (!buf || buf.length < 4) return null;
   // PNG: 89 50 4E 47 0D 0A 1A 0A
   if (
+    buf.length >= 8 &&
     buf[0] === 0x89 &&
     buf[1] === 0x50 &&
     buf[2] === 0x4e &&
@@ -72,6 +99,7 @@ export function detectImageTypeFromMagic(
   }
   // GIF87a / GIF89a
   if (
+    buf.length >= 6 &&
     buf[0] === 0x47 &&
     buf[1] === 0x49 &&
     buf[2] === 0x46 &&
@@ -83,6 +111,7 @@ export function detectImageTypeFromMagic(
   }
   // WEBP: RIFF....WEBP
   if (
+    buf.length >= 12 &&
     buf[0] === 0x52 &&
     buf[1] === 0x49 &&
     buf[2] === 0x46 &&
@@ -94,6 +123,38 @@ export function detectImageTypeFromMagic(
   ) {
     return { ext: '.webp', mimeType: 'image/webp', isVideo: false };
   }
+  // BMP: 42 4D ("BM")
+  if (buf[0] === 0x42 && buf[1] === 0x4d) {
+    return { ext: '.bmp', mimeType: 'image/bmp', isVideo: false };
+  }
+  // ICO: 00 00 01 00
+  if (buf[0] === 0x00 && buf[1] === 0x00 && buf[2] === 0x01 && buf[3] === 0x00) {
+    return { ext: '.ico', mimeType: 'image/x-icon', isVideo: false };
+  }
+  // TIFF: II*\0 (49 49 2A 00) or MM\0* (4D 4D 00 2A)
+  if (
+    (buf[0] === 0x49 && buf[1] === 0x49 && buf[2] === 0x2a && buf[3] === 0x00) ||
+    (buf[0] === 0x4d && buf[1] === 0x4d && buf[2] === 0x00 && buf[3] === 0x2a)
+  ) {
+    return { ext: '.tiff', mimeType: 'image/tiff', isVideo: false };
+  }
+  // AVIF / HEIF ISO BMFF: ....ftyp<avif|avis|mif1|msf1>
+  if (buf.length >= 12 && buf[4] === 0x66 && buf[5] === 0x74 && buf[6] === 0x79 && buf[7] === 0x70) {
+    const brand = buf.subarray(8, 12).toString('ascii');
+    if (AVIF_BRANDS.has(brand)) {
+      return { ext: '.avif', mimeType: 'image/avif', isVideo: false };
+    }
+  }
+  // SVG: XML/UTF-8 text containing <svg ... </svg> (strictly sanitized before saving)
+  if (buf.length <= 4 * 1024 * 1024) {
+    const head = buf.subarray(0, Math.min(buf.length, 512)).toString('utf8').trimStart();
+    if (head.startsWith('<svg') || head.startsWith('<?xml') || head.includes('<svg')) {
+      const sanitized = sanitizeGeneratedSvg(buf.toString('utf8'));
+      if (sanitized) {
+        return { ext: '.svg', mimeType: 'image/svg+xml', isVideo: false, sanitizedSvg: sanitized };
+      }
+    }
+  }
   return null;
 }
 
@@ -101,16 +162,23 @@ export function detectVideoTypeFromMagic(
   buf: Buffer
 ): { ext: string; mimeType: string; isVideo: true } | null {
   if (!buf || buf.length < 12) return null;
-  // MP4 / ISO BMFF: ....ftyp<brand>
+  // MP4 / MOV / M4V ISO BMFF: ....ftyp<brand>
   if (buf[4] === 0x66 && buf[5] === 0x74 && buf[6] === 0x79 && buf[7] === 0x70) {
     const brand = buf.subarray(8, 12).toString('ascii');
     if (ALLOWED_MP4_BRANDS.has(brand)) {
+      if (brand === 'qt  ') {
+        return { ext: '.mov', mimeType: 'video/quicktime', isVideo: true };
+      }
       return { ext: '.mp4', mimeType: 'video/mp4', isVideo: true };
     }
   }
   // WebM / Matroska EBML header: 1A 45 DF A3
   if (buf[0] === 0x1a && buf[1] === 0x45 && buf[2] === 0xdf && buf[3] === 0xa3) {
     return { ext: '.webm', mimeType: 'video/webm', isVideo: true };
+  }
+  // Ogg / OGV: 4F 67 67 53 ("OggS")
+  if (buf[0] === 0x4f && buf[1] === 0x67 && buf[2] === 0x67 && buf[3] === 0x53) {
+    return { ext: '.ogv', mimeType: 'video/ogg', isVideo: true };
   }
   return null;
 }
@@ -133,7 +201,7 @@ export function resolveMediaFilePath(
   const ext = path.extname(filename).toLowerCase();
   const allowed =
     ALLOWED_IMAGE_EXTENSIONS.has(ext) ||
-    (category === 'background' && ALLOWED_VIDEO_EXTENSIONS.has(ext));
+    ((category === 'background' || category === 'flyer') && ALLOWED_VIDEO_EXTENSIONS.has(ext));
   if (!allowed) return null;
 
   const catDir = getMediaCategoryDir(category);
@@ -160,7 +228,7 @@ export function saveValidatedMediaBuffer(
     return { ok: false, status: 400, error: 'Uploaded file is empty.' };
   }
 
-  const allowVideo = category === 'background';
+  const allowVideo = category === 'background' || category === 'flyer';
   const maxBytes = allowVideo ? MAX_VIDEO_UPLOAD_BYTES : MAX_MEDIA_UPLOAD_BYTES;
   if (buffer.length > maxBytes) {
     return {
@@ -179,8 +247,8 @@ export function saveValidatedMediaBuffer(
         ok: false,
         status: 400,
         error: allowVideo
-          ? 'Only PNG, JPG, JPEG, WEBP, GIF, MP4, and WebM files are allowed for backgrounds.'
-          : 'Only PNG, JPG, JPEG, WEBP, and GIF image files are allowed.',
+          ? 'Supported formats: PNG, JPG, JPEG, WEBP, GIF, BMP, AVIF, TIFF, ICO, SVG, MP4, WebM, MOV, M4V, OGV.'
+          : 'Supported image formats: PNG, JPG, JPEG, WEBP, GIF, BMP, AVIF, TIFF, ICO, SVG.',
       };
     }
   }
@@ -192,8 +260,8 @@ export function saveValidatedMediaBuffer(
       ok: false,
       status: 400,
       error: allowVideo
-        ? 'File content is not a valid PNG, JPG, WEBP, GIF, MP4, or WebM file.'
-        : 'File content is not a valid PNG, JPG, WEBP, or GIF image.',
+        ? 'File content is not a recognized image or motion video format (PNG, JPG, WEBP, GIF, BMP, AVIF, TIFF, ICO, SVG, MP4, WebM, MOV, OGV).'
+        : 'File content is not a recognized image format (PNG, JPG, WEBP, GIF, BMP, AVIF, TIFF, ICO, SVG).',
     };
   }
 
@@ -201,9 +269,14 @@ export function saveValidatedMediaBuffer(
     return {
       ok: false,
       status: 413,
-      error: `Image/GIF exceeds the ${Math.round(MAX_MEDIA_UPLOAD_BYTES / 1024 / 1024)} MB size limit.`,
+      error: `Image exceeds the ${Math.round(MAX_MEDIA_UPLOAD_BYTES / 1024 / 1024)} MB size limit.`,
     };
   }
+
+  const bytesToWrite =
+    !detected.isVideo && detected.sanitizedSvg
+      ? Buffer.from(detected.sanitizedSvg, 'utf8')
+      : buffer;
 
   const catDir = getMediaCategoryDir(category);
   const safeFilename = `${Date.now()}-${crypto.randomBytes(6).toString('hex')}${detected.ext}`;
@@ -213,7 +286,7 @@ export function saveValidatedMediaBuffer(
   }
   const partPath = `${finalPath}.part`;
 
-  fs.writeFileSync(partPath, buffer);
+  fs.writeFileSync(partPath, bytesToWrite);
   fs.renameSync(partPath, finalPath);
 
   const labelFallback =
@@ -239,7 +312,7 @@ export function saveValidatedMediaBuffer(
       filename: safeFilename,
       url: `/api/media/${category}/${safeFilename}`,
       mimeType: detected.mimeType,
-      sizeBytes: buffer.length,
+      sizeBytes: bytesToWrite.length,
       createdAt: new Date().toISOString(),
     },
   };

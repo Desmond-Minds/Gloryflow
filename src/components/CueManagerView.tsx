@@ -1,8 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckCircle2,
-  ChevronDown,
-  ChevronUp,
   Cpu,
   Download,
   Edit3,
@@ -23,6 +21,7 @@ import type {
   CustomCueLibraryState,
   ServiceState,
 } from '../../shared/types.ts';
+import { WorkspaceTileBoard, type WorkspaceTileConfig } from './WorkspaceTileBoard.tsx';
 
 interface CueManagerViewProps {
   customCueLibrary: CustomCueLibraryState;
@@ -140,7 +139,6 @@ export const CueManagerView: React.FC<CueManagerViewProps> = ({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const [systemInstructionPreview, setSystemInstructionPreview] = useState<string>('');
-  const [showPromptPreview, setShowPromptPreview] = useState(false);
 
   // Filters & manual entry
   const [searchQuery, setSearchQuery] = useState('');
@@ -533,17 +531,18 @@ export const CueManagerView: React.FC<CueManagerViewProps> = ({
         </div>
       )}
 
-      {/* Main 2-Column Layout */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-        {/* Left Column: Upload Box, Live Tester, Uploaded Packs */}
-        <div className="lg:col-span-5 space-y-5">
-          {/* File Upload Box */}
-          <section className="bg-[#12151D] border border-white/10 rounded-lg p-5 space-y-4">
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="text-sm font-semibold text-white flex items-center gap-2">
-                <Upload className="w-4 h-4 text-[#D4A853]" />
-                Upload Cue List File
-              </h2>
+      {/* Main Rearrangeable & Collapsible Tiles */}
+      <WorkspaceTileBoard
+        boardId="cue-manager"
+        boardLabel="Custom Cue Manager"
+        gridClassName="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start"
+        tiles={[
+          {
+            id: 'upload-cue-file',
+            title: 'Upload Cue List File',
+            icon: <Upload className="w-4 h-4 text-[#D4A853]" />,
+            className: 'lg:col-span-5',
+            headerActions: (
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
@@ -583,7 +582,9 @@ export const CueManagerView: React.FC<CueManagerViewProps> = ({
                   .JSON
                 </button>
               </div>
-            </div>
+            ),
+            content: (
+              <div className="space-y-4">
 
             {/* Drag & Drop Zone */}
             <div
@@ -688,14 +689,16 @@ export const CueManagerView: React.FC<CueManagerViewProps> = ({
                 )}
               </button>
             </div>
-          </section>
-
-          {/* Live Cue & Phonetic Tester */}
-          <section className="bg-[#12151D] border border-white/10 rounded-lg p-5 space-y-3">
-            <h2 className="text-sm font-semibold text-white flex items-center gap-2">
-              <FlaskConical className="w-4 h-4 text-[#D4A853]" />
-              Test Real-Time Cue &amp; Phonetic Detection
-            </h2>
+              </div>
+            ),
+          },
+          {
+            id: 'live-cue-tester',
+            title: 'Test Real-Time Cue & Phonetic Detection',
+            icon: <FlaskConical className="w-4 h-4 text-[#D4A853]" />,
+            className: 'lg:col-span-5',
+            content: (
+              <div className="space-y-3">
             <p className="text-[11px] text-neutral-400">
               Type any spoken phrase or speech-to-text mishearing to verify priority matching and
               semantic native command execution.
@@ -776,17 +779,17 @@ export const CueManagerView: React.FC<CueManagerViewProps> = ({
                 )}
               </div>
             )}
-          </section>
-
-          {/* Uploaded Packs List */}
-          <section className="bg-[#12151D] border border-white/10 rounded-lg p-5 space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="text-sm font-semibold text-white flex items-center gap-2">
-                <FileText className="w-4 h-4 text-[#D4A853]" />
-                Uploaded Cue Files ({packs.length})
-              </h2>
-              {entries.length > 0 &&
-                (confirmClearAll ? (
+              </div>
+            ),
+          },
+          {
+            id: 'uploaded-cue-packs',
+            title: `Uploaded Cue Files (${packs.length})`,
+            icon: <FileText className="w-4 h-4 text-[#D4A853]" />,
+            className: 'lg:col-span-5',
+            headerActions:
+              entries.length > 0 ? (
+                confirmClearAll ? (
                   <div className="flex items-center gap-1.5">
                     <button
                       type="button"
@@ -811,8 +814,10 @@ export const CueManagerView: React.FC<CueManagerViewProps> = ({
                   >
                     Clear All
                   </button>
-                ))}
-            </div>
+                )
+              ) : undefined,
+            content: (
+              <div className="space-y-3">
 
             {packs.length === 0 ? (
               <p className="text-xs text-neutral-500">
@@ -865,30 +870,24 @@ export const CueManagerView: React.FC<CueManagerViewProps> = ({
                 ))}
               </div>
             )}
-          </section>
-        </div>
-
-        {/* Right Column: Active Cue Library + Semantic Action Mapping + Prompt Preview */}
-        <div className="lg:col-span-7 space-y-5">
-          <section className="bg-[#12151D] border border-white/10 rounded-lg p-5 space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <h2 className="text-sm font-semibold text-white">
-                  Active Detection Memory ({filteredEntries.length}
-                  {filteredEntries.length !== entries.length ? ` of ${entries.length}` : ''})
-                </h2>
-                <p className="text-[11px] text-neutral-400 mt-0.5">
-                  Prioritized in real time before generic speech detection. Actions are semantically
-                  bound to native commands.
-                </p>
               </div>
+            ),
+          },
+          {
+            id: 'active-cue-memory',
+            title: `Active Detection Memory (${filteredEntries.length}${
+              filteredEntries.length !== entries.length ? ` of ${entries.length}` : ''
+            })`,
+            icon: <Cpu className="w-4 h-4 text-[#D4A853]" />,
+            className: 'lg:col-span-7',
+            headerActions: (
               <div className="flex items-center gap-2">
                 {entries.length > 0 && (
                   <button
                     type="button"
                     disabled={isRebinding}
                     onClick={() => void handleRebindAll()}
-                    className="px-3 py-1.5 rounded bg-white/8 hover:bg-white/15 disabled:opacity-50 text-xs font-medium text-neutral-200 inline-flex items-center gap-1.5"
+                    className="px-2.5 py-1 rounded bg-white/8 hover:bg-white/15 disabled:opacity-50 text-xs font-medium text-neutral-200 inline-flex items-center gap-1.5"
                     title="Re-interpret all uploaded actions against native Bible book, translation, and stage handlers"
                   >
                     <RefreshCw className={`w-3.5 h-3.5 text-[#D4A853] ${isRebinding ? 'animate-spin' : ''}`} />
@@ -898,13 +897,19 @@ export const CueManagerView: React.FC<CueManagerViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setShowAddForm((v) => !v)}
-                  className="px-3 py-1.5 rounded bg-white/8 hover:bg-white/15 text-xs font-medium text-neutral-200 inline-flex items-center gap-1.5"
+                  className="px-2.5 py-1 rounded bg-white/8 hover:bg-white/15 text-xs font-medium text-neutral-200 inline-flex items-center gap-1.5"
                 >
                   <Plus className="w-3.5 h-3.5 text-[#D4A853]" />
                   Add Single Cue
                 </button>
               </div>
-            </div>
+            ),
+            content: (
+              <div className="space-y-4">
+                <p className="text-[11px] text-neutral-400">
+                  Prioritized in real time before generic speech detection. Actions are semantically
+                  bound to native commands.
+                </p>
 
             {/* Add Single Cue Form */}
             {showAddForm && (
@@ -1170,43 +1175,29 @@ export const CueManagerView: React.FC<CueManagerViewProps> = ({
                 })}
               </div>
             )}
-          </section>
-
-          {/* Collapsible Injected System Instruction Preview */}
-          <section className="bg-[#12151D] border border-white/10 rounded-lg overflow-hidden">
-            <button
-              type="button"
-              onClick={() => setShowPromptPreview((v) => !v)}
-              className="w-full px-5 py-3.5 flex items-center justify-between text-xs font-semibold text-neutral-200 hover:bg-white/[0.02]"
-            >
-              <span className="flex items-center gap-2">
-                <Sparkles className="w-4 h-4 text-[#D4A853]" />
-                Live System Instruction Injected into Bible-Detection AI
-              </span>
-              {showPromptPreview ? (
-                <ChevronUp className="w-4 h-4 text-neutral-400" />
-              ) : (
-                <ChevronDown className="w-4 h-4 text-neutral-400" />
-              )}
-            </button>
-            {showPromptPreview && (
-              <div className="px-5 pb-4 border-t border-white/8 pt-3">
-                {systemInstructionPreview ? (
-                  <pre className="text-[11px] font-mono text-neutral-300 bg-[#0B0D11] border border-white/10 rounded-md p-3.5 overflow-x-auto whitespace-pre-wrap max-h-72 overflow-y-auto">
-                    {systemInstructionPreview.trim()}
-                  </pre>
-                ) : (
-                  <p className="text-xs text-neutral-500">
-                    No active custom cues yet. Once you upload a cue file, its compiled priority
-                    detection block will appear here and be dynamically injected into every
-                    Bible-detection AI call.
-                  </p>
-                )}
               </div>
-            )}
-          </section>
-        </div>
-      </div>
+            ),
+          },
+          {
+            id: 'system-instruction-preview',
+            title: 'Live System Instruction Injected into Bible-Detection AI',
+            icon: <Sparkles className="w-4 h-4 text-[#D4A853]" />,
+            className: 'lg:col-span-7',
+            defaultCollapsed: true,
+            content: systemInstructionPreview ? (
+              <pre className="text-[11px] font-mono text-neutral-300 bg-[#0B0D11] border border-white/10 rounded-md p-3.5 overflow-x-auto whitespace-pre-wrap max-h-72 overflow-y-auto">
+                {systemInstructionPreview.trim()}
+              </pre>
+            ) : (
+              <p className="text-xs text-neutral-500">
+                No active custom cues yet. Once you upload a cue file, its compiled priority
+                detection block will appear here and be dynamically injected into every
+                Bible-detection AI call.
+              </p>
+            ),
+          },
+        ] satisfies WorkspaceTileConfig[]}
+      />
     </div>
   );
 };

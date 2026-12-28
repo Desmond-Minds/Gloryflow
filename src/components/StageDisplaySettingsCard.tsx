@@ -215,7 +215,7 @@ export function StageDisplaySettingsCard({
               <input
                 type="range"
                 min={60}
-                max={160}
+                max={220}
                 step={5}
                 value={Math.round(typo.fontSizeScale * 100)}
                 onChange={(e) =>
@@ -227,7 +227,7 @@ export function StageDisplaySettingsCard({
               <input
                 type="range"
                 min={36}
-                max={160}
+                max={220}
                 step={2}
                 value={Math.round(typo.customFontSizePx)}
                 onChange={(e) =>

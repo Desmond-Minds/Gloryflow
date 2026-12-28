@@ -6,6 +6,7 @@ import {
   findHymnCueIndexForPosition,
 } from '../../shared/slideUtils.ts';
 import type { ProjectionSlide, SongRecord, UploadedHymnalInfo } from '../../shared/types.ts';
+import { WorkspaceTileBoard, type WorkspaceTileConfig } from './WorkspaceTileBoard.tsx';
 
 interface WorshipHymnalViewProps {
   songs: SongRecord[];
@@ -349,414 +350,419 @@ export function WorshipHymnalView({
     setNewLyricsText('');
   }
 
-  return (
-    <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-      {/* Left Library List */}
-      <div className="lg:col-span-4 bg-[#12151D] border border-white/10 rounded-lg p-4 space-y-3">
-        <div className="flex items-center justify-between gap-2">
-          <div>
-            <h2 className="text-sm font-semibold text-white">Songs & Hymnals</h2>
-            <p className="text-[11px] text-neutral-400 font-mono-tabular">
-              {totalSongCount.toLocaleString()} offline hymns & worship songs
-            </p>
-          </div>
-          <div className="flex items-center gap-1.5 shrink-0">
-            <button
-              type="button"
-              onClick={() => {
-                setShowUploadHymnal((v) => !v);
-                setShowAddForm(false);
-              }}
-              className={`px-2 py-1 rounded text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap border transition-colors ${
-                showUploadHymnal
-                  ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-200'
-                  : 'bg-[#0B0D11] hover:bg-white/10 border-white/15 text-neutral-200'
-              }`}
-              title="Upload a hymnal book in JSON, XML, or TXT format"
-            >
-              <Upload className="w-3.5 h-3.5 text-[#D4A853]" />
-              Upload Hymnal
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setShowAddForm(!showAddForm);
-                setShowUploadHymnal(false);
-              }}
-              className="px-2.5 py-1 rounded bg-[#D4A853] text-[#0B0D11] text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              Add Song
-            </button>
-          </div>
+  const tiles: WorkspaceTileConfig[] = [
+    {
+      id: 'song-library',
+      title: 'Songs & Hymnals',
+      icon: <Music2 className="w-4 h-4 text-[#D4A853]" />,
+      subtitle: `${totalSongCount.toLocaleString()} offline`,
+      className: 'lg:col-span-4',
+      headerActions: (
+        <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => {
+              setShowUploadHymnal((v) => !v);
+              setShowAddForm(false);
+            }}
+            className={`px-2 py-1 rounded text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap border transition-colors ${
+              showUploadHymnal
+                ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-200'
+                : 'bg-[#0B0D11] hover:bg-white/10 border-white/15 text-neutral-200'
+            }`}
+            title="Upload a hymnal book in JSON, XML, or TXT format"
+          >
+            <Upload className="w-3.5 h-3.5 text-[#D4A853]" />
+            Upload Hymnal
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setShowAddForm(!showAddForm);
+              setShowUploadHymnal(false);
+            }}
+            className="px-2.5 py-1 rounded bg-[#D4A853] text-[#0B0D11] text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            Add Song
+          </button>
         </div>
-
-        {/* Dual Fast Search: Hymn Number + Title / Lyrics */}
-        <div className="flex items-center gap-1.5">
-          <input
-            type="text"
-            inputMode="numeric"
-            value={hymnNumberSearch}
-            onChange={(e) => setHymnNumberSearch(e.target.value.replace(/[^0-9#]/g, ''))}
-            placeholder="#No."
-            title="Jump directly by Hymn Number"
-            className="w-[68px] shrink-0 bg-[#0B0D11] border border-white/10 rounded-md px-2 py-1.5 text-xs font-mono-tabular text-[#D4A853] placeholder:text-neutral-500 focus:outline-none focus:border-[#D4A853]"
-          />
-          <div className="relative flex-1 min-w-0">
-            <Search className="w-3.5 h-3.5 text-neutral-500 absolute left-3 top-2.5" />
+      ),
+      content: (
+        <div className="space-y-3">
+          {/* Dual Fast Search: Hymn Number + Title / Lyrics */}
+          <div className="flex items-center gap-1.5">
             <input
               type="text"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search title, opening line, author, or lyrics…"
-              className="w-full bg-[#0B0D11] border border-white/10 rounded-md pl-8 pr-3 py-1.5 text-xs text-white placeholder:text-neutral-500 focus:outline-none focus:border-[#D4A853]"
+              inputMode="numeric"
+              value={hymnNumberSearch}
+              onChange={(e) => setHymnNumberSearch(e.target.value.replace(/[^0-9#]/g, ''))}
+              placeholder="#No."
+              title="Jump directly by Hymn Number"
+              className="w-[68px] shrink-0 bg-[#0B0D11] border border-white/10 rounded-md px-2 py-1.5 text-xs font-mono-tabular text-[#D4A853] placeholder:text-neutral-500 focus:outline-none focus:border-[#D4A853]"
             />
+            <div className="relative flex-1 min-w-0">
+              <Search className="w-3.5 h-3.5 text-neutral-500 absolute left-3 top-2.5" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search title, opening line, author, or lyrics…"
+                className="w-full bg-[#0B0D11] border border-white/10 rounded-md pl-8 pr-3 py-1.5 text-xs text-white placeholder:text-neutral-500 focus:outline-none focus:border-[#D4A853]"
+              />
+            </div>
+          </div>
+
+          <select
+            aria-label="Filter by Hymnal Edition"
+            value={editionFilter}
+            onChange={(e) => setEditionFilter(e.target.value)}
+            className="w-full bg-[#0B0D11] border border-white/10 rounded-md px-2.5 py-1.5 text-xs text-neutral-200 focus:outline-none focus:border-[#D4A853]"
+          >
+            <option value="all">
+              All Editions ({totalSongCount.toLocaleString()})
+            </option>
+            {hymnalEditions.map((ed) => (
+              <option key={ed.name} value={ed.name}>
+                {ed.name} ({ed.count.toLocaleString()})
+              </option>
+            ))}
+          </select>
+
+          <div className="flex items-center gap-1 p-1 bg-[#0B0D11] rounded-md border border-white/5">
+            {(
+              [
+                ['all', 'All'],
+                ['worship', 'Worship & Praise'],
+                ['hymn', 'Hymnals'],
+              ] as const
+            ).map(([val, label]) => (
+              <button
+                key={val}
+                type="button"
+                onClick={() => setCategoryFilter(val)}
+                className={`flex-1 py-1 text-xs font-medium rounded transition-colors ${
+                  categoryFilter === val
+                    ? 'bg-white/10 text-white'
+                    : 'text-neutral-400 hover:text-white'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex items-center justify-between text-[11px] text-neutral-500">
+            <span>
+              {isSearching
+                ? 'Searching offline library…'
+                : `Showing ${displayedSongs.length} of ${totalMatched.toLocaleString()} matches`}
+            </span>
+          </div>
+
+          <div className="divide-y divide-white/8 max-h-[500px] overflow-y-auto pr-1">
+            {displayedSongs.length === 0 ? (
+              <p className="text-xs text-neutral-500 py-8 text-center">
+                No hymns or songs matched that search.
+              </p>
+            ) : (
+              displayedSongs.map((s) => {
+                const isSelected = selectedSong?.id === s.id;
+                return (
+                  <button
+                    key={s.id}
+                    type="button"
+                    onClick={() => setPinnedSong(s)}
+                    className={`w-full text-left py-2.5 px-2.5 rounded transition-colors ${
+                      isSelected ? 'bg-[#D4A853]/15' : 'hover:bg-white/5'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-white truncate">{s.title}</span>
+                      {s.hymnNumber && (
+                        <span className="text-[11px] font-mono-tabular text-[#D4A853] shrink-0">
+                          #{s.hymnNumber}
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-[11px] text-neutral-400 truncate mt-0.5">
+                      {s.hymnalEdition || s.artistOrAuthor} · {s.language}
+                    </p>
+                  </button>
+                );
+              })
+            )}
           </div>
         </div>
-
-        <select
-          aria-label="Filter by Hymnal Edition"
-          value={editionFilter}
-          onChange={(e) => setEditionFilter(e.target.value)}
-          className="w-full bg-[#0B0D11] border border-white/10 rounded-md px-2.5 py-1.5 text-xs text-neutral-200 focus:outline-none focus:border-[#D4A853]"
+      ),
+    },
+    {
+      id: 'upload-hymnal',
+      title: 'Upload Hymnal Book (JSON, XML, or TXT)',
+      icon: <FileText className="w-4 h-4 text-[#D4A853]" />,
+      className: 'lg:col-span-8',
+      accentBorderClass: 'border-[#D4A853]/40',
+      hidden: !showUploadHymnal,
+      headerActions: (
+        <button
+          type="button"
+          onClick={() => setShowUploadHymnal(false)}
+          className="p-1 rounded text-neutral-400 hover:text-white"
+          aria-label="Close hymnal uploader"
         >
-          <option value="all">
-            All Editions ({totalSongCount.toLocaleString()})
-          </option>
-          {hymnalEditions.map((ed) => (
-            <option key={ed.name} value={ed.name}>
-              {ed.name} ({ed.count.toLocaleString()})
-            </option>
-          ))}
-        </select>
+          <X className="w-4 h-4" />
+        </button>
+      ),
+      content: (
+        <form onSubmit={handleUploadHymnalSubmit} className="space-y-3">
+          <p className="text-[11px] text-neutral-400">
+            Import a complete hymnal (e.g. Baptist Hymnal, Methodist Hymnal, OpenLyrics XML, JSON array, or numbered TXT). Imported hymnals appear in the dropdown and work with live voice detection.
+          </p>
 
-        <div className="flex items-center gap-1 p-1 bg-[#0B0D11] rounded-md border border-white/5">
-          {(
-            [
-              ['all', 'All'],
-              ['worship', 'Worship & Praise'],
-              ['hymn', 'Hymnals'],
-            ] as const
-          ).map(([val, label]) => (
-            <button
-              key={val}
-              type="button"
-              onClick={() => setCategoryFilter(val)}
-              className={`flex-1 py-1 text-xs font-medium rounded transition-colors ${
-                categoryFilter === val
-                  ? 'bg-white/10 text-white'
-                  : 'text-neutral-400 hover:text-white'
+          <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+            <div className="sm:col-span-6">
+              <label className="block text-[10px] text-neutral-400 mb-1">Hymnal Book Name</label>
+              <input
+                type="text"
+                value={hymnalNameInput}
+                onChange={(e) => setHymnalNameInput(e.target.value)}
+                placeholder="e.g. Baptist Hymnal, Deeper Life Hymnal"
+                className="w-full bg-[#0B0D11] border border-white/10 rounded px-2.5 py-1.5 text-xs text-white focus:border-[#D4A853] focus:outline-none"
+              />
+            </div>
+            <div className="sm:col-span-3">
+              <label className="block text-[10px] text-neutral-400 mb-1">File Format</label>
+              <select
+                value={hymnalFormat}
+                onChange={(e) =>
+                  setHymnalFormat(e.target.value as 'auto' | 'json' | 'xml' | 'txt')
+                }
+                className="w-full bg-[#0B0D11] border border-white/10 rounded px-2.5 py-1.5 text-xs text-white focus:border-[#D4A853] focus:outline-none"
+              >
+                <option value="auto">Auto-detect</option>
+                <option value="json">JSON (.json)</option>
+                <option value="xml">XML (.xml)</option>
+                <option value="txt">Plain Text (.txt)</option>
+              </select>
+            </div>
+            <div className="sm:col-span-3 flex items-end">
+              <input
+                ref={hymnalFileRef}
+                type="file"
+                accept=".json,.xml,.txt,application/json,application/xml,text/xml,text/plain"
+                className="hidden"
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  e.target.value = '';
+                  if (f) void handleSelectHymnalFile(f);
+                }}
+              />
+              <button
+                type="button"
+                onClick={() => hymnalFileRef.current?.click()}
+                className="w-full py-1.5 px-2.5 rounded bg-white/10 hover:bg-white/15 border border-white/15 text-xs font-medium text-white inline-flex items-center justify-center gap-1.5"
+              >
+                <Upload className="w-3.5 h-3.5 text-[#D4A853]" />
+                Choose File
+              </button>
+            </div>
+          </div>
+
+          {hymnalFileName && (
+            <p className="text-[11px] text-emerald-300">
+              Loaded file: <strong className="text-white">{hymnalFileName}</strong> (
+              {(hymnalRawText.length / 1024).toFixed(1)} KB)
+            </p>
+          )}
+
+          <textarea
+            rows={4}
+            value={hymnalRawText}
+            onChange={(e) => setHymnalRawText(e.target.value)}
+            placeholder={
+              'Or paste JSON / XML / TXT hymnal content here.\nTXT example:\n#1 Holy, Holy, Holy\nVerse 1\nHoly, holy, holy! Lord God Almighty!\nEarly in the morning our song shall rise to Thee'
+            }
+            className="w-full bg-[#0B0D11] border border-white/10 rounded px-3 py-2 text-xs text-white font-mono-tabular focus:border-[#D4A853] focus:outline-none"
+          />
+
+          {uploadFeedback && (
+            <p
+              className={`text-xs ${
+                uploadFeedback.ok ? 'text-emerald-400' : 'text-red-400'
               }`}
             >
-              {label}
-            </button>
-          ))}
-        </div>
-
-        <div className="flex items-center justify-between text-[11px] text-neutral-500">
-          <span>
-            {isSearching
-              ? 'Searching offline library…'
-              : `Showing ${displayedSongs.length} of ${totalMatched.toLocaleString()} matches`}
-          </span>
-        </div>
-
-        <div className="divide-y divide-white/8 max-h-[500px] overflow-y-auto pr-1">
-          {displayedSongs.length === 0 ? (
-            <p className="text-xs text-neutral-500 py-8 text-center">
-              No hymns or songs matched that search.
+              {uploadFeedback.text}
             </p>
-          ) : (
-            displayedSongs.map((s) => {
-              const isSelected = selectedSong?.id === s.id;
-              return (
-                <button
-                  key={s.id}
-                  type="button"
-                  onClick={() => setPinnedSong(s)}
-                  className={`w-full text-left py-2.5 px-2.5 rounded transition-colors ${
-                    isSelected ? 'bg-[#D4A853]/15' : 'hover:bg-white/5'
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-semibold text-white truncate">{s.title}</span>
-                    {s.hymnNumber && (
-                      <span className="text-[11px] font-mono-tabular text-[#D4A853] shrink-0">
-                        #{s.hymnNumber}
-                      </span>
-                    )}
-                  </div>
-                  <p className="text-[11px] text-neutral-400 truncate mt-0.5">
-                    {s.hymnalEdition || s.artistOrAuthor} · {s.language}
-                  </p>
-                </button>
-              );
-            })
           )}
-        </div>
-      </div>
 
-      {/* Right Song Inspector + Upload Hymnal Drawer + Real-time Phonetic Alignment Bench */}
-      <div className="lg:col-span-8 space-y-5">
-        {showUploadHymnal && (
-          <form
-            onSubmit={handleUploadHymnalSubmit}
-            className="bg-[#12151D] border border-[#D4A853]/40 rounded-lg p-4 space-y-3"
-          >
-            <div className="flex items-center justify-between gap-2">
-              <div>
-                <h3 className="text-sm font-semibold text-white inline-flex items-center gap-1.5">
-                  <FileText className="w-4 h-4 text-[#D4A853]" />
-                  Upload Hymnal Book (JSON, XML, or TXT)
-                </h3>
-                <p className="text-[11px] text-neutral-400 mt-0.5">
-                  Import a complete hymnal (e.g. Baptist Hymnal, Methodist Hymnal, OpenLyrics XML, JSON array, or numbered TXT). Imported hymnals appear in the dropdown and work with live voice detection.
-                </p>
-              </div>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[10px] text-neutral-500">
+              Supports JSON arrays/objects, OpenLyrics/OpenSong XML, and numbered TXT hymnbooks.
+            </span>
+            <div className="flex items-center gap-2">
               <button
                 type="button"
                 onClick={() => setShowUploadHymnal(false)}
-                className="p-1 rounded text-neutral-400 hover:text-white"
-                aria-label="Close hymnal uploader"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
-              <div className="sm:col-span-6">
-                <label className="block text-[10px] text-neutral-400 mb-1">Hymnal Book Name</label>
-                <input
-                  type="text"
-                  value={hymnalNameInput}
-                  onChange={(e) => setHymnalNameInput(e.target.value)}
-                  placeholder="e.g. Baptist Hymnal, Deeper Life Hymnal"
-                  className="w-full bg-[#0B0D11] border border-white/10 rounded px-2.5 py-1.5 text-xs text-white focus:border-[#D4A853] focus:outline-none"
-                />
-              </div>
-              <div className="sm:col-span-3">
-                <label className="block text-[10px] text-neutral-400 mb-1">File Format</label>
-                <select
-                  value={hymnalFormat}
-                  onChange={(e) =>
-                    setHymnalFormat(e.target.value as 'auto' | 'json' | 'xml' | 'txt')
-                  }
-                  className="w-full bg-[#0B0D11] border border-white/10 rounded px-2 py-1.5 text-xs text-white focus:border-[#D4A853] focus:outline-none"
-                >
-                  <option value="auto">Auto-detect</option>
-                  <option value="json">JSON (.json)</option>
-                  <option value="xml">XML (.xml)</option>
-                  <option value="txt">Plain Text (.txt)</option>
-                </select>
-              </div>
-              <div className="sm:col-span-3 flex items-end">
-                <input
-                  ref={hymnalFileRef}
-                  type="file"
-                  accept=".json,.xml,.txt,application/json,application/xml,text/xml,text/plain"
-                  className="hidden"
-                  onChange={(e) => {
-                    const f = e.target.files?.[0];
-                    e.target.value = '';
-                    if (f) void handleSelectHymnalFile(f);
-                  }}
-                />
-                <button
-                  type="button"
-                  onClick={() => hymnalFileRef.current?.click()}
-                  className="w-full py-1.5 px-2.5 rounded bg-white/10 hover:bg-white/15 border border-white/15 text-xs font-medium text-white inline-flex items-center justify-center gap-1.5"
-                >
-                  <Upload className="w-3.5 h-3.5 text-[#D4A853]" />
-                  Choose File
-                </button>
-              </div>
-            </div>
-
-            {hymnalFileName && (
-              <p className="text-[11px] text-emerald-300">
-                Loaded file: <strong className="text-white">{hymnalFileName}</strong> (
-                {(hymnalRawText.length / 1024).toFixed(1)} KB)
-              </p>
-            )}
-
-            <textarea
-              rows={4}
-              value={hymnalRawText}
-              onChange={(e) => setHymnalRawText(e.target.value)}
-              placeholder={
-                'Or paste JSON / XML / TXT hymnal content here.\nTXT example:\n#1 Holy, Holy, Holy\nVerse 1\nHoly, holy, holy! Lord God Almighty!\nEarly in the morning our song shall rise to Thee'
-              }
-              className="w-full bg-[#0B0D11] border border-white/10 rounded px-3 py-2 text-xs text-white font-mono-tabular focus:border-[#D4A853] focus:outline-none"
-            />
-
-            {uploadFeedback && (
-              <p
-                className={`text-xs ${
-                  uploadFeedback.ok ? 'text-emerald-400' : 'text-red-400'
-                }`}
-              >
-                {uploadFeedback.text}
-              </p>
-            )}
-
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <span className="text-[10px] text-neutral-500">
-                Supports JSON arrays/objects, OpenLyrics/OpenSong XML, and numbered TXT hymnbooks.
-              </span>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setShowUploadHymnal(false)}
-                  className="px-3 py-1.5 rounded text-xs text-neutral-300 hover:text-white"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={uploadingHymnal}
-                  className="px-4 py-1.5 rounded bg-[#D4A853] hover:bg-[#e1b96b] disabled:opacity-50 text-[#0B0D11] text-xs font-semibold"
-                >
-                  {uploadingHymnal ? 'Importing…' : 'Import Hymnal'}
-                </button>
-              </div>
-            </div>
-
-            {uploadedHymnals.length > 0 && (
-              <div className="pt-3 border-t border-white/8 space-y-1.5">
-                <p className="text-[11px] font-semibold text-neutral-300">
-                  Uploaded Custom Hymnals ({uploadedHymnals.length})
-                </p>
-                <div className="divide-y divide-white/8 rounded border border-white/10 bg-[#0B0D11]">
-                  {uploadedHymnals.map((pack) => (
-                    <div
-                      key={pack.id}
-                      className="px-3 py-2 flex items-center justify-between gap-2 text-xs"
-                    >
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setEditionFilter(pack.name);
-                          setCategoryFilter('hymn');
-                        }}
-                        className="text-left min-w-0 flex-1 hover:text-[#D4A853]"
-                      >
-                        <span className="font-semibold text-white">{pack.name}</span>
-                        <span className="text-[11px] text-neutral-400 ml-2 font-mono-tabular">
-                          {pack.songCount.toLocaleString()} hymns · {pack.format.toUpperCase()}
-                        </span>
-                      </button>
-                      {confirmDeleteId === pack.id ? (
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => void handleDeleteUploadedHymnal(pack.id)}
-                            className="px-2 py-0.5 rounded bg-red-600 text-white text-[10px] font-semibold"
-                          >
-                            Confirm Delete
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setConfirmDeleteId(null)}
-                            className="px-2 py-0.5 rounded bg-white/10 text-neutral-300 text-[10px]"
-                          >
-                            Cancel
-                          </button>
-                        </div>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => setConfirmDeleteId(pack.id)}
-                          title={`Delete ${pack.name}`}
-                          className="p-1 rounded text-neutral-400 hover:text-red-400"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-          </form>
-        )}
-
-        {showAddForm && (
-          <form
-            onSubmit={handleSaveNewSong}
-            className="bg-[#12151D] border border-[#D4A853]/40 rounded-lg p-4 space-y-3"
-          >
-            <h3 className="text-sm font-semibold text-white">Add Verified Song / Hymn</h3>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <input
-                type="text"
-                required
-                value={newTitle}
-                onChange={(e) => setNewTitle(e.target.value)}
-                placeholder="Song or Hymn Title"
-                className="bg-[#0B0D11] border border-white/10 rounded px-3 py-1.5 text-xs text-white"
-              />
-              <input
-                type="text"
-                value={newAuthor}
-                onChange={(e) => setNewAuthor(e.target.value)}
-                placeholder="Author / Artist / Hymnal Edition"
-                className="bg-[#0B0D11] border border-white/10 rounded px-3 py-1.5 text-xs text-white"
-              />
-              <select
-                value={newCategory}
-                onChange={(e) => setNewCategory(e.target.value as SongRecord['category'])}
-                className="bg-[#0B0D11] border border-white/10 rounded px-3 py-1.5 text-xs text-white"
-              >
-                <option value="contemporary">Contemporary Worship</option>
-                <option value="nigerian_praise">Nigerian Praise Chorus</option>
-                <option value="african_worship">African Worship</option>
-                <option value="hymn">Traditional Hymn</option>
-              </select>
-              <input
-                type="text"
-                value={newLanguage}
-                onChange={(e) => setNewLanguage(e.target.value)}
-                placeholder="Language (e.g. English, Yoruba, Igbo)"
-                className="bg-[#0B0D11] border border-white/10 rounded px-3 py-1.5 text-xs text-white"
-              />
-            </div>
-            <textarea
-              rows={5}
-              required
-              value={newLyricsText}
-              onChange={(e) => setNewLyricsText(e.target.value)}
-              placeholder={'Separate sections with a blank line. Example:\nVerse 1\nLine 1...\nLine 2...\n\nChorus\nLine 1...'}
-              className="w-full bg-[#0B0D11] border border-white/10 rounded px-3 py-2 text-xs text-white font-mono-tabular"
-            />
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setShowAddForm(false)}
                 className="px-3 py-1.5 rounded text-xs text-neutral-300 hover:text-white"
               >
                 Cancel
               </button>
               <button
                 type="submit"
-                className="px-4 py-1.5 rounded bg-[#D4A853] text-[#0B0D11] text-xs font-semibold"
+                disabled={uploadingHymnal}
+                className="px-4 py-1.5 rounded bg-[#D4A853] hover:bg-[#e1b96b] disabled:opacity-50 text-[#0B0D11] text-xs font-semibold"
               >
-                Save to Library
+                {uploadingHymnal ? 'Importing…' : 'Import Hymnal'}
               </button>
             </div>
-          </form>
-        )}
-
-        {/* Real-Time Singing Phonetic Alignment Bench */}
-        <section className="bg-[#12151D] border border-white/10 rounded-lg p-4 space-y-3">
-          <div className="flex items-center justify-between gap-2">
-            <h3 className="text-sm font-semibold text-white inline-flex items-center gap-2">
-              <Zap className="w-4 h-4 text-[#D4A853]" />
-              Real-Time Singing Lyric Alignment Engine
-            </h3>
-            <span className="text-[11px] text-neutral-400">
-              Phonetic + Sliding-Window + Continuity Bias
-            </span>
           </div>
+
+          {uploadedHymnals.length > 0 && (
+            <div className="pt-3 border-t border-white/8 space-y-1.5">
+              <p className="text-[11px] font-semibold text-neutral-300">
+                Uploaded Custom Hymnals ({uploadedHymnals.length})
+              </p>
+              <div className="divide-y divide-white/8 rounded border border-white/10 bg-[#0B0D11]">
+                {uploadedHymnals.map((pack) => (
+                  <div
+                    key={pack.id}
+                    className="px-3 py-2 flex items-center justify-between gap-2 text-xs"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditionFilter(pack.name);
+                        setCategoryFilter('hymn');
+                      }}
+                      className="text-left min-w-0 flex-1 hover:text-[#D4A853]"
+                    >
+                      <span className="font-semibold text-white">{pack.name}</span>
+                      <span className="text-[11px] text-neutral-400 ml-2 font-mono-tabular">
+                        {pack.songCount.toLocaleString()} hymns · {pack.format.toUpperCase()}
+                      </span>
+                    </button>
+                    {confirmDeleteId === pack.id ? (
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => void handleDeleteUploadedHymnal(pack.id)}
+                          className="px-2 py-0.5 rounded bg-red-600 text-white text-[10px] font-semibold"
+                        >
+                          Confirm Delete
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteId(null)}
+                          className="px-2 py-0.5 rounded bg-white/10 text-neutral-300 text-[10px]"
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteId(pack.id)}
+                        title={`Delete ${pack.name}`}
+                        className="p-1 rounded text-neutral-400 hover:text-red-400"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </form>
+      ),
+    },
+    {
+      id: 'add-song',
+      title: 'Add Verified Song / Hymn',
+      icon: <Plus className="w-4 h-4 text-[#D4A853]" />,
+      className: 'lg:col-span-8',
+      accentBorderClass: 'border-[#D4A853]/40',
+      hidden: !showAddForm,
+      headerActions: (
+        <button
+          type="button"
+          onClick={() => setShowAddForm(false)}
+          className="p-1 rounded text-neutral-400 hover:text-white"
+          aria-label="Close add song form"
+        >
+          <X className="w-4 h-4" />
+        </button>
+      ),
+      content: (
+        <form onSubmit={handleSaveNewSong} className="space-y-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <input
+              type="text"
+              required
+              value={newTitle}
+              onChange={(e) => setNewTitle(e.target.value)}
+              placeholder="Song or Hymn Title"
+              className="bg-[#0B0D11] border border-white/10 rounded px-3 py-1.5 text-xs text-white"
+            />
+            <input
+              type="text"
+              value={newAuthor}
+              onChange={(e) => setNewAuthor(e.target.value)}
+              placeholder="Author / Artist / Hymnal Edition"
+              className="bg-[#0B0D11] border border-white/10 rounded px-3 py-1.5 text-xs text-white"
+            />
+            <select
+              value={newCategory}
+              onChange={(e) => setNewCategory(e.target.value as SongRecord['category'])}
+              className="bg-[#0B0D11] border border-white/10 rounded px-3 py-1.5 text-xs text-white"
+            >
+              <option value="contemporary">Contemporary Worship</option>
+              <option value="nigerian_praise">Nigerian Praise Chorus</option>
+              <option value="african_worship">African Worship</option>
+              <option value="hymn">Traditional Hymn</option>
+            </select>
+            <input
+              type="text"
+              value={newLanguage}
+              onChange={(e) => setNewLanguage(e.target.value)}
+              placeholder="Language (e.g. English, Yoruba, Igbo)"
+              className="bg-[#0B0D11] border border-white/10 rounded px-3 py-1.5 text-xs text-white"
+            />
+          </div>
+          <textarea
+            rows={5}
+            required
+            value={newLyricsText}
+            onChange={(e) => setNewLyricsText(e.target.value)}
+            placeholder={'Separate sections with a blank line. Example:\nVerse 1\nLine 1...\nLine 2...\n\nChorus\nLine 1...'}
+            className="w-full bg-[#0B0D11] border border-white/10 rounded px-3 py-2 text-xs text-white font-mono-tabular"
+          />
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setShowAddForm(false)}
+              className="px-3 py-1.5 rounded text-xs text-neutral-300 hover:text-white"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              className="px-4 py-1.5 rounded bg-[#D4A853] text-[#0B0D11] text-xs font-semibold"
+            >
+              Save to Library
+            </button>
+          </div>
+        </form>
+      ),
+    },
+    {
+      id: 'lyric-alignment',
+      title: 'Real-Time Singing Lyric Alignment Engine',
+      icon: <Zap className="w-4 h-4 text-[#D4A853]" />,
+      subtitle: 'Phonetic + Sliding-Window + Continuity Bias',
+      className: 'lg:col-span-8',
+      content: (
+        <div className="space-y-3">
           <form onSubmit={testLyricAlignment} className="flex gap-2">
             <input
               type="text"
@@ -792,100 +798,105 @@ export function WorshipHymnalView({
               </span>
             </div>
           )}
-        </section>
+        </div>
+      ),
+    },
+    {
+      id: 'song-sections',
+      title: selectedSong ? selectedSong.title : 'Selected Song / Hymn',
+      icon:
+        selectedSong?.category === 'hymn' ? (
+          <BookOpen className="w-4 h-4 text-[#D4A853]" />
+        ) : (
+          <Music2 className="w-4 h-4 text-[#D4A853]" />
+        ),
+      subtitle: selectedSong ? `${selectedSong.sections.length} sections` : undefined,
+      className: 'lg:col-span-8',
+      hidden: !selectedSong,
+      content: selectedSong ? (
+        <div className="space-y-4">
+          <p className="text-xs text-neutral-400">
+            {selectedSong.artistOrAuthor}
+            {selectedSong.hymnalEdition && ` · ${selectedSong.hymnalEdition}`}
+            {selectedSong.hymnNumber && ` #${selectedSong.hymnNumber}`}
+            {selectedSong.tune && ` · Tune: ${selectedSong.tune}`}
+            {selectedSong.meter && ` · Meter: ${selectedSong.meter}`}
+            {` · ${selectedSong.copyright}`}
+          </p>
 
-        {/* Song / Hymnal Section Cards */}
-        {selectedSong && (
-          <section className="bg-[#12151D] border border-white/10 rounded-lg p-5 space-y-4">
-            <div className="flex flex-wrap items-start justify-between gap-3 border-b border-white/8 pb-3">
-              <div>
-                <h2 className="text-lg font-semibold text-white flex items-center gap-2">
-                  {selectedSong.category === 'hymn' ? (
-                    <BookOpen className="w-4 h-4 text-[#D4A853]" />
-                  ) : (
-                    <Music2 className="w-4 h-4 text-[#D4A853]" />
-                  )}
-                  {selectedSong.title}
-                </h2>
-                <p className="text-xs text-neutral-400 mt-1">
-                  {selectedSong.artistOrAuthor}
-                  {selectedSong.hymnalEdition && ` · ${selectedSong.hymnalEdition}`}
-                  {selectedSong.hymnNumber && ` #${selectedSong.hymnNumber}`}
-                  {selectedSong.tune && ` · Tune: ${selectedSong.tune}`}
-                  {selectedSong.meter && ` · Meter: ${selectedSong.meter}`}
-                  {` · ${selectedSong.copyright}`}
-                </p>
-              </div>
-              <span className="text-xs font-mono-tabular text-neutral-400">
-                {selectedSong.sections.length} sections
-              </span>
-            </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {(() => {
+              const cues = buildChronologicalHymnCues(selectedSong, 2);
+              return selectedSong.sections.map((sec) => {
+                const isLive =
+                  activeSongId === selectedSong.id && activeSectionId === sec.id;
+                const startCueIdx = findHymnCueIndexForPosition(cues, sec.id, 0);
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              {(() => {
-                const cues = buildChronologicalHymnCues(selectedSong, 2);
-                return selectedSong.sections.map((sec) => {
-                  const isLive =
-                    activeSongId === selectedSong.id && activeSectionId === sec.id;
-                  const startCueIdx = findHymnCueIndexForPosition(cues, sec.id, 0);
-
-                  return (
-                    <div
-                      key={sec.id}
-                      className={`p-3.5 rounded-md border transition-colors flex flex-col justify-between gap-3 ${
-                        isLive
-                          ? 'bg-[#D4A853]/10 border-[#D4A853]/50'
-                          : 'bg-[#0B0D11] border-white/10'
-                      }`}
-                    >
-                      <div className="space-y-1.5">
-                        <div className="flex items-center justify-between text-xs">
-                          <span className="font-semibold text-[#D4A853]">{sec.label}</span>
-                          {isLive && <span className="text-[11px] text-emerald-400">On Stage</span>}
-                        </div>
-                        <p className="text-xs text-neutral-200 whitespace-pre-line leading-relaxed">
-                          {sec.lines.join('\n')}
-                        </p>
+                return (
+                  <div
+                    key={sec.id}
+                    className={`p-3.5 rounded-md border transition-colors flex flex-col justify-between gap-3 ${
+                      isLive
+                        ? 'bg-[#D4A853]/10 border-[#D4A853]/50'
+                        : 'bg-[#0B0D11] border-white/10'
+                    }`}
+                  >
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="font-semibold text-[#D4A853]">{sec.label}</span>
+                        {isLive && <span className="text-[11px] text-emerald-400">On Stage</span>}
                       </div>
-
-                      <div className="flex items-center gap-2 pt-2 border-t border-white/5">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const slide = buildChronologicalHymnSlide(
-                              selectedSong,
-                              startCueIdx,
-                              2
-                            );
-                            if (slide) void onProjectSlide(slide, 'preview');
-                          }}
-                          className="px-2.5 py-1 rounded text-xs bg-white/5 hover:bg-white/10 text-neutral-200"
-                        >
-                          Preview
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const slide = buildChronologicalHymnSlide(
-                              selectedSong,
-                              startCueIdx,
-                              2
-                            );
-                            if (slide) void onProjectSlide(slide, 'live');
-                          }}
-                          className="px-2.5 py-1 rounded text-xs bg-[#D4A853] hover:bg-[#e1b96b] text-[#0B0D11] font-medium"
-                        >
-                          Go Live
-                        </button>
-                      </div>
+                      <p className="text-xs text-neutral-200 whitespace-pre-line leading-relaxed">
+                        {sec.lines.join('\n')}
+                      </p>
                     </div>
-                  );
-                });
-              })()}
-            </div>
-          </section>
-        )}
-      </div>
-    </div>
+
+                    <div className="flex items-center gap-2 pt-2 border-t border-white/5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const slide = buildChronologicalHymnSlide(
+                            selectedSong,
+                            startCueIdx,
+                            2
+                          );
+                          if (slide) void onProjectSlide(slide, 'preview');
+                        }}
+                        className="px-2.5 py-1 rounded text-xs bg-white/5 hover:bg-white/10 text-neutral-200"
+                      >
+                        Preview
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const slide = buildChronologicalHymnSlide(
+                            selectedSong,
+                            startCueIdx,
+                            2
+                          );
+                          if (slide) void onProjectSlide(slide, 'live');
+                        }}
+                        className="px-2.5 py-1 rounded text-xs bg-[#D4A853] hover:bg-[#e1b96b] text-[#0B0D11] font-medium"
+                      >
+                        Go Live
+                      </button>
+                    </div>
+                  </div>
+                );
+              });
+            })()}
+          </div>
+        </div>
+      ) : null,
+    },
+  ];
+
+  return (
+    <WorkspaceTileBoard
+      boardId="worship-hymnal"
+      boardLabel="Worship & Hymnal Studio"
+      gridClassName="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start"
+      tiles={tiles}
+    />
   );
 }

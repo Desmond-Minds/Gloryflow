@@ -11,6 +11,7 @@ import type {
 } from '../../shared/types.ts';
 import { AiVisualsGeneratorPanel } from './AiVisualsGeneratorPanel.tsx';
 import { SavedTranscriptAnalystPanel } from './SavedTranscriptAnalystPanel.tsx';
+import { WorkspaceTileBoard, type WorkspaceTileConfig } from './WorkspaceTileBoard.tsx';
 
 interface SermonStudioViewProps {
   sermon: SermonState;
@@ -244,32 +245,39 @@ export function SermonStudioView({
   }
 
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-      {/* Left: Saved Transcript Archive + Sermon Intelligence, Summary, Outline & Faithful Quotations */}
-      <div className="lg:col-span-8 space-y-5">
-        <SavedTranscriptAnalystPanel
-          churchName={churchName}
-          speakerName={sermon.speaker}
-          sermonTitle={sermon.title}
-          onProjectSlide={onProjectSlide}
-          onRefreshState={onRefreshState}
-        />
-
-        <section className="bg-[#12151D] border border-white/10 rounded-lg p-5 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/8 pb-3">
-            <div>
-              <h2 className="text-base font-semibold text-white">Real-Time Sermon Intelligence</h2>
-              <p className="text-xs text-neutral-400">
-                Continuous hierarchical outline, verbatim punchline verification, and live summary.
-              </p>
-            </div>
+    <WorkspaceTileBoard
+      boardId="sermon-studio"
+      boardLabel="Sermon & Announcements Studio"
+      gridClassName="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start"
+      tiles={[
+        {
+          id: 'saved-transcript-analyst',
+          title: 'Saved Transcript Archive & Analyst',
+          icon: <FileText className="w-4 h-4 text-[#D4A853]" />,
+          className: 'lg:col-span-8',
+          content: (
+            <SavedTranscriptAnalystPanel
+              churchName={churchName}
+              speakerName={sermon.speaker}
+              sermonTitle={sermon.title}
+              onProjectSlide={onProjectSlide}
+              onRefreshState={onRefreshState}
+            />
+          ),
+        },
+        {
+          id: 'sermon-intelligence',
+          title: 'Real-Time Sermon Intelligence',
+          icon: <Sparkles className="w-4 h-4 text-[#D4A853]" />,
+          className: 'lg:col-span-8',
+          headerActions: (
             <div className="flex flex-wrap items-center gap-1.5">
               {(['md', 'txt', 'srt', 'rtf'] as const).map((fmt) => (
                 <a
                   key={fmt}
                   href={`/api/export/sermon/${fmt}`}
                   download
-                  className="px-2.5 py-1.5 rounded bg-[#0B0D11] hover:bg-white/10 border border-white/10 text-xs text-neutral-200 inline-flex items-center gap-1"
+                  className="px-2 py-1 rounded bg-[#0B0D11] hover:bg-white/10 border border-white/10 text-[11px] text-neutral-200 inline-flex items-center gap-1"
                 >
                   <Download className="w-3 h-3" />
                   {fmt.toUpperCase()}
@@ -278,13 +286,18 @@ export function SermonStudioView({
               <button
                 type="button"
                 onClick={() => window.print()}
-                className="px-2.5 py-1.5 rounded bg-[#0B0D11] hover:bg-white/10 border border-white/10 text-xs text-neutral-200 inline-flex items-center gap-1"
+                className="px-2 py-1 rounded bg-[#0B0D11] hover:bg-white/10 border border-white/10 text-[11px] text-neutral-200 inline-flex items-center gap-1"
               >
                 <FileText className="w-3 h-3" />
                 Print PDF
               </button>
             </div>
-          </div>
+          ),
+          content: (
+            <div className="space-y-4">
+              <p className="text-xs text-neutral-400">
+                Continuous hierarchical outline, verbatim punchline verification, and live summary.
+              </p>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
             <input
@@ -433,19 +446,17 @@ export function SermonStudioView({
               </div>
             </div>
           )}
-        </section>
-
-        {/* Faithful Quotation Policy Queue */}
-        <section className="bg-[#12151D] border border-white/10 rounded-lg p-5 space-y-3">
-          <div className="flex items-center justify-between">
-            <h3 className="text-sm font-semibold text-white inline-flex items-center gap-2">
-              <Quote className="w-4 h-4 text-[#D4A853]" />
-              Punchline & Quotation Queue (Faithful Policy)
-            </h3>
-            <span className="text-xs text-neutral-400">
-              Quotation marks are reserved strictly for verified verbatim words
-            </span>
-          </div>
+            </div>
+          ),
+        },
+        {
+          id: 'quotation-queue',
+          title: 'Punchline & Quotation Queue (Faithful Policy)',
+          icon: <Quote className="w-4 h-4 text-[#D4A853]" />,
+          subtitle: 'Verbatim words only',
+          className: 'lg:col-span-8',
+          content: (
+            <div className="space-y-3">
 
           {sermon.quotes.length === 0 ? (
             <p className="text-xs text-neutral-500 py-5 text-center">
@@ -493,10 +504,16 @@ export function SermonStudioView({
               ))}
             </div>
           )}
-        </section>
-
-        {/* Outline, Takeaways, Action Points, Prayers, Scripture Index */}
-        <section className="bg-[#12151D] border border-white/10 rounded-lg p-5 grid grid-cols-1 md:grid-cols-2 gap-5">
+            </div>
+          ),
+        },
+        {
+          id: 'outline-prayers-index',
+          title: 'Structured Outline, Prayers & Scripture Index',
+          icon: <BookOpen className="w-4 h-4 text-[#D4A853]" />,
+          className: 'lg:col-span-8',
+          content: (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
           <div className="space-y-2">
             <h4 className="text-xs font-semibold text-[#D4A853]">Structured Outline & Takeaways</h4>
             {sermon.outline.length === 0 && sermon.keyTakeaways.length === 0 ? (
@@ -564,21 +581,17 @@ export function SermonStudioView({
               )}
             </div>
           </div>
-        </section>
-
-        {/* Agent 3 Pastor's Punchlines & Quotable Declarations */}
-        <section className="bg-[#12151D] border border-white/10 rounded-lg p-5 space-y-3">
-          <div className="flex items-center justify-between gap-2">
-            <h3 className="text-sm font-semibold text-white flex items-center gap-2">
-              <Sparkles className="w-4 h-4 text-[#D4A853]" />
-              Pastor’s Punchlines &amp; Quotable Declarations ({(sermon.punchlines || []).filter((p) => p.status !== 'dismissed').length})
-            </h3>
-            {sermon.lastAgent3RunAt && (
-              <span className="text-[11px] text-neutral-500 font-mono">
-                Updated {sermon.lastAgent3RunAt.slice(11, 19)}
-              </span>
-            )}
-          </div>
+            </div>
+          ),
+        },
+        {
+          id: 'pastor-punchlines',
+          title: `Pastor’s Punchlines & Quotable Declarations (${(sermon.punchlines || []).filter((p) => p.status !== 'dismissed').length})`,
+          icon: <Sparkles className="w-4 h-4 text-[#D4A853]" />,
+          subtitle: sermon.lastAgent3RunAt ? `Updated ${sermon.lastAgent3RunAt.slice(11, 19)}` : undefined,
+          className: 'lg:col-span-8',
+          content: (
+            <div className="space-y-3">
           {!(sermon.punchlines && sermon.punchlines.some((p) => p.status !== 'dismissed')) ? (
             <p className="text-xs text-neutral-500 py-4 text-center">
               Agent 3 automatically extracts exact timestamped pastor punchlines during preaching for 1-click Quote Card or Lower-Third projection.
@@ -633,24 +646,31 @@ export function SermonStudioView({
                 ))}
             </div>
           )}
-        </section>
-
-        {/* Built-in AI Visuals & Background Generator + Persistent Local Gallery */}
-        <AiVisualsGeneratorPanel
-          sermonTheme={sermon.centralTheme || sermon.title}
-          autoGenerateEnabled={autoGenerateVisualsEnabled}
-          onToggleAutoGenerate={onToggleAutoGenerateVisuals}
-          onApplied={onVisualApplied}
-        />
-      </div>
-
-      {/* Right: Dedicated Contextual Church Announcements Slot */}
-      <div className="lg:col-span-4 space-y-5">
-        <section className="bg-[#12151D] border border-white/10 rounded-lg p-4 space-y-3">
-          <div className="flex items-center justify-between gap-2">
-            <h3 className="text-sm font-semibold text-white">Announcements Slot ({announcements.filter((a) => a.status !== 'archived').length})</h3>
-            <span className="text-[10px] text-neutral-400">Agent 3 Radar</span>
-          </div>
+            </div>
+          ),
+        },
+        {
+          id: 'ai-visuals-generator',
+          title: 'AI Visuals & Background Generator',
+          icon: <Sparkles className="w-4 h-4 text-[#D4A853]" />,
+          className: 'lg:col-span-8',
+          content: (
+            <AiVisualsGeneratorPanel
+              sermonTheme={sermon.centralTheme || sermon.title}
+              autoGenerateEnabled={autoGenerateVisualsEnabled}
+              onToggleAutoGenerate={onToggleAutoGenerateVisuals}
+              onApplied={onVisualApplied}
+            />
+          ),
+        },
+        {
+          id: 'announcements-slot',
+          title: `Announcements Slot (${announcements.filter((a) => a.status !== 'archived').length})`,
+          icon: <AlertTriangle className="w-4 h-4 text-[#D4A853]" />,
+          subtitle: 'Agent 3 Radar',
+          className: 'lg:col-span-4',
+          content: (
+            <div className="space-y-3">
           <div className="divide-y divide-white/8 max-h-[480px] overflow-y-auto pr-1">
             {announcements.map((ann) => {
               const isEditing = editingAnnId === ann.id;
@@ -803,13 +823,16 @@ export function SermonStudioView({
               );
             })}
           </div>
-        </section>
-
-        <form
-          onSubmit={handleAddAnnouncement}
-          className="bg-[#12151D] border border-white/10 rounded-lg p-4 space-y-2.5"
-        >
-          <h4 className="text-xs font-semibold text-white">Add Structured Announcement</h4>
+            </div>
+          ),
+        },
+        {
+          id: 'add-announcement',
+          title: 'Add Structured Announcement',
+          icon: <Edit3 className="w-4 h-4 text-[#D4A853]" />,
+          className: 'lg:col-span-4',
+          content: (
+            <form onSubmit={handleAddAnnouncement} className="space-y-2.5">
           <input
             type="text"
             required
@@ -855,8 +878,10 @@ export function SermonStudioView({
           >
             Save Announcement
           </button>
-        </form>
-      </div>
-    </div>
+            </form>
+          ),
+        },
+      ] satisfies WorkspaceTileConfig[]}
+    />
   );
 }

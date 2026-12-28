@@ -8,11 +8,13 @@ import {
   buildChronologicalHymnCues,
   buildChronologicalHymnSlide,
   createDefaultPreparedSlide,
+  DEFAULT_LIVE_LOGO_OVERLAY,
   findHymnCueIndexForSlide,
   isSafeMediaUrl,
   isSafeVideoUrl,
   preparedSlideToProjectionSlide,
   sanitizeHexColor,
+  sanitizeLiveLogoOverlay,
 } from '../shared/slideUtils.ts';
 import type {
   AIEngineMode,
@@ -24,6 +26,7 @@ import type {
   CustomCueNativeActionType,
   IntelligenceCategory,
   ListeningMode,
+  LiveLogoOverlayConfig,
   PreparedSlide,
   ProjectionSlide,
   ResolvedCustomCueAction,
@@ -251,28 +254,23 @@ interface StructuredTranscriptAnalysis {
 
 function hasExplicitHymnalKeyword(text: string): boolean {
   if (!text) return false;
-  const normalized = text
-    .toLowerCase()
-    // Exclude the Bible book "Song of Solomon" so it never triggers hymnal mode
-    .replace(/\bsongs?\s+of\s+solomon\b/g, ' ')
-    .replace(/\bsongs?\s+of\s+songs\b/g, ' ')
-    .replace(/\bdouble\s+s\s+(?:and\s+)?s\b/g, 'ss&s')
-    .replace(/\bs\.?\s*s\.?\s*(?:&|and)\s*s\.?\b/g, 'ss&s')
-    .replace(/\bs\.?\s*(?:&|and)\s*s\.?\b/g, 'ss&s')
-    .replace(/\bsss\b/g, 'ss&s')
-    .replace(/\bsongs?\s+(?:and|on|&)\s+solos?'?s?\b/g, 'sacred songs and solos')
-    .replace(/\bhim[\s-]+books?\b/g, 'hymnbook')
-    .replace(/\bhimnal\b/g, 'hymnal')
-    .replace(/\bhim\s+(number|no\.?|#|titled|called|\d{1,4})\b/g, 'hymn $1')
-    .replace(/\b(open|turn|sing|take)\s+(?:to\s+)?him\b/g, '$1 hymn');
+  const normalized = songStore.normalizeHymnUtterance(text);
+  if (!normalized) return false;
   if (
-    /\b(?:congregational\s+hymns?|opening\s+hymns?|closing\s+hymns?|processional\s+hymns?|recessional\s+hymns?|offertory\s+hymns?|communion\s+hymns?|church\s+hymns?|hymn\s+(?:number|no\.?)|open\s+to\s+hymn|sing\s+(?:a\s+|the\s+)?hymn|hymns?|hymnals?|hymn[\s-]*books?|sacred\s+songs?(?:\s*(?:&|and)\s*solos?)?|s\.?\s*s\.?\s*&\s*s|ss&s|sankey|worship\s+(?:and|&)\s+service(?:\s+hymnal)?|wsh|north\s+american(?:\s+hymnal)?|nah|ancient\s+and\s+modern|christ\s+in\s+song|chants?\s+joyeux|himnos|redemption\s+hymn(?:al|book)?|redeemed\s+hymn|baptist\s+hymn(?:al|\s*book)?|methodist\s+hymn(?:al|\s*book)?|catholic\s+hymn(?:al|\s*book)?|deeper\s+life\s+hymn(?:al|\s*book)?|cac\s+hymn(?:al|\s*book)?|ecwa\s+hymn(?:al|\s*book)?|advent\s+hymn(?:al|\s*book)?|anglican\s+hymn(?:al|\s*book)?|gospel\s+hymns?|favorite\s+hymns?|hausa\s+hymn(?:al)?|living\s+god\s+hymn(?:al)?|world\s+classic\s+hymn(?:al)?|mhb|rch)\b/i.test(
+    /\b(?:congregational\s+hymns?|opening\s+hymns?|closing\s+hymns?|processional\s+hymns?|recessional\s+hymns?|offertory\s+hymns?|communion\s+hymns?|church\s+hymns?|hymn\s+(?:number|no\.?|page|\d)|open\s+(?:to\s+)?(?:your\s+)?hymn|turn\s+to\s+hymn|sing\s+(?:a\s+|the\s+|our\s+)?hymn|hymns?|hymnals?|hymn[\s-]*books?|sacred\s+songs?(?:\s*(?:&|and)\s*solos?)?|s\.?\s*s\.?\s*&\s*s|ss&s|sankey|worship\s+(?:and|&)\s+service(?:\s+hymnal)?|wsh|north\s+american(?:\s+hymnal)?|nah|ancient\s+and\s+modern|christ\s+in\s+song|chants?\s+joyeux|himnos|redemption\s+hymn(?:al|book)?|redeemed\s+hymn|baptist\s+hymn(?:al|\s*book)?|methodist\s+hymn(?:al|\s*book)?|catholic\s+hymn(?:al|\s*book)?|deeper\s+life\s+hymn(?:al|\s*book)?|cac\s+hymn(?:al|\s*book)?|ecwa\s+hymn(?:al|\s*book)?|advent\s+hymn(?:al|\s*book)?|anglican\s+hymn(?:al|\s*book)?|gospel\s+hymns?|favorite\s+hymns?|hausa\s+hymn(?:al)?|living\s+god\s+hymn(?:al)?|world\s+classic\s+hymn(?:al)?|mhb|rch)\b/i.test(
       normalized
     )
   ) {
     return true;
   }
-  return Boolean(songStore.detectHymnalEdition(text));
+  return Boolean(songStore.detectHymnalEdition(normalized));
+}
+
+function hasSpokenSongLeadIn(text: string): boolean {
+  if (!text) return false;
+  return /\b(?:let'?s\s+sing|let\s+us\s+sing|shall\s+we\s+sing|we\s+(?:will|are\s+going\s+to)\s+sing|we'?re\s+going\s+to\s+sing|sing\s+(?:the\s+song|a\s+song|this\s+song|with\s+me|together|along)|our\s+(?:next\s+|special\s+)?song\s+is|take\s+the\s+song|sing\s+this\s+together|lead\s+us\s+in\s+singing)\b/i.test(
+    text
+  );
 }
 
 interface ModeDetectionPolicy {
@@ -2665,8 +2663,8 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
         raw.fontWeight === 'extrabold'
           ? raw.fontWeight
           : base.fontWeight,
-      titleSizePx: num(raw.titleSizePx, 24, 160, base.titleSizePx),
-      bodySizePx: num(raw.bodySizePx, 18, 120, base.bodySizePx),
+      titleSizePx: num(raw.titleSizePx, 24, 240, base.titleSizePx),
+      bodySizePx: num(raw.bodySizePx, 18, 180, base.bodySizePx),
       textColor: sanitizeHexColor(raw.textColor, base.textColor),
       accentColor: sanitizeHexColor(raw.accentColor, base.accentColor),
       textAlign:
@@ -2808,6 +2806,7 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
       leadTimeMs,
       churchName,
       churchLogoUrl,
+      liveLogoOverlay,
       serviceTitle,
       selectedProviders,
       sermonTitle,
@@ -2883,6 +2882,7 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
       leadTimeMs?: number;
       churchName?: string;
       churchLogoUrl?: string | null;
+      liveLogoOverlay?: Partial<LiveLogoOverlayConfig>;
       serviceTitle?: string;
       selectedProviders?: Partial<Record<IntelligenceCategory, string>>;
       sermonTitle?: string;
@@ -3085,8 +3085,8 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
       s.stageTypography = {
         ...prev,
         fontSizeMode: stageTypography.fontSizeMode === 'custom' ? 'custom' : stageTypography.fontSizeMode === 'auto' ? 'auto' : prev.fontSizeMode,
-        fontSizeScale: clampNum(stageTypography.fontSizeScale, 0.55, 1.85, prev.fontSizeScale),
-        customFontSizePx: clampNum(stageTypography.customFontSizePx, 28, 180, prev.customFontSizePx),
+        fontSizeScale: clampNum(stageTypography.fontSizeScale, 0.55, 2.2, prev.fontSizeScale),
+        customFontSizePx: clampNum(stageTypography.customFontSizePx, 28, 220, prev.customFontSizePx),
         fontWeight:
           stageTypography.fontWeight === 'semibold' ||
           stageTypography.fontWeight === 'bold' ||
@@ -3137,6 +3137,9 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
       } else if (isSafeMediaUrl(churchLogoUrl)) {
         s.churchLogoUrl = churchLogoUrl;
       }
+    }
+    if (liveLogoOverlay && typeof liveLogoOverlay === 'object') {
+      s.liveLogoOverlay = sanitizeLiveLogoOverlay(liveLogoOverlay, s.liveLogoOverlay);
     }
     if (serviceTitle) s.serviceTitle = serviceTitle;
     if (selectedProviders) {
@@ -3439,18 +3442,13 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
     });
   });
 
-  // Safe local PC media upload (backgrounds incl. GIF/MP4/WebM, church logos, portraits, flyers) — NO SVG uploads
+  // Safe local PC media upload (any standard image format incl. PNG/JPG/WEBP/GIF/BMP/AVIF/TIFF/ICO/sanitized SVG + motion videos MP4/WebM/MOV/OGV)
   router.post(
     '/media/upload',
     express.raw({
       type: [
-        'image/png',
-        'image/jpeg',
-        'image/jpg',
-        'image/webp',
-        'image/gif',
-        'video/mp4',
-        'video/webm',
+        'image/*',
+        'video/*',
         'application/octet-stream',
       ],
       limit: `${Math.ceil(MAX_VIDEO_UPLOAD_BYTES / (1024 * 1024)) + 1}mb`,
@@ -3520,6 +3518,11 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
 
       if (category === 'logo' && setAsLogo) {
         store.serviceState.churchLogoUrl = saved.item.url;
+        store.serviceState.liveLogoOverlay = {
+          ...DEFAULT_LIVE_LOGO_OVERLAY,
+          ...(store.serviceState.liveLogoOverlay || {}),
+          enabled: true,
+        };
       }
 
       engine.persist();
@@ -4498,18 +4501,9 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
     // Keep raw spoken text untouched for Bible quote/paraphrase detection so custom cue normalizations
     // can NEVER corrupt spoken scripture wording!
     const rawSpokenText = text;
-    const customNorm = cueManagerStore.normalizeSpokenTextWithCustomCues(rawSpokenText);
-    const normalizedText = customNorm.changed ? customNorm.text : rawSpokenText;
-    const directParsedRef = bibleStore.parseSpokenReference(normalizedText);
-    if (customNorm.changed && directParsedRef && !entry.contextualCorrection) {
-      entry.contextualCorrection = normalizedText;
-      entry.correctionReason = `Cue Manager phonetic match (${customNorm.appliedRules
-        .map((r) => `${r.from} → ${r.to}`)
-        .join(', ')})`;
-    }
-    const refText = normalizedText;
     const lowerText = rawSpokenText.toLowerCase();
     const explicitHymnal = hasExplicitHymnalKeyword(rawSpokenText);
+    const spokenSongLeadIn = !explicitHymnal && hasSpokenSongLeadIn(rawSpokenText);
     if (explicitHymnal) {
       const detectedEdition = songStore.detectHymnalEdition(rawSpokenText);
       lastSpokenHymnalContext = {
@@ -4517,9 +4511,21 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
         atMs: Date.now(),
       };
     }
+    const customNorm = cueManagerStore.normalizeSpokenTextWithCustomCues(rawSpokenText);
+    const normalizedText = customNorm.changed ? customNorm.text : rawSpokenText;
+    // Never let Bible book "Numbers" or incidental Bible words hijack an explicit hymnal announcement
+    const rawParsedRef = explicitHymnal ? null : bibleStore.parseSpokenReference(normalizedText);
+    const directParsedRef = rawParsedRef;
+    if (customNorm.changed && directParsedRef && !entry.contextualCorrection) {
+      entry.contextualCorrection = normalizedText;
+      entry.correctionReason = `Cue Manager phonetic match (${customNorm.appliedRules
+        .map((r) => `${r.from} → ${r.to}`)
+        .join(', ')})`;
+    }
+    const refText = normalizedText;
     const hymnModeActive = store.serviceState.activeListeningMode === 'hymn';
-    const recentHymnalContext = Date.now() - lastSpokenHymnalContext.atMs <= 45_000;
-    const allowHymnalLookup = explicitHymnal || hymnModeActive || recentHymnalContext;
+    const recentHymnalContext = Date.now() - lastSpokenHymnalContext.atMs <= 90_000;
+    const allowHymnalLookup = explicitHymnal || spokenSongLeadIn || hymnModeActive || recentHymnalContext;
 
     // Pre-check Bible quotation/paraphrase signal on raw spoken text BEFORE custom cues run
     // so uploaded cues (e.g. BOOK_MARK, BOOK_ACTS, BOOK_JOB, church phrases) NEVER hijack spoken Bible verses!
@@ -5764,15 +5770,41 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
     const prevChannelLine = store.transcripts
       .filter((t) => t.channel === activeChannel)
       .slice(-1)[0]?.text || '';
+    const explicitHymnalEarly = hasExplicitHymnalKeyword(clean);
+    const spokenSongLeadInEarly = !explicitHymnalEarly && hasSpokenSongLeadIn(clean);
+    if (explicitHymnalEarly) {
+      const ed = songStore.detectHymnalEdition(clean);
+      lastSpokenHymnalContext = {
+        edition: ed || lastSpokenHymnalContext.edition,
+        atMs: Date.now(),
+      };
+      // Immediately prime Hymn Mode when a hymnal keyword is spoken in interim captions (unless locked)
+      const interimLockedCheck = Boolean(
+        store.serviceState.activeHymnLocked && store.serviceState.lockedHymnId
+      );
+      if (
+        !interimLockedCheck &&
+        store.serviceState.autoModeSwitchingEnabled !== false &&
+        store.serviceState.activeListeningMode !== 'hymn'
+      ) {
+        setListeningMode('hymn', 'Explicit hymnal cue spoken', 'Congregational hymns', activeChannel);
+      }
+    }
+    const interimHymnModeEarly = store.serviceState.activeListeningMode === 'hymn';
+    const interimRecentHymnalEarly = Date.now() - lastSpokenHymnalContext.atMs <= 90_000;
     const looksLikeInterimRefContinuation =
+      !explicitHymnalEarly &&
+      !interimHymnModeEarly &&
+      !interimRecentHymnalEarly &&
       /\b(?:chapter|choet\w*|chptr|chater|chapta|verse|veses?|vesses?|vases?|vs\.?|v\.?\s*\d|\d{1,3})\b/i.test(effectiveClean) &&
       prevChannelLine.length > 0;
-    const parsedRef =
-      bibleStore.parseSpokenReference(effectiveClean) ||
-      bibleStore.parseSpokenReference(clean) ||
-      (looksLikeInterimRefContinuation
-        ? bibleStore.parseSpokenReference(`${prevChannelLine} ${effectiveClean}`)
-        : null);
+    const parsedRef = explicitHymnalEarly
+      ? null
+      : bibleStore.parseSpokenReference(effectiveClean) ||
+        bibleStore.parseSpokenReference(clean) ||
+        (looksLikeInterimRefContinuation
+          ? bibleStore.parseSpokenReference(`${prevChannelLine} ${effectiveClean}`)
+          : null);
     if (parsedRef) {
       const customInterimTrans = cueManagerStore.resolveCustomTranslationInUtterance(clean);
       if (customInterimTrans) {
@@ -5813,18 +5845,12 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
       }
     } else {
       // 1b. Pre-check Bible quotation signal so custom cues never hijack spoken Bible quotes in interim captions
-      const explicitHymnal = hasExplicitHymnalKeyword(clean);
-      if (explicitHymnal) {
-        const ed = songStore.detectHymnalEdition(clean);
-        lastSpokenHymnalContext = {
-          edition: ed || lastSpokenHymnalContext.edition,
-          atMs: Date.now(),
-        };
-      }
-      const interimHymnMode = store.serviceState.activeListeningMode === 'hymn';
-      const interimRecentHymnal = Date.now() - lastSpokenHymnalContext.atMs <= 45_000;
+      const explicitHymnal = explicitHymnalEarly;
+      const interimHymnMode = interimHymnModeEarly;
+      const interimRecentHymnal = interimRecentHymnalEarly;
       const allowInterimHymnal =
         explicitHymnal ||
+        spokenSongLeadInEarly ||
         interimHymnMode ||
         interimRecentHymnal ||
         hasExplicitHymnalKeyword(prevChannelLine);

@@ -29,16 +29,18 @@ interface ThemeLibraryBrowserProps {
   themes: VisualTheme[];
   activeUniversalThemeId?: string | null;
   selectedPreviewThemeId?: string | null;
-  motionSpeed: number;
-  motionPaused: boolean;
+  motionSpeed?: number;
+  motionPaused?: boolean;
   onPreviewTheme?: (theme: VisualTheme) => void;
-  onSetUniversalTheme: (themeId: string | null) => void;
-  onUpdateMotion: (patch: { backgroundMotionSpeed?: number; backgroundMotionPaused?: boolean }) => void;
+  onSetUniversalTheme?: (themeId: string | null) => void;
+  onUpdateMotion?: (patch: { backgroundMotionSpeed?: number; backgroundMotionPaused?: boolean }) => void;
   onUploadFile?: (file: File) => void | Promise<void>;
   uploading?: boolean;
   uploadError?: string | null;
   onDeleteCustomTheme?: (theme: VisualTheme) => void;
   compact?: boolean;
+  slidePickerMode?: boolean;
+  onSelectSlideTheme?: (theme: VisualTheme) => void;
 }
 
 const SPEED_PRESETS = [0.5, 1, 1.5, 2];
@@ -47,8 +49,8 @@ export const ThemeLibraryBrowser: React.FC<ThemeLibraryBrowserProps> = ({
   themes,
   activeUniversalThemeId,
   selectedPreviewThemeId,
-  motionSpeed,
-  motionPaused,
+  motionSpeed = 1,
+  motionPaused = false,
   onPreviewTheme,
   onSetUniversalTheme,
   onUpdateMotion,
@@ -57,6 +59,8 @@ export const ThemeLibraryBrowser: React.FC<ThemeLibraryBrowserProps> = ({
   uploadError = null,
   onDeleteCustomTheme,
   compact = false,
+  slidePickerMode = false,
+  onSelectSlideTheme,
 }) => {
   const [mediaTab, setMediaTab] = useState<MediaTab>('motion');
   const [category, setCategory] = useState<string>('ALL');
@@ -146,7 +150,7 @@ export const ThemeLibraryBrowser: React.FC<ThemeLibraryBrowserProps> = ({
     return pool;
   }, [mediaTab, category, tone, query, featuredThemes, customThemes]);
 
-  const pageSize = compact ? 12 : 18;
+  const pageSize = slidePickerMode ? 9 : compact ? 12 : 18;
   const totalPages = Math.max(1, Math.ceil(filteredThemes.length / pageSize));
   const safePage = Math.min(page, totalPages);
   const startIdx = (safePage - 1) * pageSize;
@@ -157,7 +161,7 @@ export const ThemeLibraryBrowser: React.FC<ThemeLibraryBrowserProps> = ({
     setLocalSpeed(clamped);
     if (speedTimerRef.current) window.clearTimeout(speedTimerRef.current);
     speedTimerRef.current = window.setTimeout(() => {
-      onUpdateMotion({ backgroundMotionSpeed: clamped });
+      onUpdateMotion?.({ backgroundMotionSpeed: clamped });
     }, 120);
   };
 
@@ -210,7 +214,7 @@ export const ThemeLibraryBrowser: React.FC<ThemeLibraryBrowserProps> = ({
         </div>
 
         <div className="flex items-center gap-2">
-          {activeUniversalThemeId && (
+          {!slidePickerMode && activeUniversalThemeId && onSetUniversalTheme && (
             <button
               type="button"
               onClick={() => onSetUniversalTheme(null)}
@@ -224,7 +228,7 @@ export const ThemeLibraryBrowser: React.FC<ThemeLibraryBrowserProps> = ({
               <input
                 ref={fileInputRef}
                 type="file"
-                accept="image/png,image/jpeg,image/webp,image/gif,video/mp4,video/webm"
+                accept="image/*,video/*"
                 onChange={handleFileChange}
                 className="hidden"
               />
@@ -291,49 +295,51 @@ export const ThemeLibraryBrowser: React.FC<ThemeLibraryBrowserProps> = ({
         </div>
 
         {/* Motion / GIF / Video Playback Speed Control */}
-        <div className="flex flex-wrap items-center gap-1.5 rounded border border-white/10 bg-[#0b0e14] px-2 py-1">
-          <button
-            type="button"
-            onClick={() => onUpdateMotion({ backgroundMotionPaused: !motionPaused })}
-            title={motionPaused ? 'Resume motion background' : 'Pause motion background'}
-            className="inline-flex h-5 w-5 items-center justify-center rounded bg-white/8 text-slate-200 hover:bg-white/15"
-          >
-            {motionPaused ? <Play className="h-3 w-3" /> : <Pause className="h-3 w-3" />}
-          </button>
-          <span className="text-[10px] font-medium uppercase tracking-wider text-slate-400">Speed</span>
-          <input
-            type="range"
-            min={0.25}
-            max={2.5}
-            step={0.05}
-            value={localSpeed}
-            onChange={(e) => handleSpeedChange(Number(e.target.value))}
-            aria-label="Motion background playback speed"
-            className="h-1 w-20 cursor-pointer accent-[#D4A853]"
-          />
-          <span className="w-8 text-right font-mono text-[10px] text-[#F0C76E] tabular-nums">
-            {localSpeed.toFixed(localSpeed % 1 === 0 ? 0 : 2).replace(/0$/, '')}×
-          </span>
-          <div className="hidden items-center gap-0.5 sm:flex">
-            {SPEED_PRESETS.map((p) => (
-              <button
-                key={p}
-                type="button"
-                onClick={() => {
-                  setLocalSpeed(p);
-                  onUpdateMotion({ backgroundMotionSpeed: p });
-                }}
-                className={`rounded px-1.5 py-0.5 font-mono text-[9px] transition-colors ${
-                  Math.abs(localSpeed - p) < 0.03
-                    ? 'bg-[#D4A853]/25 text-[#F0C76E]'
-                    : 'text-slate-500 hover:bg-white/5 hover:text-slate-300'
-                }`}
-              >
-                {p}×
-              </button>
-            ))}
+        {!slidePickerMode && onUpdateMotion && (
+          <div className="flex flex-wrap items-center gap-1.5 rounded border border-white/10 bg-[#0b0e14] px-2 py-1">
+            <button
+              type="button"
+              onClick={() => onUpdateMotion({ backgroundMotionPaused: !motionPaused })}
+              title={motionPaused ? 'Resume motion background' : 'Pause motion background'}
+              className="inline-flex h-5 w-5 items-center justify-center rounded bg-white/8 text-slate-200 hover:bg-white/15"
+            >
+              {motionPaused ? <Play className="h-3 w-3" /> : <Pause className="h-3 w-3" />}
+            </button>
+            <span className="text-[10px] font-medium uppercase tracking-wider text-slate-400">Speed</span>
+            <input
+              type="range"
+              min={0.25}
+              max={2.5}
+              step={0.05}
+              value={localSpeed}
+              onChange={(e) => handleSpeedChange(Number(e.target.value))}
+              aria-label="Motion background playback speed"
+              className="h-1 w-20 cursor-pointer accent-[#D4A853]"
+            />
+            <span className="w-8 text-right font-mono text-[10px] text-[#F0C76E] tabular-nums">
+              {localSpeed.toFixed(localSpeed % 1 === 0 ? 0 : 2).replace(/0$/, '')}×
+            </span>
+            <div className="hidden items-center gap-0.5 sm:flex">
+              {SPEED_PRESETS.map((p) => (
+                <button
+                  key={p}
+                  type="button"
+                  onClick={() => {
+                    setLocalSpeed(p);
+                    onUpdateMotion({ backgroundMotionSpeed: p });
+                  }}
+                  className={`rounded px-1.5 py-0.5 font-mono text-[9px] transition-colors ${
+                    Math.abs(localSpeed - p) < 0.03
+                      ? 'bg-[#D4A853]/25 text-[#F0C76E]'
+                      : 'text-slate-500 hover:bg-white/5 hover:text-slate-300'
+                  }`}
+                >
+                  {p}×
+                </button>
+              ))}
+            </div>
           </div>
-        </div>
+        )}
       </div>
 
       {/* Row 3: Paginated Thumbnail Grid */}
@@ -355,13 +361,15 @@ export const ThemeLibraryBrowser: React.FC<ThemeLibraryBrowserProps> = ({
       ) : (
         <div
           className={`grid gap-2 ${
-            compact
+            slidePickerMode
+              ? 'grid-cols-3'
+              : compact
               ? 'grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6'
               : 'grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-6'
           }`}
         >
           {visibleThemes.map((theme) => {
-            const isUniversal = activeUniversalThemeId === theme.id;
+            const isUniversal = !slidePickerMode && activeUniversalThemeId === theme.id;
             const isSelected = selectedPreviewThemeId === theme.id;
             const animated = isAnimatedTheme(theme);
             const mediaLabel =
@@ -381,7 +389,7 @@ export const ThemeLibraryBrowser: React.FC<ThemeLibraryBrowserProps> = ({
                 onMouseEnter={() => setHoveredId(theme.id)}
                 onMouseLeave={() => setHoveredId((prev) => (prev === theme.id ? null : prev))}
                 className={`group relative overflow-hidden rounded-md border transition-colors ${
-                  isUniversal
+                  isUniversal || (slidePickerMode && isSelected)
                     ? 'border-[#D4A853] ring-1 ring-[#D4A853]/60'
                     : isSelected
                     ? 'border-sky-400/70'
@@ -391,13 +399,21 @@ export const ThemeLibraryBrowser: React.FC<ThemeLibraryBrowserProps> = ({
                 <button
                   type="button"
                   onClick={() => {
-                    if (onPreviewTheme) {
+                    if (slidePickerMode && onSelectSlideTheme) {
+                      onSelectSlideTheme(theme);
+                    } else if (onPreviewTheme) {
                       onPreviewTheme(theme);
-                    } else {
+                    } else if (onSetUniversalTheme) {
                       onSetUniversalTheme(theme.id);
                     }
                   }}
-                  onDoubleClick={() => onSetUniversalTheme(theme.id)}
+                  onDoubleClick={() => {
+                    if (slidePickerMode && onSelectSlideTheme) {
+                      onSelectSlideTheme(theme);
+                    } else if (onSetUniversalTheme) {
+                      onSetUniversalTheme(theme.id);
+                    }
+                  }}
                   className="relative block aspect-video w-full overflow-hidden bg-[#07090f] text-left"
                 >
                   <ThemeBackdrop
@@ -419,10 +435,10 @@ export const ThemeLibraryBrowser: React.FC<ThemeLibraryBrowserProps> = ({
                     </span>
                   )}
 
-                  {isUniversal && (
+                  {(isUniversal || (slidePickerMode && isSelected)) && (
                     <span className="pointer-events-none absolute right-1.5 top-1 inline-flex items-center gap-0.5 rounded-sm bg-[#D4A853] px-1 py-0.5 text-[8px] font-bold tracking-wider text-[#0b0d12]">
                       <Check className="h-2.5 w-2.5" />
-                      ALL
+                      {slidePickerMode ? 'ACTIVE' : 'ALL'}
                     </span>
                   )}
 
@@ -449,7 +465,7 @@ export const ThemeLibraryBrowser: React.FC<ThemeLibraryBrowserProps> = ({
                 </button>
 
                 {/* Quick apply to Live / All */}
-                {!isUniversal && (
+                {!slidePickerMode && !isUniversal && onSetUniversalTheme && (
                   <button
                     type="button"
                     onClick={(e) => {
@@ -490,7 +506,13 @@ export const ThemeLibraryBrowser: React.FC<ThemeLibraryBrowserProps> = ({
             ? '0 themes'
             : `Showing ${startIdx + 1}–${Math.min(startIdx + pageSize, filteredThemes.length)} of ${filteredThemes.length}`}
           <span className="ml-2 text-slate-500">
-            · Click to preview · Double-click or click <strong className="font-medium text-slate-300">Use All</strong> to play behind every slide
+            {slidePickerMode ? (
+              '· Click any theme to apply to this slide · Uploads sync to Uploaded / AI'
+            ) : (
+              <>
+                · Click to preview · Double-click or click <strong className="font-medium text-slate-300">Use All</strong> to play behind every slide
+              </>
+            )}
           </span>
         </span>
         {totalPages > 1 && (

@@ -1,4 +1,5 @@
 import type {
+  LiveLogoOverlayConfig,
   PreparedSlide,
   ProjectionSlide,
   SlideTemplateType,
@@ -6,10 +7,84 @@ import type {
 } from './types.ts';
 import { findCatalogThemeById } from './themeCatalog.ts';
 
+export const DEFAULT_LIVE_LOGO_OVERLAY: LiveLogoOverlayConfig = {
+  enabled: true,
+  position: 'top-right',
+  sizePx: 112,
+  opacity: 0.95,
+  offsetXPercent: 3.5,
+  offsetYPercent: 3.5,
+  animation: 'none',
+  animationSpeed: 1,
+  shadow: 'strong',
+  glow: 'none',
+  glowColor: '#D4A853',
+  glowIntensity: 0.75,
+  backdrop: 'none',
+  showOnPreparedSlides: true,
+};
+
+export function sanitizeLiveLogoOverlay(
+  raw: Partial<LiveLogoOverlayConfig> | null | undefined,
+  prev?: LiveLogoOverlayConfig
+): LiveLogoOverlayConfig {
+  const base = prev ? { ...DEFAULT_LIVE_LOGO_OVERLAY, ...prev } : { ...DEFAULT_LIVE_LOGO_OVERLAY };
+  if (!raw || typeof raw !== 'object') return base;
+  const clampNum = (v: unknown, min: number, max: number, fb: number): number =>
+    typeof v === 'number' && Number.isFinite(v) ? Math.min(max, Math.max(min, v)) : fb;
+  const validPositions = new Set([
+    'top-left',
+    'top-center',
+    'top-right',
+    'bottom-left',
+    'bottom-center',
+    'bottom-right',
+  ]);
+  const validAnims = new Set(['none', 'rotate', 'spin3d', 'pulse']);
+  const validShadows = new Set(['none', 'soft', 'strong']);
+  const validGlows = new Set(['none', 'gold', 'white', 'custom']);
+  const validBackdrops = new Set(['none', 'glass', 'circle']);
+
+  return {
+    enabled: typeof raw.enabled === 'boolean' ? raw.enabled : base.enabled,
+    position:
+      typeof raw.position === 'string' && validPositions.has(raw.position)
+        ? (raw.position as LiveLogoOverlayConfig['position'])
+        : base.position,
+    sizePx: Math.round(clampNum(raw.sizePx, 40, 280, base.sizePx)),
+    opacity: clampNum(raw.opacity, 0.15, 1.0, base.opacity),
+    offsetXPercent: clampNum(raw.offsetXPercent, 0, 25, base.offsetXPercent),
+    offsetYPercent: clampNum(raw.offsetYPercent, 0, 25, base.offsetYPercent),
+    animation:
+      typeof raw.animation === 'string' && validAnims.has(raw.animation)
+        ? (raw.animation as LiveLogoOverlayConfig['animation'])
+        : base.animation,
+    animationSpeed: clampNum(raw.animationSpeed, 0.25, 3.0, base.animationSpeed),
+    shadow:
+      typeof raw.shadow === 'string' && validShadows.has(raw.shadow)
+        ? (raw.shadow as LiveLogoOverlayConfig['shadow'])
+        : base.shadow,
+    glow:
+      typeof raw.glow === 'string' && validGlows.has(raw.glow)
+        ? (raw.glow as LiveLogoOverlayConfig['glow'])
+        : base.glow,
+    glowColor: sanitizeHexColor(raw.glowColor, base.glowColor),
+    glowIntensity: clampNum(raw.glowIntensity, 0.2, 1.5, base.glowIntensity),
+    backdrop:
+      typeof raw.backdrop === 'string' && validBackdrops.has(raw.backdrop)
+        ? (raw.backdrop as LiveLogoOverlayConfig['backdrop'])
+        : base.backdrop,
+    showOnPreparedSlides:
+      typeof raw.showOnPreparedSlides === 'boolean'
+        ? raw.showOnPreparedSlides
+        : base.showOnPreparedSlides,
+  };
+}
+
 const SAFE_MEDIA_PATH_RE = /^\/api\/media\/(background|logo|portrait|flyer)\/[a-zA-Z0-9._-]+$/;
-const SAFE_VIDEO_PATH_RE = /^\/api\/media\/background\/[a-zA-Z0-9._-]+\.(mp4|webm)$/i;
+const SAFE_VIDEO_PATH_RE = /^\/api\/media\/(background|flyer)\/[a-zA-Z0-9._-]+\.(mp4|webm|mov|m4v|ogv|ogg)$/i;
 const SAFE_ASSET_PATH_RE = /^\/(src\/)?assets\/[a-zA-Z0-9/._-]+$/;
-const SAFE_DATA_IMAGE_RE = /^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/;
+const SAFE_DATA_IMAGE_RE = /^data:image\/(png|jpeg|jpg|webp|gif|bmp|avif|x-icon|tiff);base64,[A-Za-z0-9+/=]+$/;
 const SAFE_HEX_COLOR_RE = /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/;
 
 export function isSafeMediaUrl(url: unknown): url is string {
@@ -185,8 +260,8 @@ export function createDefaultPreparedSlide(
     churchNameOverride: '',
     fontFamily: template === 'pastor_quote' ? 'serif' : 'sans',
     fontWeight: 'bold',
-    titleSizePx: template === 'pastor_quote' ? 68 : template === 'welcome' ? 92 : 76,
-    bodySizePx: template === 'pastor_quote' ? 38 : 42,
+    titleSizePx: template === 'pastor_quote' ? 92 : template === 'welcome' ? 124 : 108,
+    bodySizePx: template === 'pastor_quote' ? 56 : 62,
     textColor: '#F8FAFC',
     accentColor: '#D4A853',
     textAlign: template === 'pastor_quote' ? 'left' : 'center',
@@ -217,8 +292,8 @@ export function createBuiltInServicePresetSlides(
       footer: cleanChurch,
       themeId: 'theme-altar',
       fontFamily: 'serif',
-      titleSizePx: 92,
-      bodySizePx: 40,
+      titleSizePx: 120,
+      bodySizePx: 58,
       scrimOpacity: 0.62,
       order: 0,
       updatedAt: now,
@@ -235,8 +310,8 @@ export function createBuiltInServicePresetSlides(
       footer: cleanChurch,
       themeId: 'theme-praise',
       fontFamily: 'display',
-      titleSizePx: 92,
-      bodySizePx: 40,
+      titleSizePx: 120,
+      bodySizePx: 58,
       scrimOpacity: 0.6,
       order: 1,
       updatedAt: now,
@@ -253,8 +328,8 @@ export function createBuiltInServicePresetSlides(
       footer: cleanChurch,
       themeId: 'theme-worship',
       fontFamily: 'sans',
-      titleSizePx: 94,
-      bodySizePx: 40,
+      titleSizePx: 124,
+      bodySizePx: 58,
       scrimOpacity: 0.58,
       order: 2,
       updatedAt: now,
@@ -271,8 +346,8 @@ export function createBuiltInServicePresetSlides(
       footer: cleanChurch,
       themeId: 'theme-broadcast-clean',
       fontFamily: 'sans',
-      titleSizePx: 88,
-      bodySizePx: 40,
+      titleSizePx: 116,
+      bodySizePx: 58,
       scrimOpacity: 0.45,
       order: 3,
       updatedAt: now,
@@ -342,8 +417,8 @@ export function preparedSlideToProjectionSlide(
           : 'sans',
       fontWeight:
         ps.fontWeight === 'semibold' || ps.fontWeight === 'extrabold' ? ps.fontWeight : 'bold',
-      titleSizePx: Math.min(160, Math.max(24, Number(ps.titleSizePx) || 72)),
-      bodySizePx: Math.min(120, Math.max(18, Number(ps.bodySizePx) || 40)),
+      titleSizePx: Math.min(240, Math.max(28, Number(ps.titleSizePx) || 108)),
+      bodySizePx: Math.min(180, Math.max(22, Number(ps.bodySizePx) || 60)),
       textColor: sanitizeHexColor(ps.textColor, '#F8FAFC'),
       accentColor: sanitizeHexColor(ps.accentColor, '#D4A853'),
       textAlign: ps.textAlign === 'left' || ps.textAlign === 'right' ? ps.textAlign : 'center',

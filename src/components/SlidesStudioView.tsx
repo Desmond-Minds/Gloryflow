@@ -5,11 +5,13 @@ import {
   ArrowUp,
   Copy,
   Eye,
+  EyeOff,
   Film,
   Image as ImageIcon,
   Layers,
   Plus,
   Save,
+  Sparkles,
   Trash2,
   Type,
   Upload,
@@ -23,6 +25,7 @@ import {
   preparedSlideToProjectionSlide,
 } from '../../shared/slideUtils.ts';
 import type {
+  LiveLogoOverlayConfig,
   LogoCornerPosition,
   MediaCategory,
   PreparedSlide,
@@ -34,14 +37,23 @@ import type {
   UploadedMediaItem,
   VisualTheme,
 } from '../../shared/types.ts';
+import { LiveLogoStudioPanel } from './LiveLogoStudioPanel.tsx';
 import { StageCanvas } from './StageCanvas.tsx';
 import { ThemeBackdrop } from './ThemeBackdropRenderer.tsx';
+import { ThemeLibraryBrowser } from './ThemeLibraryBrowser.tsx';
+import {
+  CollapsibleSubCard,
+  WorkspaceTileBoard,
+  type WorkspaceTileConfig,
+} from './WorkspaceTileBoard.tsx';
 
 interface SlidesStudioViewProps {
   slides: PreparedSlide[];
+  initialSlideId?: string | null;
   themes: VisualTheme[];
   churchName: string;
   churchLogoUrl?: string | null;
+  liveLogoOverlay?: LiveLogoOverlayConfig | null;
   uploadedMedia: UploadedMediaItem[];
   onSlidesChange: (slides: PreparedSlide[]) => void;
   onMediaUpdated: (payload: {
@@ -49,6 +61,8 @@ interface SlidesStudioViewProps {
     uploadedMedia?: UploadedMediaItem[];
     serviceState?: ServiceState;
   }) => void;
+  onUpdateLiveLogoOverlay?: (patch: Partial<LiveLogoOverlayConfig>) => Promise<void>;
+  onSelectGlobalLogo?: (url: string | null) => Promise<void>;
   onProjectSlide: (slide: ProjectionSlide, target?: 'live' | 'preview') => Promise<void>;
 }
 
@@ -62,23 +76,28 @@ const TEMPLATE_LABELS: Record<SlideTemplateType, string> = {
   custom: 'Custom Slide',
 };
 
-const RASTER_ACCEPT = 'image/png,image/jpeg,image/webp,image/gif';
-const BG_MEDIA_ACCEPT = 'image/png,image/jpeg,image/webp,image/gif,video/mp4,video/webm';
+const RASTER_ACCEPT = 'image/*';
 
 export function SlidesStudioView({
   slides,
+  initialSlideId = null,
   themes,
   churchName,
   churchLogoUrl,
+  liveLogoOverlay = null,
   uploadedMedia,
   onSlidesChange,
   onMediaUpdated,
+  onUpdateLiveLogoOverlay,
+  onSelectGlobalLogo,
   onProjectSlide,
 }: SlidesStudioViewProps) {
-  const [selectedId, setSelectedId] = useState<string | null>(slides[0]?.id || null);
+  const initialSlide =
+    (initialSlideId ? slides.find((s) => s.id === initialSlideId) : null) || slides[0] || null;
+  const [selectedId, setSelectedId] = useState<string | null>(initialSlide?.id || null);
   const [draft, setDraft] = useState<PreparedSlide>(() =>
-    slides[0]
-      ? { ...slides[0] }
+    initialSlide
+      ? { ...initialSlide }
       : createDefaultPreparedSlide('announcement', 0, churchName, churchLogoUrl)
   );
   const [isDirty, setIsDirty] = useState(false);
@@ -91,7 +110,20 @@ export function SlidesStudioView({
   const portraitInputRef = useRef<HTMLInputElement | null>(null);
   const flyerInputRef = useRef<HTMLInputElement | null>(null);
   const logoInputRef = useRef<HTMLInputElement | null>(null);
-  const bgInputRef = useRef<HTMLInputElement | null>(null);
+  const slideLogoInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Switch to the specific slide clicked via "Edit" in DirectorWorkspace
+  useEffect(() => {
+    if (!initialSlideId) return;
+    const match = slides.find((s) => s.id === initialSlideId);
+    if (match && match.id !== selectedId) {
+      setSelectedId(match.id);
+      setDraft({ ...match });
+      setIsDirty(false);
+      setStatusMsg(null);
+      setErrorMsg(null);
+    }
+  }, [initialSlideId, slides]);
 
   // Keep draft synced if selected slide is updated externally (and not dirty)
   useEffect(() => {
@@ -126,16 +158,6 @@ export function SlidesStudioView({
   );
   const logos = useMemo(
     () => uploadedMedia.filter((m) => m.category === 'logo'),
-    [uploadedMedia]
-  );
-  const sharedBackgroundMedia = useMemo(
-    () =>
-      uploadedMedia.filter(
-        (m) =>
-          m.category === 'background' ||
-          m.category === 'flyer' ||
-          m.mimeType?.toLowerCase().startsWith('video/')
-      ),
     [uploadedMedia]
   );
   const servicePresets = useMemo(
@@ -367,7 +389,10 @@ export function SlidesStudioView({
         error?: string;
       };
       if (!resp.ok || !json.item) {
-        setErrorMsg(json.error || 'Image upload failed. Use PNG, JPG, WebP, or GIF (up to 15 MB).');
+        setErrorMsg(
+          json.error ||
+            'Upload failed. Supported: any standard image (PNG, JPG, WebP, GIF, BMP, AVIF, SVG) or motion video (MP4, WebM, MOV, OGV).'
+        );
         return null;
       }
       onMediaUpdated({
@@ -384,17 +409,16 @@ export function SlidesStudioView({
     }
   }
 
-  return (
-    <div className="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start">
-      {/* Left: Prepared Slide Deck */}
-      <section className="xl:col-span-3 bg-[#12151D] border border-white/10 rounded-lg p-4 space-y-3">
-        <div className="flex items-center justify-between gap-2">
-          <h2 className="text-sm font-semibold text-white inline-flex items-center gap-2">
-            <Layers className="w-4 h-4 text-[#D4A853]" />
-            Prepared Slides
-          </h2>
-          <span className="text-xs font-mono-tabular text-neutral-400">{slides.length}</span>
-        </div>
+  const studioTiles: WorkspaceTileConfig[] = [
+    {
+      id: 'prepared-deck',
+      title: 'Prepared Slides',
+      icon: <Layers className="w-3.5 h-3.5 text-[#D4A853]" />,
+      subtitle: `${slides.length} slides`,
+      className: 'xl:col-span-3',
+      bodyClassName: 'p-4 space-y-3',
+      content: (
+        <>
 
         <div className="grid grid-cols-2 gap-1.5">
           {(
@@ -465,7 +489,7 @@ export function SlidesStudioView({
               const isSelected = sl.id === selectedId;
               const th = findThemeById(sl.themeId, themes);
               const thumb = sl.backgroundImageUrl || sl.portraitUrl;
-              const hasVideoBg = Boolean(sl.backgroundVideoUrl || th?.videoUrl);
+              const hasVideoBg = Boolean(sl.backgroundVideoUrl || isAnimatedTheme(th));
               return (
                 <div
                   key={sl.id}
@@ -541,10 +565,23 @@ export function SlidesStudioView({
             })
           )}
         </div>
-      </section>
-
-      {/* Center: Live WYSIWYG Preview */}
-      <section className="xl:col-span-5 bg-[#12151D] border border-white/10 rounded-lg p-4 space-y-3">
+        </>
+      ),
+    },
+    {
+      id: 'slide-canvas',
+      title: 'Slide Preview & Output',
+      icon: <Eye className="w-3.5 h-3.5 text-[#D4A853]" />,
+      subtitle: draft.name || 'Untitled Slide',
+      className: 'xl:col-span-5',
+      bodyClassName: 'p-4 space-y-3',
+      headerActions: (
+        <span className={`text-[11px] font-medium ${isDirty || !savedSelected ? 'text-amber-300' : 'text-emerald-400'}`}>
+          {!savedSelected ? 'New draft' : isDirty ? 'Unsaved changes' : 'Saved'}
+        </span>
+      ),
+      content: (
+        <>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex-1 min-w-[180px]">
             <label className="sr-only" htmlFor="slide-name-input">
@@ -565,7 +602,15 @@ export function SlidesStudioView({
         </div>
 
         <div className="rounded-md overflow-hidden border border-[#D4A853]/40 bg-black">
-          {activeTheme && <StageCanvas slide={previewProjection} theme={activeTheme} isPreview />}
+          {activeTheme && (
+            <StageCanvas
+              slide={previewProjection}
+              theme={activeTheme}
+              liveLogoUrl={churchLogoUrl}
+              liveLogoOverlay={liveLogoOverlay}
+              isPreview
+            />
+          )}
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
@@ -601,10 +646,18 @@ export function SlidesStudioView({
 
         {statusMsg && <p className="text-xs text-emerald-400">{statusMsg}</p>}
         {errorMsg && <p className="text-xs text-red-400">{errorMsg}</p>}
-      </section>
-
-      {/* Right: 3-Tab Inspector */}
-      <section className="xl:col-span-4 bg-[#12151D] border border-white/10 rounded-lg overflow-hidden">
+        </>
+      ),
+    },
+    {
+      id: 'slide-inspector',
+      title: 'Slide Customizer & Style',
+      icon: <Type className="w-3.5 h-3.5 text-[#D4A853]" />,
+      subtitle: inspectorTab === 'content' ? 'Content' : inspectorTab === 'media' ? 'Media & Logo' : 'Style & BG',
+      className: 'xl:col-span-4',
+      bodyClassName: 'p-0',
+      content: (
+        <div>
         <div className="grid grid-cols-3 border-b border-white/10 bg-[#0E1117]">
           {(
             [
@@ -821,13 +874,12 @@ export function SlidesStudioView({
           {inspectorTab === 'media' && (
             <>
               {draft.template === 'pastor_quote' && (
-                <div className="bg-[#0B0D11] border border-white/10 rounded p-3 space-y-2.5">
-                  <div className="flex items-center justify-between">
-                    <span className="text-[11px] font-semibold text-[#D4A853] inline-flex items-center gap-1.5">
-                      <User className="w-3.5 h-3.5" />
-                      Pastor / Speaker Portrait
-                    </span>
-                    {draft.portraitUrl && (
+                <CollapsibleSubCard
+                  panelId="slides-studio-portrait"
+                  title="Pastor / Speaker Portrait"
+                  icon={<User className="w-3.5 h-3.5 shrink-0" />}
+                  headerActions={
+                    draft.portraitUrl ? (
                       <button
                         type="button"
                         onClick={() => updateDraft({ portraitUrl: undefined })}
@@ -835,8 +887,9 @@ export function SlidesStudioView({
                       >
                         Remove
                       </button>
-                    )}
-                  </div>
+                    ) : undefined
+                  }
+                >
                   <input
                     ref={portraitInputRef}
                     type="file"
@@ -903,17 +956,16 @@ export function SlidesStudioView({
                       ))}
                     </div>
                   )}
-                </div>
+                </CollapsibleSubCard>
               )}
 
               {draft.template === 'photo' && (
-                <div className="bg-[#0B0D11] border border-white/10 rounded p-3 space-y-2.5">
-                  <div className="flex items-center justify-between">
-                    <span className="text-[11px] font-semibold text-[#D4A853] inline-flex items-center gap-1.5">
-                      <ImageIcon className="w-3.5 h-3.5" />
-                      Event Photo / Flyer
-                    </span>
-                    {draft.backgroundImageUrl && (
+                <CollapsibleSubCard
+                  panelId="slides-studio-flyer"
+                  title="Event Photo / Flyer"
+                  icon={<ImageIcon className="w-3.5 h-3.5 shrink-0" />}
+                  headerActions={
+                    draft.backgroundImageUrl ? (
                       <button
                         type="button"
                         onClick={() => updateDraft({ backgroundImageUrl: undefined })}
@@ -921,8 +973,9 @@ export function SlidesStudioView({
                       >
                         Clear
                       </button>
-                    )}
-                  </div>
+                    ) : undefined
+                  }
+                >
                   <input
                     ref={flyerInputRef}
                     type="file"
@@ -961,28 +1014,28 @@ export function SlidesStudioView({
                       ))}
                     </div>
                   )}
-                </div>
+                </CollapsibleSubCard>
               )}
 
-              {/* Church Logo & Name */}
-              <div className="bg-[#0B0D11] border border-white/10 rounded p-3 space-y-2.5">
-                <div className="flex items-center justify-between">
-                  <span className="text-[11px] font-semibold text-[#D4A853]">
-                    Church Logo &amp; Name
-                  </span>
-                  {(draft.logoUrl || churchLogoUrl) && (
+              {/* Slide-Specific Logo & Church Name */}
+              <CollapsibleSubCard
+                panelId="slides-studio-slide-logo"
+                title="Slide Logo & Church Name"
+                headerActions={
+                  (draft.logoUrl || churchLogoUrl) ? (
                     <button
                       type="button"
                       onClick={() => updateDraft({ logoUrl: undefined, showLogo: false })}
                       className="text-[10px] text-red-300 hover:underline"
                     >
-                      Hide Logo
+                      Hide on Slide
                     </button>
-                  )}
-                </div>
+                  ) : undefined
+                }
+              >
 
                 <label className="flex items-center justify-between cursor-pointer text-neutral-200">
-                  <span>Show Church Logo</span>
+                  <span>Show Logo on This Slide</span>
                   <input
                     type="checkbox"
                     checked={draft.showLogo}
@@ -991,6 +1044,22 @@ export function SlidesStudioView({
                   />
                 </label>
 
+                <input
+                  ref={slideLogoInputRef}
+                  type="file"
+                  accept={RASTER_ACCEPT}
+                  className="hidden"
+                  onChange={async (e) => {
+                    const f = e.target.files?.[0];
+                    e.target.value = '';
+                    if (!f) return;
+                    const res = await uploadImage(f, 'logo');
+                    if (res) {
+                      updateDraft({ logoUrl: res.item.url, showLogo: true });
+                      setStatusMsg('Uploaded logo onto this slide.');
+                    }
+                  }}
+                />
                 <input
                   ref={logoInputRef}
                   type="file"
@@ -1001,22 +1070,36 @@ export function SlidesStudioView({
                     e.target.value = '';
                     if (!f) return;
                     const res = await uploadImage(f, 'logo', 'setAsLogo=1');
-                    if (res) updateDraft({ logoUrl: res.item.url, showLogo: true });
+                    if (res) {
+                      updateDraft({ logoUrl: res.item.url, showLogo: true });
+                      setStatusMsg('Uploaded & enabled on all live outputs.');
+                    }
                   }}
                 />
-                <button
-                  type="button"
-                  disabled={uploadingSlot === 'logo'}
-                  onClick={() => logoInputRef.current?.click()}
-                  className="w-full py-1.5 rounded bg-white/10 hover:bg-white/15 border border-white/10 text-xs font-medium text-white inline-flex items-center justify-center gap-1.5"
-                >
-                  <Upload className="w-3.5 h-3.5" />
-                  {uploadingSlot === 'logo' ? 'Uploading…' : 'Upload Church Logo (Saved Globally)'}
-                </button>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    type="button"
+                    disabled={uploadingSlot === 'logo'}
+                    onClick={() => slideLogoInputRef.current?.click()}
+                    className="py-1.5 px-2 rounded bg-white/10 hover:bg-white/15 border border-white/10 text-[11px] font-medium text-white inline-flex items-center justify-center gap-1"
+                  >
+                    <Upload className="w-3 h-3" />
+                    {uploadingSlot === 'logo' ? 'Uploading…' : 'Upload on Slide'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={uploadingSlot === 'logo'}
+                    onClick={() => logoInputRef.current?.click()}
+                    className="py-1.5 px-2 rounded bg-[#D4A853]/20 hover:bg-[#D4A853]/30 border border-[#D4A853]/40 text-[11px] font-semibold text-[#F3D28B] inline-flex items-center justify-center gap-1"
+                  >
+                    <Upload className="w-3 h-3" />
+                    Set Global Logo
+                  </button>
+                </div>
 
                 {logos.length > 0 && (
                   <div className="flex flex-wrap gap-1.5">
-                    {logos.slice(0, 6).map((lg) => (
+                    {logos.slice(0, 8).map((lg) => (
                       <button
                         key={lg.id}
                         type="button"
@@ -1026,6 +1109,7 @@ export function SlidesStudioView({
                             ? 'border-[#D4A853]'
                             : 'border-white/10'
                         }`}
+                        title={lg.name}
                       >
                         <img src={lg.url} alt={lg.name} className="w-full h-full object-contain" />
                       </button>
@@ -1035,7 +1119,7 @@ export function SlidesStudioView({
 
                 <div className="grid grid-cols-2 gap-2">
                   <div>
-                    <label className="block text-[10px] text-neutral-400 mb-1">Corner</label>
+                    <label className="block text-[10px] text-neutral-400 mb-1">Slide Logo Corner</label>
                     <select
                       value={draft.logoPosition}
                       onChange={(e) =>
@@ -1050,7 +1134,7 @@ export function SlidesStudioView({
                     </select>
                   </div>
                   <div>
-                    <label className="block text-[10px] text-neutral-400 mb-1">Size</label>
+                    <label className="block text-[10px] text-neutral-400 mb-1">Slide Logo Size</label>
                     <select
                       value={draft.logoSize}
                       onChange={(e) =>
@@ -1082,7 +1166,7 @@ export function SlidesStudioView({
                   placeholder={churchName || 'Church name…'}
                   className="w-full bg-[#12151D] border border-white/10 rounded px-2.5 py-1.5 text-white text-[11px]"
                 />
-              </div>
+              </CollapsibleSubCard>
             </>
           )}
 
@@ -1091,169 +1175,70 @@ export function SlidesStudioView({
               <div className="space-y-2.5">
                 <div className="flex items-center justify-between gap-2">
                   <label className="text-[11px] font-semibold text-[#D4A853]">
-                    Shared Background Library
+                    Full Background Theme Library
                   </label>
-                  <input
-                    ref={bgInputRef}
-                    type="file"
-                    accept={BG_MEDIA_ACCEPT}
-                    className="hidden"
-                    onChange={async (e) => {
-                      const f = e.target.files?.[0];
-                      e.target.value = '';
-                      if (!f) return;
-                      const isVideo = f.type.toLowerCase().startsWith('video/');
-                      const res = await uploadImage(f, 'background', 'addAsTheme=1');
-                      if (res) {
+                  {(draft.backgroundImageUrl || draft.backgroundVideoUrl || draft.backgroundColor) && (
+                    <button
+                      type="button"
+                      onClick={() =>
                         updateDraft({
-                          themeId: res.theme?.id || draft.themeId,
+                          backgroundImageUrl: undefined,
+                          backgroundVideoUrl: undefined,
+                          backgroundColor: undefined,
+                        })
+                      }
+                      className="text-[10px] text-amber-300 hover:underline"
+                    >
+                      Clear Custom Override
+                    </button>
+                  )}
+                </div>
+
+                <ThemeLibraryBrowser
+                  themes={themes}
+                  selectedPreviewThemeId={
+                    !draft.backgroundColor && !draft.backgroundImageUrl && !draft.backgroundVideoUrl
+                      ? draft.themeId
+                      : null
+                  }
+                  slidePickerMode
+                  uploading={uploadingSlot === 'background'}
+                  uploadError={errorMsg}
+                  onSelectSlideTheme={(theme) => {
+                    updateDraft({
+                      themeId: theme.id,
+                      backgroundImageUrl: undefined,
+                      backgroundVideoUrl: undefined,
+                      backgroundColor: undefined,
+                    });
+                    setStatusMsg(`Applied background "${theme.name}".`);
+                  }}
+                  onUploadFile={async (file) => {
+                    const res = await uploadImage(file, 'background', 'addAsTheme=1');
+                    if (res) {
+                      if (res.theme) {
+                        updateDraft({
+                          themeId: res.theme.id,
+                          backgroundImageUrl: undefined,
+                          backgroundVideoUrl: undefined,
+                          backgroundColor: undefined,
+                        });
+                      } else {
+                        const isVideo =
+                          res.item.mimeType?.toLowerCase().startsWith('video/') ||
+                          file.type.toLowerCase().startsWith('video/');
+                        updateDraft({
                           backgroundVideoUrl: isVideo ? res.item.url : undefined,
                           backgroundImageUrl: isVideo ? undefined : res.item.url,
                           backgroundColor: undefined,
                         });
                       }
-                    }}
-                  />
-                  <button
-                    type="button"
-                    disabled={uploadingSlot === 'background'}
-                    onClick={() => bgInputRef.current?.click()}
-                    className="px-2 py-1 rounded bg-white/10 hover:bg-white/15 text-[10px] font-medium text-white inline-flex items-center gap-1"
-                  >
-                    <Upload className="w-3 h-3" />
-                    {uploadingSlot === 'background' ? 'Uploading…' : 'Upload Image / Video'}
-                  </button>
-                </div>
-
-                {sharedBackgroundMedia.length > 0 && (
-                  <div className="space-y-1">
-                    <div className="flex items-center justify-between text-[10px] text-neutral-400">
-                      <span>Uploaded Images &amp; Motion Videos ({sharedBackgroundMedia.length})</span>
-                      {(draft.backgroundImageUrl || draft.backgroundVideoUrl) && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            updateDraft({
-                              backgroundImageUrl: undefined,
-                              backgroundVideoUrl: undefined,
-                            })
-                          }
-                          className="text-[10px] text-neutral-400 hover:text-white"
-                        >
-                          Use Theme Instead
-                        </button>
-                      )}
-                    </div>
-                    <div className="grid grid-cols-3 gap-1.5 max-h-[120px] overflow-y-auto pr-0.5">
-                      {sharedBackgroundMedia.map((m) => {
-                        const isVideo =
-                          m.mimeType?.toLowerCase().startsWith('video/') ||
-                          /\.(mp4|webm)$/i.test(m.url);
-                        const active = isVideo
-                          ? draft.backgroundVideoUrl === m.url
-                          : draft.backgroundImageUrl === m.url;
-                        return (
-                          <button
-                            key={m.id}
-                            type="button"
-                            onClick={() =>
-                              updateDraft(
-                                isVideo
-                                  ? {
-                                      backgroundVideoUrl: m.url,
-                                      backgroundImageUrl: undefined,
-                                      backgroundColor: undefined,
-                                    }
-                                  : {
-                                      backgroundImageUrl: m.url,
-                                      backgroundVideoUrl: undefined,
-                                      backgroundColor: undefined,
-                                    }
-                              )
-                            }
-                            className={`rounded overflow-hidden border text-left ${
-                              active ? 'border-[#D4A853]' : 'border-white/10 hover:border-white/30'
-                            }`}
-                          >
-                            <div className="h-9 relative overflow-hidden bg-[#080A0F]">
-                              {isVideo ? (
-                                <video
-                                  src={m.url}
-                                  muted
-                                  playsInline
-                                  preload="metadata"
-                                  className="w-full h-full object-cover"
-                                />
-                              ) : (
-                                <img
-                                  src={m.url}
-                                  alt={m.name}
-                                  className="w-full h-full object-cover"
-                                />
-                              )}
-                              {isVideo && (
-                                <span className="absolute top-0.5 right-0.5 bg-black/75 text-[#D4A853] rounded px-1 text-[8px] font-semibold">
-                                  MP4
-                                </span>
-                              )}
-                            </div>
-                            <p className="text-[9px] text-neutral-200 truncate px-1 py-0.5 bg-[#0B0D11]">
-                              {m.name}
-                            </p>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
-
-                <div className="space-y-1">
-                  <p className="text-[10px] text-neutral-400">
-                    Motion &amp; Static Themes ({themes.length})
-                  </p>
-                  <div className="grid grid-cols-3 gap-1.5 max-h-[160px] overflow-y-auto pr-0.5">
-                    {themes.map((t) => {
-                      const active =
-                        draft.themeId === t.id &&
-                        !draft.backgroundColor &&
-                        !draft.backgroundImageUrl &&
-                        !draft.backgroundVideoUrl;
-                      const isMotion = isAnimatedTheme(t);
-                      return (
-                        <button
-                          key={t.id}
-                          type="button"
-                          onClick={() =>
-                            updateDraft({
-                              themeId: t.id,
-                              backgroundImageUrl: undefined,
-                              backgroundVideoUrl: undefined,
-                              backgroundColor: undefined,
-                            })
-                          }
-                          className={`rounded overflow-hidden border text-left ${
-                            active ? 'border-[#D4A853]' : 'border-white/10 hover:border-white/30'
-                          }`}
-                        >
-                          <div
-                            className="h-9 relative overflow-hidden bg-[#080A0F]"
-                            style={{ background: t.gradientCss }}
-                          >
-                            <ThemeBackdrop theme={t} isThumbnail />
-                            {isMotion && (
-                              <span className="absolute top-0.5 right-0.5 bg-black/70 text-[#D4A853] rounded px-1 text-[8px] font-semibold">
-                                Motion
-                              </span>
-                            )}
-                          </div>
-                          <p className="text-[9px] text-neutral-200 truncate px-1 py-0.5 bg-[#0B0D11]">
-                            {t.name}
-                          </p>
-                        </button>
+                      setStatusMsg(
+                        `Uploaded "${res.item.name}" — applied to this slide & added to Uploaded / AI.`
                       );
-                    })}
-                  </div>
-                </div>
+                    }
+                  }}
+                />
               </div>
 
               <div className="grid grid-cols-2 gap-2 items-end">
@@ -1335,15 +1320,43 @@ export function SlidesStudioView({
               </div>
 
               <div className="space-y-2">
+                <div className="flex items-center justify-between gap-1">
+                  <span className="text-[10px] font-semibold text-neutral-300">Quick Text Size</span>
+                  <div className="flex items-center gap-1">
+                    {(
+                      [
+                        { label: 'Normal', title: 88, body: 48 },
+                        { label: 'Large', title: 116, body: 64 },
+                        { label: 'X-Large', title: 148, body: 84 },
+                        { label: 'Giant', title: 192, body: 110 },
+                      ] as const
+                    ).map((preset) => (
+                      <button
+                        key={preset.label}
+                        type="button"
+                        onClick={() =>
+                          updateDraft({ titleSizePx: preset.title, bodySizePx: preset.body })
+                        }
+                        className={`px-1.5 py-0.5 rounded text-[9px] font-semibold border transition-colors ${
+                          Math.abs(draft.titleSizePx - preset.title) <= 6
+                            ? 'bg-[#D4A853]/25 border-[#D4A853] text-[#F3D28B]'
+                            : 'bg-[#0B0D11] border-white/10 text-neutral-400 hover:text-white'
+                        }`}
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
                 <div>
                   <div className="flex justify-between text-[10px] text-neutral-400 mb-1">
                     <span>Title Size</span>
-                    <span>{draft.titleSizePx}px</span>
+                    <span className="font-mono text-white">{draft.titleSizePx}px</span>
                   </div>
                   <input
                     type="range"
-                    min={24}
-                    max={160}
+                    min={28}
+                    max={240}
                     step={2}
                     value={draft.titleSizePx}
                     onChange={(e) => updateDraft({ titleSizePx: Number(e.target.value) })}
@@ -1353,12 +1366,12 @@ export function SlidesStudioView({
                 <div>
                   <div className="flex justify-between text-[10px] text-neutral-400 mb-1">
                     <span>Body Size</span>
-                    <span>{draft.bodySizePx}px</span>
+                    <span className="font-mono text-white">{draft.bodySizePx}px</span>
                   </div>
                   <input
                     type="range"
-                    min={18}
-                    max={120}
+                    min={22}
+                    max={180}
                     step={2}
                     value={draft.bodySizePx}
                     onChange={(e) => updateDraft({ bodySizePx: Number(e.target.value) })}
@@ -1404,7 +1417,75 @@ export function SlidesStudioView({
             </>
           )}
         </div>
-      </section>
-    </div>
+        </div>
+      ),
+    },
+    ...(onUpdateLiveLogoOverlay && onSelectGlobalLogo
+      ? [
+          {
+            id: 'persistent-live-logo',
+            title: 'Persistent Live Output Logo',
+            icon: <Sparkles className="w-4 h-4 text-[#D4A853]" />,
+            className: 'xl:col-span-3',
+            accentBorderClass: 'border-[#D4A853]/30',
+            defaultCollapsed: true,
+            headerActions: (
+              <div className="flex items-center gap-1.5">
+                {churchLogoUrl && (
+                  <img
+                    src={churchLogoUrl}
+                    alt="Active church logo"
+                    className="w-5 h-5 object-contain rounded-sm bg-black/50 p-0.5 border border-white/10 shrink-0"
+                  />
+                )}
+                <button
+                  type="button"
+                  onClick={() =>
+                    void onUpdateLiveLogoOverlay({
+                      enabled: !(liveLogoOverlay?.enabled ?? true),
+                    })
+                  }
+                  className={`px-2 py-0.5 rounded text-[10px] font-semibold inline-flex items-center gap-1 border whitespace-nowrap transition-colors ${
+                    (liveLogoOverlay?.enabled ?? true)
+                      ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-200'
+                      : 'bg-white/5 border-white/15 text-neutral-400 hover:text-white'
+                  }`}
+                >
+                  {(liveLogoOverlay?.enabled ?? true) ? (
+                    <Eye className="w-3 h-3" />
+                  ) : (
+                    <EyeOff className="w-3 h-3" />
+                  )}
+                  {(liveLogoOverlay?.enabled ?? true) ? 'On Screen' : 'Disabled'}
+                </button>
+              </div>
+            ),
+            content: (
+              <LiveLogoStudioPanel
+                hideHeader
+                compact
+                churchLogoUrl={churchLogoUrl}
+                liveLogoOverlay={liveLogoOverlay}
+                uploadedMedia={uploadedMedia}
+                onUploadLogo={async (file) => {
+                  const res = await uploadImage(file, 'logo', 'setAsLogo=1');
+                  if (res) setStatusMsg('Live Output logo updated & active on all screens.');
+                }}
+                onSelectLogoUrl={onSelectGlobalLogo}
+                onUpdateOverlay={onUpdateLiveLogoOverlay}
+              />
+            ),
+          } satisfies WorkspaceTileConfig,
+        ]
+      : []),
+  ];
+
+  return (
+    <WorkspaceTileBoard
+      boardId="slides-studio"
+      tiles={studioTiles}
+      gridClassName="grid grid-cols-1 xl:grid-cols-12 gap-5 items-start"
+      boardLabel="Slides Studio"
+    />
   );
 }

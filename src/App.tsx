@@ -68,6 +68,7 @@ export default function App() {
   const [providerDrawerOpen, setProviderDrawerOpen] = useState(false);
   const [confirmNewSession, setConfirmNewSession] = useState(false);
   const [isResettingSession, setIsResettingSession] = useState(false);
+  const [selectedSlidesStudioId, setSelectedSlidesStudioId] = useState<string | null>(null);
   const [desktopUpdateState, setDesktopUpdateState] = useState<DesktopUpdateState | null>(null);
 
   const channelRef = useRef<BroadcastChannel | null>(null);
@@ -687,6 +688,8 @@ export default function App() {
           liveCaptionPosition={data.serviceState.liveTranscriptionPosition || 'bottom'}
           liveCaptionIsInterim={Boolean(stageCaption?.isInterim)}
           liveCaptionScale={data.serviceState.liveTranscriptionFontScale ?? 1}
+          liveLogoUrl={data.serviceState.churchLogoUrl}
+          liveLogoOverlay={data.serviceState.liveLogoOverlay}
           isStageOutput
           className="w-full h-full"
         />
@@ -2422,6 +2425,7 @@ export default function App() {
             selectedProviders={data.selectedProviders}
             preparedSlides={data.preparedSlides || []}
             themes={data.visualThemes}
+            uploadedMedia={data.uploadedMedia || []}
             songs={data.songs}
             totalSongCount={data.totalSongCount || data.songs.length}
             hymnalEditions={data.hymnalEditions || []}
@@ -2453,7 +2457,10 @@ export default function App() {
             onMediaUpdated={handleMediaUpdated}
             onSetUniversalTheme={handleSetUniversalTheme}
             onSwitchToOffline={handleSwitchToOffline}
-            onOpenSlidesStudio={() => setActiveTab('slides')}
+            onOpenSlidesStudio={(slideId?: string) => {
+              if (slideId) setSelectedSlidesStudioId(slideId);
+              setActiveTab('slides');
+            }}
             onDismissSuggestion={handleDismissSuggestion}
             onActivateScheduleItem={handleActivateScheduleItem}
             onAddScheduleItem={handleAddScheduleItem}
@@ -2471,12 +2478,21 @@ export default function App() {
         {activeTab === 'slides' && (
           <SlidesStudioView
             slides={data.preparedSlides || []}
+            initialSlideId={selectedSlidesStudioId}
             themes={data.visualThemes}
             churchName={serviceState.churchName}
             churchLogoUrl={serviceState.churchLogoUrl}
+            liveLogoOverlay={serviceState.liveLogoOverlay}
             uploadedMedia={data.uploadedMedia || []}
             onSlidesChange={handleSlidesChange}
             onMediaUpdated={handleMediaUpdated}
+            onUpdateLiveLogoOverlay={(patch) => updateSettings({ liveLogoOverlay: patch })}
+            onSelectGlobalLogo={(url) =>
+              updateSettings({
+                churchLogoUrl: url,
+                ...(url ? { liveLogoOverlay: { enabled: true } } : {}),
+              })
+            }
             onProjectSlide={handleProjectAndReturn}
           />
         )}

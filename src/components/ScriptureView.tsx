@@ -18,6 +18,7 @@ import type {
   BibleVerseRecord,
   ProjectionSlide,
 } from '../../shared/types.ts';
+import { WorkspaceTileBoard, type WorkspaceTileConfig } from './WorkspaceTileBoard.tsx';
 
 interface ScriptureViewProps {
   translations: string[];
@@ -646,320 +647,319 @@ export function ScriptureView({
     }
   }
 
-  return (
-    <div className="space-y-5">
-      {/* Verified Scripture Search Bar */}
-      <section className="bg-[#12151D] border border-white/10 rounded-lg p-4 space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="text-sm font-semibold text-white inline-flex items-center gap-2">
-              <BookMarked className="w-4 h-4 text-[#D4A853]" />
-              Verified Bible Library ({installedBibles.length || translations.length} Installed Offline)
-            </h2>
-            <p className="text-xs text-neutral-400 mt-0.5">
-              {installedBibles.length > 0
-                ? `${installedBibles.length} full Bibles (${totalOfflineVerses.toLocaleString()} verses) are already installed offline — ready to search and project with no import needed.`
-                : 'All projected scripture text is retrieved verbatim from local offline Bibles — never AI-synthesized.'}
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={onToggleDualTranslation}
-              className={`px-3 py-1.5 rounded-md text-xs font-medium border whitespace-nowrap ${
-                dualTranslationEnabled
-                  ? 'bg-[#D4A853] text-[#0B0D11] border-[#D4A853]'
-                  : 'bg-[#0B0D11] text-neutral-300 border-white/10'
-              }`}
-            >
-              Parallel Translations: {dualTranslationEnabled ? 'On' : 'Off'}
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowImport((v) => !v)}
-              className="px-3 py-1.5 rounded-md bg-white/10 hover:bg-white/15 border border-white/15 text-xs text-white inline-flex items-center gap-1.5 whitespace-nowrap"
-            >
-              <FileUp className="w-3.5 h-3.5 text-[#D4A853]" />
-              Upload Bible File
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowOfflinePacks(!showOfflinePacks)}
-              className="px-3 py-1.5 rounded-md bg-emerald-950/35 hover:bg-emerald-900/40 border border-emerald-500/35 text-xs text-emerald-100 inline-flex items-center gap-1.5 whitespace-nowrap"
-            >
-              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
-              Offline Bibles ({installedBibles.length || translations.length} Ready)
-            </button>
-          </div>
+  const tiles: WorkspaceTileConfig[] = [
+    {
+      id: 'bible-search',
+      title: `Verified Bible Library (${installedBibles.length || translations.length} Installed Offline)`,
+      icon: <BookMarked className="w-4 h-4 text-[#D4A853]" />,
+      headerActions: (
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={onToggleDualTranslation}
+            className={`px-3 py-1.5 rounded-md text-xs font-medium border whitespace-nowrap ${
+              dualTranslationEnabled
+                ? 'bg-[#D4A853] text-[#0B0D11] border-[#D4A853]'
+                : 'bg-[#0B0D11] text-neutral-300 border-white/10'
+            }`}
+          >
+            Parallel Translations: {dualTranslationEnabled ? 'On' : 'Off'}
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowImport((v) => !v)}
+            className="px-3 py-1.5 rounded-md bg-white/10 hover:bg-white/15 border border-white/15 text-xs text-white inline-flex items-center gap-1.5 whitespace-nowrap"
+          >
+            <FileUp className="w-3.5 h-3.5 text-[#D4A853]" />
+            Upload Bible File
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowOfflinePacks(!showOfflinePacks)}
+            className="px-3 py-1.5 rounded-md bg-emerald-950/35 hover:bg-emerald-900/40 border border-emerald-500/35 text-xs text-emerald-100 inline-flex items-center gap-1.5 whitespace-nowrap"
+          >
+            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+            Offline Bibles ({installedBibles.length || translations.length} Ready)
+          </button>
         </div>
+      ),
+      content: (
+        <div className="space-y-4">
+          <p className="text-xs text-neutral-400">
+            {installedBibles.length > 0
+              ? `${installedBibles.length} full Bibles (${totalOfflineVerses.toLocaleString()} verses) are already installed offline — ready to search and project with no import needed.`
+              : 'All projected scripture text is retrieved verbatim from local offline Bibles — never AI-synthesized.'}
+          </p>
 
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            void searchBible(query, translation, { collapseDrawers: true, scrollToResults: true });
-          }}
-          className="grid grid-cols-1 md:grid-cols-12 gap-2.5"
-        >
-          <div className="md:col-span-6 relative">
-            <Search className="w-3.5 h-3.5 text-neutral-500 absolute left-3 top-2.5" />
-            <input
-              type="text"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder='Enter reference or spoken phrase (e.g. "Romans eight twenty-eight" or "we walk by faith")'
-              className="w-full bg-[#0B0D11] border border-white/10 rounded-md pl-8 pr-3 py-2 text-xs text-white placeholder:text-neutral-500 focus:outline-none focus:border-[#D4A853]"
-            />
-          </div>
-          <div className="md:col-span-2">
-            <select
-              value={translation}
-              onChange={(e) => {
-                const nextTrans = e.target.value;
-                setTranslation(nextTrans);
-                if (query.trim()) {
-                  void searchBible(query, nextTrans);
-                }
-              }}
-              className="w-full bg-[#0B0D11] border border-white/10 rounded-md px-2.5 py-2 text-xs text-white"
-            >
-              {installedBibles.length > 0 ? (
-                <>
-                  {uploadedBibles.length > 0 && (
-                    <optgroup label={`Uploaded Offline (${uploadedBibles.length})`}>
-                      {uploadedBibles.map((b) => (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void searchBible(query, translation, { collapseDrawers: true, scrollToResults: true });
+            }}
+            className="grid grid-cols-1 md:grid-cols-12 gap-2.5"
+          >
+            <div className="md:col-span-6 relative">
+              <Search className="w-3.5 h-3.5 text-neutral-500 absolute left-3 top-2.5" />
+              <input
+                type="text"
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder='Enter reference or spoken phrase (e.g. "Romans eight twenty-eight" or "we walk by faith")'
+                className="w-full bg-[#0B0D11] border border-white/10 rounded-md pl-8 pr-3 py-2 text-xs text-white placeholder:text-neutral-500 focus:outline-none focus:border-[#D4A853]"
+              />
+            </div>
+            <div className="md:col-span-2">
+              <select
+                value={translation}
+                onChange={(e) => {
+                  const nextTrans = e.target.value;
+                  setTranslation(nextTrans);
+                  if (query.trim()) {
+                    void searchBible(query, nextTrans);
+                  }
+                }}
+                className="w-full bg-[#0B0D11] border border-white/10 rounded-md px-2.5 py-2 text-xs text-white"
+              >
+                {installedBibles.length > 0 ? (
+                  <>
+                    {uploadedBibles.length > 0 && (
+                      <optgroup label={`Uploaded Offline (${uploadedBibles.length})`}>
+                        {uploadedBibles.map((b) => (
+                          <option key={b.code} value={b.code}>
+                            Primary: {b.code}
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                    <optgroup label={`Built-in Offline (${builtInBibles.length})`}>
+                      {builtInBibles.map((b) => (
                         <option key={b.code} value={b.code}>
                           Primary: {b.code}
                         </option>
                       ))}
                     </optgroup>
-                  )}
-                  <optgroup label={`Built-in Offline (${builtInBibles.length})`}>
-                    {builtInBibles.map((b) => (
-                      <option key={b.code} value={b.code}>
-                        Primary: {b.code}
-                      </option>
-                    ))}
-                  </optgroup>
-                </>
-              ) : (
-                translations.map((t) => (
-                  <option key={t} value={t}>
-                    Primary: {t}
-                  </option>
-                ))
-              )}
-            </select>
-          </div>
-          <div className="md:col-span-2">
-            <select
-              value={secondaryTranslation}
-              onChange={(e) => setSecondaryTranslation(e.target.value)}
-              className="w-full bg-[#0B0D11] border border-white/10 rounded-md px-2.5 py-2 text-xs text-white"
-            >
-              {installedBibles.length > 0 ? (
-                <>
-                  {uploadedBibles.length > 0 && (
-                    <optgroup label={`Uploaded Offline (${uploadedBibles.length})`}>
-                      {uploadedBibles.map((b) => (
+                  </>
+                ) : (
+                  translations.map((t) => (
+                    <option key={t} value={t}>
+                      Primary: {t}
+                    </option>
+                  ))
+                )}
+              </select>
+            </div>
+            <div className="md:col-span-2">
+              <select
+                value={secondaryTranslation}
+                onChange={(e) => setSecondaryTranslation(e.target.value)}
+                className="w-full bg-[#0B0D11] border border-white/10 rounded-md px-2.5 py-2 text-xs text-white"
+              >
+                {installedBibles.length > 0 ? (
+                  <>
+                    {uploadedBibles.length > 0 && (
+                      <optgroup label={`Uploaded Offline (${uploadedBibles.length})`}>
+                        {uploadedBibles.map((b) => (
+                          <option key={b.code} value={b.code}>
+                            Parallel: {b.code}
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                    <optgroup label={`Built-in Offline (${builtInBibles.length})`}>
+                      {builtInBibles.map((b) => (
                         <option key={b.code} value={b.code}>
                           Parallel: {b.code}
                         </option>
                       ))}
                     </optgroup>
-                  )}
-                  <optgroup label={`Built-in Offline (${builtInBibles.length})`}>
-                    {builtInBibles.map((b) => (
-                      <option key={b.code} value={b.code}>
-                        Parallel: {b.code}
-                      </option>
-                    ))}
-                  </optgroup>
-                </>
-              ) : (
-                translations.map((t) => (
-                  <option key={t} value={t}>
-                    Parallel: {t}
-                  </option>
-                ))
-              )}
-            </select>
-          </div>
-          <div className="md:col-span-2">
-            <button
-              type="submit"
-              disabled={isSearching}
-              className="w-full py-2 px-4 rounded-md bg-[#D4A853] hover:bg-[#e1b96b] disabled:opacity-60 text-[#0B0D11] text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
-            >
-              {isSearching && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-              {isSearching ? 'Searching…' : 'Search Scripture'}
-            </button>
-          </div>
-        </form>
-
-        {/* Book, Chapter & Verse Dropdown Selectors */}
-        <div className="grid grid-cols-2 md:grid-cols-12 gap-2.5 items-end pt-0.5">
-          <div className="col-span-2 md:col-span-5">
-            <label className="block text-[10px] text-neutral-400 mb-1">
-              Book <span className="text-neutral-500">({books.length || 66})</span>
-            </label>
-            <select
-              aria-label="Select Bible book"
-              value={selectedBook}
-              onChange={(e) => {
-                const nextBook = e.target.value;
-                setSelectedBook(nextBook);
-                setSelectedChapter(1);
-                setSelectedVerse(1);
-                const nextQuery = `${nextBook} 1:1`;
-                setQuery(nextQuery);
-                void searchBible(nextQuery, translation, { collapseDrawers: true });
-              }}
-              className="w-full bg-[#0B0D11] border border-white/10 rounded-md px-2.5 py-2 text-xs text-white focus:outline-none focus:border-[#D4A853]"
-            >
-              {(books.length > 0 ? books : ['Genesis', 'Psalms', 'John', 'Romans', 'Revelation']).map(
-                (bk) => (
-                  <option key={bk} value={bk}>
-                    {bk}
-                  </option>
-                )
-              )}
-            </select>
-          </div>
-          <div className="col-span-1 md:col-span-2">
-            <label className="block text-[10px] text-neutral-400 mb-1">
-              Chapter <span className="text-neutral-500">({maxChapter})</span>
-            </label>
-            <select
-              aria-label="Select chapter"
-              value={safeChapter}
-              onChange={(e) => {
-                const nextChap = Number(e.target.value);
-                setSelectedChapter(nextChap);
-                const nextVerse = selectedVerse === 0 ? 0 : 1;
-                setSelectedVerse(nextVerse);
-                const nextQuery =
-                  nextVerse === 0 ? `${selectedBook} ${nextChap}` : `${selectedBook} ${nextChap}:${nextVerse}`;
-                setQuery(nextQuery);
-                void searchBible(nextQuery, translation, { collapseDrawers: true });
-              }}
-              className="w-full bg-[#0B0D11] border border-white/10 rounded-md px-2.5 py-2 text-xs text-white font-mono-tabular focus:outline-none focus:border-[#D4A853]"
-            >
-              {Array.from({ length: maxChapter }, (_, idx) => idx + 1).map((c) => (
-                <option key={c} value={c}>
-                  Chapter {c}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div className="col-span-1 md:col-span-3">
-            <label className="block text-[10px] text-neutral-400 mb-1">
-              Verse <span className="text-neutral-500">(1–{maxVerse})</span>
-            </label>
-            <select
-              aria-label="Select verse"
-              value={safeVerse}
-              onChange={(e) => {
-                const nextVerse = Number(e.target.value);
-                setSelectedVerse(nextVerse);
-                const nextQuery =
-                  nextVerse === 0
-                    ? `${selectedBook} ${safeChapter}`
-                    : `${selectedBook} ${safeChapter}:${nextVerse}`;
-                setQuery(nextQuery);
-                void searchBible(nextQuery, translation, { collapseDrawers: true });
-              }}
-              className="w-full bg-[#0B0D11] border border-white/10 rounded-md px-2.5 py-2 text-xs text-white font-mono-tabular focus:outline-none focus:border-[#D4A853]"
-            >
-              <option value={0}>All verses (1–{maxVerse})</option>
-              {Array.from({ length: maxVerse }, (_, idx) => idx + 1).map((v) => (
-                <option key={v} value={v}>
-                  Verse {v}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div className="col-span-2 md:col-span-2">
-            <button
-              type="button"
-              disabled={isSearching}
-              onClick={() => {
-                const nextQuery =
-                  safeVerse === 0
-                    ? `${selectedBook} ${safeChapter}`
-                    : `${selectedBook} ${safeChapter}:${safeVerse}`;
-                setQuery(nextQuery);
-                void searchBible(nextQuery, translation, {
-                  collapseDrawers: true,
-                  scrollToResults: true,
-                });
-              }}
-              className="w-full py-2 px-3 rounded-md bg-white/10 hover:bg-white/15 disabled:opacity-60 border border-white/15 text-xs font-medium text-white cursor-pointer"
-            >
-              Open Passage
-            </button>
-          </div>
-        </div>
-
-        {/* Quick Book Jump Chips */}
-        <div className="flex flex-wrap gap-1.5 pt-1">
-          {books.slice(0, 14).map((b) => (
-            <button
-              key={b}
-              type="button"
-              onClick={() => {
-                const q = `${b} 1:1`;
-                setSelectedBook(b);
-                setSelectedChapter(1);
-                setSelectedVerse(1);
-                setQuery(q);
-                void searchBible(q, translation, { collapseDrawers: true, scrollToResults: true });
-              }}
-              className="px-2.5 py-1 rounded text-[11px] bg-[#0B0D11] hover:bg-white/10 text-neutral-300 border border-white/8"
-            >
-              {b}
-            </button>
-          ))}
-        </div>
-
-        {statusMsg && (
-          <div
-            className={`text-xs rounded-md px-3 py-2 border flex items-start gap-2 ${
-              statusTone === 'success'
-                ? 'bg-emerald-950/40 border-emerald-500/40 text-emerald-200'
-                : statusTone === 'error'
-                ? 'bg-red-950/40 border-red-500/40 text-red-200'
-                : 'bg-[#0B0D11] border-[#D4A853]/30 text-[#D4A853]'
-            }`}
-          >
-            {statusTone === 'success' ? (
-              <CheckCircle2 className="w-3.5 h-3.5 shrink-0 mt-0.5 text-emerald-400" />
-            ) : statusTone === 'error' ? (
-              <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-red-400" />
-            ) : null}
-            <span>{statusMsg}</span>
-          </div>
-        )}
-      </section>
-
-      {showOfflinePacks && (
-        <section className="bg-[#12151D] border border-emerald-500/35 rounded-lg p-4 space-y-4">
-          <div className="flex items-start justify-between gap-3">
-            <div>
-              <h3 className="text-sm font-semibold text-white">
-                Installed Offline ({installedBibles.length} Ready — No Import Needed)
-              </h3>
-              <p className="text-xs text-neutral-400">
-                All {installedBibles.length} public-domain and open-licensed Bibles ({totalOfflineVerses.toLocaleString()} verses total) are built directly into the app for instant offline projection. Click Use on any translation to search it immediately.
-              </p>
+                  </>
+                ) : (
+                  translations.map((t) => (
+                    <option key={t} value={t}>
+                      Parallel: {t}
+                    </option>
+                  ))
+                )}
+              </select>
             </div>
-            <button
-              type="button"
-              onClick={() => setShowOfflinePacks(false)}
-              className="text-xs text-neutral-400 hover:text-white shrink-0"
-            >
-              Close
-            </button>
+            <div className="md:col-span-2">
+              <button
+                type="submit"
+                disabled={isSearching}
+                className="w-full py-2 px-4 rounded-md bg-[#D4A853] hover:bg-[#e1b96b] disabled:opacity-60 text-[#0B0D11] text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                {isSearching && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                {isSearching ? 'Searching…' : 'Search Scripture'}
+              </button>
+            </div>
+          </form>
+
+          {/* Book, Chapter & Verse Dropdown Selectors */}
+          <div className="grid grid-cols-2 md:grid-cols-12 gap-2.5 items-end pt-0.5">
+            <div className="col-span-2 md:col-span-5">
+              <label className="block text-[10px] text-neutral-400 mb-1">
+                Book <span className="text-neutral-500">({books.length || 66})</span>
+              </label>
+              <select
+                aria-label="Select Bible book"
+                value={selectedBook}
+                onChange={(e) => {
+                  const nextBook = e.target.value;
+                  setSelectedBook(nextBook);
+                  setSelectedChapter(1);
+                  setSelectedVerse(1);
+                  const nextQuery = `${nextBook} 1:1`;
+                  setQuery(nextQuery);
+                  void searchBible(nextQuery, translation, { collapseDrawers: true });
+                }}
+                className="w-full bg-[#0B0D11] border border-white/10 rounded-md px-2.5 py-2 text-xs text-white focus:outline-none focus:border-[#D4A853]"
+              >
+                {(books.length > 0 ? books : ['Genesis', 'Psalms', 'John', 'Romans', 'Revelation']).map(
+                  (bk) => (
+                    <option key={bk} value={bk}>
+                      {bk}
+                    </option>
+                  )
+                )}
+              </select>
+            </div>
+            <div className="col-span-1 md:col-span-2">
+              <label className="block text-[10px] text-neutral-400 mb-1">
+                Chapter <span className="text-neutral-500">({maxChapter})</span>
+              </label>
+              <select
+                aria-label="Select chapter"
+                value={safeChapter}
+                onChange={(e) => {
+                  const nextChap = Number(e.target.value);
+                  setSelectedChapter(nextChap);
+                  const nextVerse = selectedVerse === 0 ? 0 : 1;
+                  setSelectedVerse(nextVerse);
+                  const nextQuery =
+                    nextVerse === 0 ? `${selectedBook} ${nextChap}` : `${selectedBook} ${nextChap}:${nextVerse}`;
+                  setQuery(nextQuery);
+                  void searchBible(nextQuery, translation, { collapseDrawers: true });
+                }}
+                className="w-full bg-[#0B0D11] border border-white/10 rounded-md px-2.5 py-2 text-xs text-white font-mono-tabular focus:outline-none focus:border-[#D4A853]"
+              >
+                {Array.from({ length: maxChapter }, (_, idx) => idx + 1).map((c) => (
+                  <option key={c} value={c}>
+                    Chapter {c}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="col-span-1 md:col-span-3">
+              <label className="block text-[10px] text-neutral-400 mb-1">
+                Verse <span className="text-neutral-500">(1–{maxVerse})</span>
+              </label>
+              <select
+                aria-label="Select verse"
+                value={safeVerse}
+                onChange={(e) => {
+                  const nextVerse = Number(e.target.value);
+                  setSelectedVerse(nextVerse);
+                  const nextQuery =
+                    nextVerse === 0
+                      ? `${selectedBook} ${safeChapter}`
+                      : `${selectedBook} ${safeChapter}:${nextVerse}`;
+                  setQuery(nextQuery);
+                  void searchBible(nextQuery, translation, { collapseDrawers: true });
+                }}
+                className="w-full bg-[#0B0D11] border border-white/10 rounded-md px-2.5 py-2 text-xs text-white font-mono-tabular focus:outline-none focus:border-[#D4A853]"
+              >
+                <option value={0}>All verses (1–{maxVerse})</option>
+                {Array.from({ length: maxVerse }, (_, idx) => idx + 1).map((v) => (
+                  <option key={v} value={v}>
+                    Verse {v}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="col-span-2 md:col-span-2">
+              <button
+                type="button"
+                disabled={isSearching}
+                onClick={() => {
+                  const nextQuery =
+                    safeVerse === 0
+                      ? `${selectedBook} ${safeChapter}`
+                      : `${selectedBook} ${safeChapter}:${safeVerse}`;
+                  setQuery(nextQuery);
+                  void searchBible(nextQuery, translation, {
+                    collapseDrawers: true,
+                    scrollToResults: true,
+                  });
+                }}
+                className="w-full py-2 px-3 rounded-md bg-white/10 hover:bg-white/15 disabled:opacity-60 border border-white/15 text-xs font-medium text-white cursor-pointer"
+              >
+                Open Passage
+              </button>
+            </div>
           </div>
+
+          {/* Quick Book Jump Chips */}
+          <div className="flex flex-wrap gap-1.5 pt-1">
+            {books.slice(0, 14).map((b) => (
+              <button
+                key={b}
+                type="button"
+                onClick={() => {
+                  const q = `${b} 1:1`;
+                  setSelectedBook(b);
+                  setSelectedChapter(1);
+                  setSelectedVerse(1);
+                  setQuery(q);
+                  void searchBible(q, translation, { collapseDrawers: true, scrollToResults: true });
+                }}
+                className="px-2.5 py-1 rounded text-[11px] bg-[#0B0D11] hover:bg-white/10 text-neutral-300 border border-white/8"
+              >
+                {b}
+              </button>
+            ))}
+          </div>
+
+          {statusMsg && (
+            <div
+              className={`text-xs rounded-md px-3 py-2 border flex items-start gap-2 ${
+                statusTone === 'success'
+                  ? 'bg-emerald-950/40 border-emerald-500/40 text-emerald-200'
+                  : statusTone === 'error'
+                  ? 'bg-red-950/40 border-red-500/40 text-red-200'
+                  : 'bg-[#0B0D11] border-[#D4A853]/30 text-[#D4A853]'
+              }`}
+            >
+              {statusTone === 'success' ? (
+                <CheckCircle2 className="w-3.5 h-3.5 shrink-0 mt-0.5 text-emerald-400" />
+              ) : statusTone === 'error' ? (
+                <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-red-400" />
+              ) : null}
+              <span>{statusMsg}</span>
+            </div>
+          )}
+        </div>
+      ),
+    },
+    {
+      id: 'offline-packs',
+      title: `Installed Offline (${installedBibles.length} Ready — No Import Needed)`,
+      icon: <CheckCircle2 className="w-4 h-4 text-emerald-400" />,
+      accentBorderClass: 'border-emerald-500/35',
+      hidden: !showOfflinePacks,
+      headerActions: (
+        <button
+          type="button"
+          onClick={() => setShowOfflinePacks(false)}
+          className="text-xs text-neutral-400 hover:text-white shrink-0"
+        >
+          Close
+        </button>
+      ),
+      content: (
+        <div className="space-y-4">
+          <p className="text-xs text-neutral-400">
+            All {installedBibles.length} public-domain and open-licensed Bibles ({totalOfflineVerses.toLocaleString()} verses total) are built directly into the app for instant offline projection. Click Use on any translation to search it immediately.
+          </p>
 
           {uploadedBibles.length > 0 && (
             <div className="bg-[#0B0D11]/80 border border-[#D4A853]/35 rounded-md p-3 space-y-2.5">
@@ -1220,42 +1220,38 @@ export function ScriptureView({
               );
             })}
           </div>
-        </section>
-      )}
-
-      {showImport && (
-        <form
-          onSubmit={handleImport}
-          className="bg-[#12151D] border border-[#D4A853]/40 rounded-lg p-4 space-y-3"
+        </div>
+      ),
+    },
+    {
+      id: 'import-bible',
+      title: 'Upload Bible File (JSON / XML / OSIS / Zefania / USX / USFM / CSV / TSV / TXT)',
+      icon: <FileUp className="w-4 h-4 text-[#D4A853]" />,
+      accentBorderClass: 'border-[#D4A853]/40',
+      hidden: !showImport,
+      headerActions: (
+        <button
+          type="button"
+          disabled={isImporting}
+          onClick={() => fileInputRef.current?.click()}
+          className="px-3 py-1.5 rounded bg-white/10 hover:bg-white/15 disabled:opacity-50 border border-white/15 text-xs text-white inline-flex items-center gap-1.5 whitespace-nowrap"
         >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h3 className="text-sm font-semibold text-white">
-                Upload Bible File (JSON / XML / OSIS / Zefania / USX / USFM / CSV / TSV / TXT)
-              </h3>
-              <p className="text-[11px] text-neutral-400">
-                Supports NIV, NKJV, ESV, NLT, AMP, or any licensed Bible up to 50 MB. Once imported, it is added directly to your Offline Bible Library.
-              </p>
-            </div>
-            <div>
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept=".json,.xml,.osis,.usx,.zefania,.usfm,.sfm,.csv,.tsv,.txt,application/json,application/xml,text/xml,text/csv,text/plain"
-                onChange={handleSelectImportFile}
-                className="hidden"
-              />
-              <button
-                type="button"
-                disabled={isImporting}
-                onClick={() => fileInputRef.current?.click()}
-                className="px-3 py-1.5 rounded bg-white/10 hover:bg-white/15 disabled:opacity-50 border border-white/15 text-xs text-white inline-flex items-center gap-1.5"
-              >
-                <FileUp className="w-3.5 h-3.5 text-[#D4A853]" />
-                {importFileMeta ? 'Change File' : 'Choose File from PC'}
-              </button>
-            </div>
-          </div>
+          <FileUp className="w-3.5 h-3.5 text-[#D4A853]" />
+          {importFileMeta ? 'Change File' : 'Choose File from PC'}
+        </button>
+      ),
+      content: (
+        <form onSubmit={handleImport} className="space-y-3">
+          <p className="text-[11px] text-neutral-400">
+            Supports NIV, NKJV, ESV, NLT, AMP, or any licensed Bible up to 50 MB. Once imported, it is added directly to your Offline Bible Library.
+          </p>
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept=".json,.xml,.osis,.usx,.zefania,.usfm,.sfm,.csv,.tsv,.txt,application/json,application/xml,text/xml,text/csv,text/plain"
+            onChange={handleSelectImportFile}
+            className="hidden"
+          />
 
           {importFileMeta && (
             <div className="flex items-center justify-between gap-2 bg-emerald-950/30 border border-emerald-500/35 rounded-md px-3 py-2 text-xs text-emerald-100">
@@ -1392,88 +1388,93 @@ export function ScriptureView({
             </div>
           </div>
         </form>
-      )}
-
-      {/* Search Results */}
-      <section
-        ref={resultsSectionRef}
-        className="bg-[#12151D] border border-white/10 rounded-lg p-4 space-y-3"
-      >
-        <div className="flex items-center justify-between">
-          <h3 className="text-sm font-semibold text-white">Verified Passage Matches</h3>
-          <span className="text-xs font-mono-tabular text-neutral-400">
-            {isSearching ? 'Searching…' : `${results.length} results`}
-          </span>
-        </div>
-
-        {isSearching && results.length === 0 ? (
-          <div className="py-8 flex items-center justify-center gap-2 text-xs text-neutral-400">
-            <Loader2 className="w-4 h-4 animate-spin text-[#D4A853]" />
-            <span>Searching {translation}…</span>
-          </div>
-        ) : results.length === 0 ? (
-          <p className="text-xs text-neutral-400 py-8 text-center">
-            {hasSearched && lastSearchedQuery
-              ? `No verses matched “${lastSearchedQuery}” in ${lastSearchedTranslation || translation}. Try another book, reference (e.g. “Genesis 1:1”), phrase, or switch the Primary translation.`
-              : `Search by spoken reference (e.g. “Psalms 23:1”) or phrase (“all things work together for good”) across ${translations.slice(0, 12).join(', ')}, and more.`}
-          </p>
-        ) : (
-          <div className="divide-y divide-white/8">
-            {results.map((v) => (
-              <div
-                key={`${v.translation}-${v.book}-${v.chapter}-${v.verse}`}
-                className="py-3.5 flex flex-col md:flex-row md:items-center justify-between gap-4"
-              >
-                <div className="space-y-1 max-w-3xl">
-                  <div className="flex items-center gap-2 text-xs text-neutral-400">
-                    <span className="font-semibold text-[#D4A853]">
-                      {v.book} {v.chapter}:{v.verse}
-                    </span>
-                    <span aria-hidden="true">·</span>
-                    <span>{v.translation}</span>
-                    <span aria-hidden="true">·</span>
-                    <span className="font-mono-tabular">{Math.round(v.score * 100)}% match</span>
+      ),
+    },
+    {
+      id: 'passage-matches',
+      title: 'Verified Passage Matches',
+      icon: <Search className="w-4 h-4 text-[#D4A853]" />,
+      subtitle: isSearching ? 'Searching…' : `${results.length} results`,
+      content: (
+        <section ref={resultsSectionRef} className="space-y-3">
+          {isSearching && results.length === 0 ? (
+            <div className="py-8 flex items-center justify-center gap-2 text-xs text-neutral-400">
+              <Loader2 className="w-4 h-4 animate-spin text-[#D4A853]" />
+              <span>Searching {translation}…</span>
+            </div>
+          ) : results.length === 0 ? (
+            <p className="text-xs text-neutral-400 py-8 text-center">
+              {hasSearched && lastSearchedQuery
+                ? `No verses matched “${lastSearchedQuery}” in ${lastSearchedTranslation || translation}. Try another book, reference (e.g. “Genesis 1:1”), phrase, or switch the Primary translation.`
+                : `Search by spoken reference (e.g. “Psalms 23:1”) or phrase (“all things work together for good”) across ${translations.slice(0, 12).join(', ')}, and more.`}
+            </p>
+          ) : (
+            <div className="divide-y divide-white/8">
+              {results.map((v) => (
+                <div
+                  key={`${v.translation}-${v.book}-${v.chapter}-${v.verse}`}
+                  className="py-3.5 flex flex-col md:flex-row md:items-center justify-between gap-4"
+                >
+                  <div className="space-y-1 max-w-3xl">
+                    <div className="flex items-center gap-2 text-xs text-neutral-400">
+                      <span className="font-semibold text-[#D4A853]">
+                        {v.book} {v.chapter}:{v.verse}
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span>{v.translation}</span>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-mono-tabular">{Math.round(v.score * 100)}% match</span>
+                    </div>
+                    <p className="text-sm text-neutral-100 leading-relaxed">{v.text}</p>
                   </div>
-                  <p className="text-sm text-neutral-100 leading-relaxed">{v.text}</p>
-                </div>
 
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <button
-                    type="button"
-                    aria-label="Previous verse"
-                    onClick={() => stepVerse(v, -1)}
-                    className="p-1.5 rounded bg-[#0B0D11] border border-white/10 text-neutral-300 hover:text-white"
-                  >
-                    <ChevronLeft className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    aria-label="Next verse"
-                    onClick={() => stepVerse(v, 1)}
-                    className="p-1.5 rounded bg-[#0B0D11] border border-white/10 text-neutral-300 hover:text-white"
-                  >
-                    <ChevronRight className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => projectVerse(v, 'preview')}
-                    className="px-3 py-1.5 rounded text-xs bg-white/5 hover:bg-white/10 text-white border border-white/10"
-                  >
-                    Preview
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => projectVerse(v, 'live')}
-                    className="px-3 py-1.5 rounded text-xs bg-[#D4A853] hover:bg-[#e1b96b] text-[#0B0D11] font-semibold"
-                  >
-                    Go Live
-                  </button>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      aria-label="Previous verse"
+                      onClick={() => stepVerse(v, -1)}
+                      className="p-1.5 rounded bg-[#0B0D11] border border-white/10 text-neutral-300 hover:text-white"
+                    >
+                      <ChevronLeft className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Next verse"
+                      onClick={() => stepVerse(v, 1)}
+                      className="p-1.5 rounded bg-[#0B0D11] border border-white/10 text-neutral-300 hover:text-white"
+                    >
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => projectVerse(v, 'preview')}
+                      className="px-3 py-1.5 rounded text-xs bg-white/5 hover:bg-white/10 text-white border border-white/10"
+                    >
+                      Preview
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => projectVerse(v, 'live')}
+                      className="px-3 py-1.5 rounded text-xs bg-[#D4A853] hover:bg-[#e1b96b] text-[#0B0D11] font-semibold"
+                    >
+                      Go Live
+                    </button>
+                  </div>
                 </div>
-              </div>
-            ))}
-          </div>
-        )}
-      </section>
-    </div>
+              ))}
+            </div>
+          )}
+        </section>
+      ),
+    },
+  ];
+
+  return (
+    <WorkspaceTileBoard
+      boardId="scripture-library"
+      boardLabel="Scripture Library"
+      gridClassName="grid grid-cols-1 gap-5"
+      tiles={tiles}
+    />
   );
 }

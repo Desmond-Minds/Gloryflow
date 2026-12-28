@@ -2667,16 +2667,47 @@ export class HymnAndSongStore {
     return out;
   }
 
-  detectHymnalEdition(utterance: string): string | null {
-    if (!utterance) return null;
-    this.ensureCorpusLoaded();
-    const lower = utterance
+  normalizeHymnUtterance(utterance: string): string {
+    if (!utterance) return '';
+    return utterance
       .toLowerCase()
-      .replace(/\bdouble\s+s\s+(?:and\s+)?s\b/g, 'ss&s')
+      // Exclude Bible books "Song of Solomon" / "Song of Songs" so they never trigger hymn detection
+      .replace(/\bsongs?\s+of\s+solomon\b/g, ' ')
+      .replace(/\bsongs?\s+of\s+songs\b/g, ' ')
+      // Normalize SS&S / Sankey voice-transcription variants
+      .replace(/\bdouble\s+s\s+(?:and\s+|&\s+)?s\b/g, 'ss&s')
       .replace(/\bs\.?\s*s\.?\s*(?:&|and)\s*s\.?\b/g, 'ss&s')
       .replace(/\bs\.?\s*(?:&|and)\s*s\.?\b/g, 'ss&s')
       .replace(/\bsss\b/g, 'ss&s')
-      .replace(/\bsongs?\s+(?:and|on|&)\s+solos?'?s?\b/g, 'sacred songs and solos');
+      .replace(/\b(?:sanky|sanki|sankeys?|sankey'?s)\b/g, 'sankey')
+      .replace(/\bsongs?\s+(?:and|on|&)\s+solos?'?s?\b/g, 'sacred songs and solos')
+      // Normalize hymn / hymnal / hymnbook STT phonetic mishearings ("him", "hem", "hym", "hemnal", "himnal")
+      .replace(/\b(?:hymn|him|hem|hym)[\s-]+books?\b/g, 'hymnbook')
+      .replace(/\b(?:himnal|hemnal|hymnol|imnal|hymnals?)\b/g, 'hymnal')
+      .replace(
+        /\b(congregational|opening|closing|processional|recessional|offertory|communion|church|sunday|morning|evening)\s+songs?\b/g,
+        '$1 hymn'
+      )
+      .replace(
+        /\b(congregational|opening|closing|processional|recessional|offertory|communion|church|our|the|this|next|first|second|last|special)\s+(?:him|hem|hym)s?\b/g,
+        '$1 hymn'
+      )
+      .replace(
+        /\b(?:him|hem|hym)\s+(number|no\.?|#|page|titled|called|entitled|named|\d{1,4}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred)\b/g,
+        'hymn $1'
+      )
+      .replace(
+        /\b(open|turn|sing|take|flip|go)\s+(?:to\s+|your\s+|our\s+|the\s+|a\s+)?(?:him|hem|hym)\b/g,
+        '$1 hymn'
+      )
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  detectHymnalEdition(utterance: string): string | null {
+    if (!utterance) return null;
+    this.ensureCorpusLoaded();
+    const lower = this.normalizeHymnUtterance(utterance);
 
     // Check specific multi-word editions first so "Yoruba Baptist" isn't shadowed by "Baptist"
     if (/\b(?:ss&s|sacred\s+songs?(?:\s+(?:&|and)\s+solos?)?|sankey)\b/i.test(lower)) return 'sacred';
@@ -2739,18 +2770,9 @@ export class HymnAndSongStore {
     const rawLower = utterance.toLowerCase().trim();
     if (!rawLower) return null;
 
-    // Normalize common voice-transcription variations of SS&S, "hymn" -> "him", and hymnal names
-    const lower = rawLower
-      .replace(/\bdouble\s+s\s+(?:and\s+)?s\b/g, 'ss&s')
-      .replace(/\bs\.?\s*s\.?\s*(?:&|and)\s*s\.?\b/g, 'ss&s')
-      .replace(/\bs\.?\s*(?:&|and)\s*s\.?\b/g, 'ss&s')
-      .replace(/\bsss\b/g, 'ss&s')
-      .replace(/\bsongs?\s+(?:and|on|&)\s+solos?'?s?\b/g, 'sacred songs and solos')
-      .replace(/\bhymn[\s-]+books?\b/g, 'hymnbook')
-      .replace(/\bhim[\s-]+books?\b/g, 'hymnbook')
-      .replace(/\bhimnal\b/g, 'hymnal')
-      .replace(/\bhim\s+(number|no\.?|#|titled|called|\d{1,4})\b/g, 'hymn $1')
-      .replace(/\b(open|turn|sing|take)\s+(?:to\s+)?him\b/g, '$1 hymn');
+    // Normalize common voice-transcription variations of SS&S, "hymn" -> "him/hem/hym", and hymnal names
+    const lower = this.normalizeHymnUtterance(rawLower);
+    if (!lower) return null;
 
     // 1. Detect requested hymnal edition (fall back to recently spoken edition in multi-chunk speech)
     const explicitEditionFilter = this.detectHymnalEdition(lower);
@@ -2779,7 +2801,7 @@ export class HymnAndSongStore {
         .filter((w) => w && w !== 'and');
       if (words.length === 0) return null;
 
-      // Handle church shorthand: "one twenty" => 120, "one oh six" => 106, "two fifteen" => 215
+      // Handle church shorthand: "one twenty" => 120, "one oh six" => 106, "two fifteen" => 215, "five seventeen" => 517
       if (words.length === 2 && SMALL_NUMS[words[0]] !== undefined && SMALL_NUMS[words[0]] >= 1 && SMALL_NUMS[words[0]] <= 9) {
         const w1 = words[1];
         if (TENS_NUMS[w1] !== undefined || (SMALL_NUMS[w1] !== undefined && SMALL_NUMS[w1] >= 10)) {
@@ -2807,6 +2829,15 @@ export class HymnAndSongStore {
         SMALL_NUMS[words[2]] <= 9
       ) {
         return SMALL_NUMS[words[0]] * 100 + TENS_NUMS[words[1]] + SMALL_NUMS[words[2]];
+      }
+      // Three single digits spoken sequentially: "five one seven" => 517
+      if (
+        words.length === 3 &&
+        SMALL_NUMS[words[0]] !== undefined && SMALL_NUMS[words[0]] >= 1 && SMALL_NUMS[words[0]] <= 9 &&
+        SMALL_NUMS[words[1]] !== undefined && SMALL_NUMS[words[1]] <= 9 &&
+        SMALL_NUMS[words[2]] !== undefined && SMALL_NUMS[words[2]] <= 9
+      ) {
+        return SMALL_NUMS[words[0]] * 100 + SMALL_NUMS[words[1]] * 10 + SMALL_NUMS[words[2]];
       }
 
       let total = 0;
@@ -2888,28 +2919,55 @@ export class HymnAndSongStore {
     const numWordGroup =
       '(\\d{1,4}|(?:(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|oh|zero|and)\\b[\\s-]*){1,6})';
 
+    // Remove stanza/verse/chapter number phrases from a scratch copy so they are never confused with the hymn number
+    const withoutStanzaNums = lower
+      .replace(
+        /\b(?:stanza|verse|chapter)\s+(?:number\s+)?(?:\d{1,3}|one|two|three|four|five|six|seven|eight|nine|ten|first|second|third|fourth|fifth|last|final)\b/gi,
+        ' '
+      )
+      .replace(/\b(?:first|second|third|fourth|fifth|last|final)\s+(?:stanza|verse)\b/gi, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+
+    const hymnAnchorRegex =
+      /\b(?:congregational\s+hymn|opening\s+hymn|closing\s+hymn|processional\s+hymn|recessional\s+hymn|offertory\s+hymn|communion\s+hymn|church\s+hymn|hymn(?:book|al)?s?|song\s+(?:number|no\.?|#|page)|ss&s|sacred\s+songs?(?:\s+(?:&|and)\s+solos?)?|sankey|worship\s+(?:and|&)\s+service(?:\s+hymn(?:book|al)?)?|wsh|north\s+american(?:\s+hymn(?:book|al)?)?|nah|yoruba\s+baptist(?:\s+hymn(?:book|al)?)?|baptist(?:\s+hymn(?:book|al)?)?|methodist(?:\s+hymn(?:book|al)?)?|mhb|anglican(?:\s+hymn(?:book|al)?)?|redemption(?:\s+hymn(?:book|al)?)?|rch|advent(?:\s+hymn(?:book|al)s?)?|christ\s+in\s+song|sda(?:\s+hymn(?:book|al)?)?|chants?\s+joyeux|himnos(?:\s+cl[aá]sicos)?|gospel\s+hymns?|classic\s+gospel(?:\s+hymns?)?|favorite\s+hymns?(?:\s+of\s+praise)?|(?:hymns?\s+to\s+the\s+)?living\s+god|world\s+classic(?:\s+hymn(?:book|al)?)?|(?:50|fifty)\s+favorites?|(?:50|fifty)\s+uncommon(?:\s+songs?)?|hausa(?:\s+hymn(?:book|al)?)?|yoruba(?:\s+hymn(?:book|al)?)?)\b/i;
+
     const numPhraseRegex = new RegExp(
-      `(?:congregational\\s+hymn|opening\\s+hymn|closing\\s+hymn|hymn(?:book|al)?s?|song|number|no\\.?|ss&s|sacred\\s+songs?(?:\\s+(?:&|and)\\s+solos?)?|sankey|worship\\s+(?:and|&)\\s+service(?:\\s+hymn(?:book|al)?)?|wsh|north\\s+american(?:\\s+hymn(?:book|al)?)?|nah|yoruba\\s+baptist(?:\\s+hymn(?:book|al)?)?|baptist(?:\\s+hymn(?:book|al)?)?|methodist(?:\\s+hymn(?:book|al)?)?|mhb|anglican(?:\\s+hymn(?:book|al)?)?|redemption(?:\\s+hymn(?:book|al)?)?|rch|advent(?:\\s+hymn(?:book|al)s?)?|christ\\s+in\\s+song|sda(?:\\s+hymn(?:book|al)?)?|chants?\\s+joyeux|himnos(?:\\s+cl[aá]sicos)?|gospel\\s+hymns?|classic\\s+gospel(?:\\s+hymns?)?|favorite\\s+hymns?(?:\\s+of\\s+praise)?|(?:hymns?\\s+to\\s+the\\s+)?living\\s+god|world\\s+classic(?:\\s+hymn(?:book|al)?)?|(?:50|fifty)\\s+favorites?|(?:50|fifty)\\s+uncommon(?:\\s+songs?)?|hausa(?:\\s+hymn(?:book|al)?)?|yoruba(?:\\s+hymn(?:book|al)?)?)[\\s,.:;-]*(?:is\\s+|to\\s+)?(?:number|no\\.?|#)?[\\s,.:;-]*${numWordGroup}`,
+      `(?:congregational\\s+hymn|opening\\s+hymn|closing\\s+hymn|processional\\s+hymn|recessional\\s+hymn|offertory\\s+hymn|communion\\s+hymn|church\\s+hymn|hymn(?:book|al)?s?|song|number|no\\.?|page|ss&s|sacred\\s+songs?(?:\\s+(?:&|and)\\s+solos?)?|sankey|worship\\s+(?:and|&)\\s+service(?:\\s+hymn(?:book|al)?)?|wsh|north\\s+american(?:\\s+hymn(?:book|al)?)?|nah|yoruba\\s+baptist(?:\\s+hymn(?:book|al)?)?|baptist(?:\\s+hymn(?:book|al)?)?|methodist(?:\\s+hymn(?:book|al)?)?|mhb|anglican(?:\\s+hymn(?:book|al)?)?|redemption(?:\\s+hymn(?:book|al)?)?|rch|advent(?:\\s+hymn(?:book|al)s?)?|christ\\s+in\\s+song|sda(?:\\s+hymn(?:book|al)?)?|chants?\\s+joyeux|himnos(?:\\s+cl[aá]sicos)?|gospel\\s+hymns?|classic\\s+gospel(?:\\s+hymns?)?|favorite\\s+hymns?(?:\\s+of\\s+praise)?|(?:hymns?\\s+to\\s+the\\s+)?living\\s+god|world\\s+classic(?:\\s+hymn(?:book|al)?)?|(?:50|fifty)\\s+favorites?|(?:50|fifty)\\s+uncommon(?:\\s+songs?)?|hausa(?:\\s+hymn(?:book|al)?)?|yoruba(?:\\s+hymn(?:book|al)?)?)[\\s,.:;-]+(?:(?:for|today|this|morning|evening|tonight|service|will|be|is|are|was|from|in|of|the|our|your|open|turn|go|to|at|on|titled|called|please|kindly|let'?s|take|sing)[\\s,.:;-]+){0,6}(?:page|number|no\\.?|#)?[\\s,.:;-]*${numWordGroup}`,
       'i'
     );
 
     // Strip edition phrase first if it contains a number ("50 Favorites 2") so we don't misread "50" as the hymn number
-    const editionStripped = this.stripEditionPhraseFromQuery(lower, explicitEditionFilter);
+    const editionStripped = this.stripEditionPhraseFromQuery(withoutStanzaNums, explicitEditionFilter);
     let hymnNum: number | null = null;
     if (explicitEditionFilter && /\b(?:50|fifty)\b/.test(explicitEditionFilter) && editionStripped) {
       const mAfter = editionStripped.match(
-        new RegExp(`(?:^|[\\s,.:;-])(?:number|no\\.?|#)?[\\s,.:;-]*${numWordGroup}`, 'i')
+        new RegExp(`(?:^|[\\s,.:;-])(?:page|number|no\\.?|#)?[\\s,.:;-]*${numWordGroup}`, 'i')
       );
       if (mAfter) hymnNum = parseSpokenInt(mAfter[1]);
     }
     if (hymnNum === null) {
-      const numMatch = lower.match(numPhraseRegex);
+      const numMatch = withoutStanzaNums.match(numPhraseRegex);
       hymnNum = numMatch ? parseSpokenInt(numMatch[1]) : null;
+    }
+    // Flexible tail fallback: if ANY hymn keyword/edition anchor was spoken, grab the first number within 10 words after it
+    if (hymnNum === null) {
+      const anchorMatch = withoutStanzaNums.match(hymnAnchorRegex);
+      if (anchorMatch && typeof anchorMatch.index === 'number') {
+        const tail = withoutStanzaNums
+          .slice(anchorMatch.index + anchorMatch[0].length)
+          .replace(/^[\s,.:;-]+/, '');
+        const tailWords = tail.split(/\s+/).slice(0, 10).join(' ');
+        const tailNumMatch = tailWords.match(new RegExp(`(?:^|[\\s,.:;-])(?:page|number|no\\.?|#)?[\\s,.:;-]*${numWordGroup}`, 'i'));
+        if (tailNumMatch) {
+          hymnNum = parseSpokenInt(tailNumMatch[1]);
+        }
+      }
     }
     // Also support ANY dynamic built-in or uploaded hymnal edition name + number
     if (hymnNum === null && explicitEditionFilter) {
       const mStripped = editionStripped.match(
-        new RegExp(`(?:^|[\\s,.:;-])(?:is\\s+|to\\s+)?(?:number|no\\.?|#)?[\\s,.:;-]*${numWordGroup}`, 'i')
+        new RegExp(`(?:^|[\\s,.:;-])(?:is\\s+|to\\s+|at\\s+|on\\s+)?(?:page|number|no\\.?|#)?[\\s,.:;-]*${numWordGroup}`, 'i')
       );
       if (mStripped) {
         hymnNum = parseSpokenInt(mStripped[1]);
@@ -2918,7 +2976,7 @@ export class HymnAndSongStore {
     // Also support "<Hymn Title> <number>" or "<number> <Hymn Title>" (e.g. "God Will Take Care of You 517", "How Great Thou Art 200")
     let hasTrailingTitleNum = false;
     if (hymnNum === null && !/\b(?:stanza|verse|chapter|point|pm|am|o'?clock)\b/i.test(lower)) {
-      const titlePlusNum = lower.match(/^([a-z][a-z\s',!-]{4,60}?)\s+(?:number|no\.?|#)?\s*(\d{1,4})$/i);
+      const titlePlusNum = lower.match(/^([a-z][a-z\s',!-]{4,60}?)\s+(?:page|number|no\.?|#)?\s*(\d{1,4})$/i);
       const numPlusTitle = lower.match(/^#?(\d{1,4})\s+([a-z][a-z\s',!-]{4,60})$/i);
       if (titlePlusNum) {
         hymnNum = Number(titlePlusNum[2]);
@@ -2928,7 +2986,7 @@ export class HymnAndSongStore {
         hasTrailingTitleNum = true;
       }
     }
-    // Allow bare spoken hymn number (e.g. "517", "five seventeen", "open to 45") when already in Hymns mode
+    // Allow bare spoken hymn number (e.g. "517", "five seventeen", "open to 45", "page 517") when already in Hymns mode
     // or right after naming a hymnal book in the previous chunk
     if (
       hymnNum === null &&
@@ -2936,7 +2994,7 @@ export class HymnAndSongStore {
       !/\b(?:stanza|verse|chapter|point)\b/i.test(lower)
     ) {
       const bareClean = lower
-        .replace(/\b(?:please|kindly|open|turn|to|go|page|let'?s|take|sing|the|now|okay|ok)\b/g, ' ')
+        .replace(/\b(?:please|kindly|open|turn|to|go|page|number|no\.?|let'?s|take|sing|the|now|okay|ok|it'?s|is)\b/g, ' ')
         .replace(/[^a-z0-9\s-]/g, ' ')
         .replace(/\s+/g, ' ')
         .trim();
@@ -2948,7 +3006,7 @@ export class HymnAndSongStore {
     // Prepare cleaned title words (used both to disambiguate title+number across hymnals AND for Tier B title matching)
     const cleanedTitleQuery = this.stripEditionPhraseFromQuery(lower, editionFilter)
       .replace(
-        /\b(?:please|kindly|now|okay|ok|yes|yeah|well|church|let'?s|let\s+us|i\s+can|we\s+can|we\s+are\s+going\s+to|we\s+will|our|congregational|opening|closing|open\s+your\s+hymn(?:book|al)?s?\s+to|open\s+(?:to|your)\s+hymn(?:book|al)?|turn\s+to|project|display|show|put\s+up|play|sing|take|some|from|in\s+the|in|is|the\s+hymn|hymn\s+titled|hymn\s+called|song\s+titled|song\s+called|hymnbook|hymnal|hymn|number|no\.?)\b/g,
+        /\b(?:please|kindly|now|okay|ok|yes|yeah|well|church|brethren|everyone|all|stand|rise|up|together|morning|evening|today|tonight|service|let'?s|let\s+us|shall\s+we|i\s+can|we\s+can|we\s+are\s+going\s+to|we'?re\s+going\s+to|we\s+will|will\s+be|our|your|this|for|with\s+me|with\s+us|congregational|opening|closing|processional|recessional|offertory|communion|open\s+your\s+hymn(?:book|al)?s?\s+to|open\s+(?:to|your)\s+hymn(?:book|al)?|turn\s+to|project|display|show|put\s+up|play|sing|take|some|from|in\s+the|in|is|the\s+hymn|hymn\s+titled|hymn\s+called|song\s+titled|song\s+called|titled|called|entitled|named|page|hymnbook|hymnal|hymns?|songs?|worship|praise|number|no\.?)\b/g,
         ' '
       )
       .replace(
@@ -3088,13 +3146,15 @@ export class HymnAndSongStore {
           }
           const titleCoverage = hits / titleToks.length;
           const queryCoverage = hits / cleanToks.length;
+          const minTitleCov = hasHymnCue ? 0.65 : 0.72;
+          const minQueryCov = hasHymnCue ? 0.42 : 0.5;
           if (
             hits >= 2 &&
-            titleCoverage >= 0.72 &&
-            queryCoverage >= 0.5 &&
+            titleCoverage >= minTitleCov &&
+            queryCoverage >= minQueryCov &&
             (hasHymnCue || wordCount <= 8)
           ) {
-            score += titleCoverage * 0.7 + queryCoverage * 0.3;
+            score += titleCoverage * 0.72 + queryCoverage * 0.28 + (hasHymnCue ? 0.12 : 0);
           }
         }
       }

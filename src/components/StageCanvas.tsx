@@ -1,6 +1,12 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { isAnimatedTheme, isSafeMediaUrl, isSafeVideoUrl } from '../../shared/slideUtils.ts';
+import {
+  DEFAULT_LIVE_LOGO_OVERLAY,
+  isAnimatedTheme,
+  isSafeMediaUrl,
+  isSafeVideoUrl,
+} from '../../shared/slideUtils.ts';
 import type {
+  LiveLogoOverlayConfig,
   ProjectionSlide,
   StageTypographySettings,
   VisualTheme,
@@ -40,6 +46,8 @@ interface StageCanvasProps {
   liveCaptionPosition?: 'bottom' | 'top';
   liveCaptionIsInterim?: boolean;
   liveCaptionScale?: number;
+  liveLogoUrl?: string | null;
+  liveLogoOverlay?: LiveLogoOverlayConfig | null;
   className?: string;
 }
 
@@ -74,6 +82,8 @@ export function StageCanvas({
   liveCaptionPosition = 'bottom',
   liveCaptionIsInterim = false,
   liveCaptionScale = 1,
+  liveLogoUrl = null,
+  liveLogoOverlay = null,
   className = '',
 }: StageCanvasProps) {
   const typo: StageTypographySettings = {
@@ -135,7 +145,7 @@ export function StageCanvas({
     if (blackout || clearTextOnly || lowerThirdMode || slide.customLayout) return;
 
     if (typo.fontSizeMode === 'custom') {
-      const target = Math.max(9, Math.round(clamp(typo.customFontSizePx, 28, 180) * scale));
+      const target = Math.max(9, Math.round(clamp(typo.customFontSizePx, 28, 220) * scale));
       setFittedPx(target);
       if (textRef.current) textRef.current.style.fontSize = `${target}px`;
       return;
@@ -149,10 +159,10 @@ export function StageCanvas({
     const availW = fitEl.clientWidth;
     if (availH < 24 || availW < 40) return;
 
-    const userScale = clamp(typo.fontSizeScale || 1.0, 0.55, 1.85);
+    const userScale = clamp(typo.fontSizeScale || 1.0, 0.55, 2.2);
     const hasSecondary = Boolean(slide.secondaryBody);
-    const maxAt1080 = hasSecondary ? 104 : 148;
-    const minPx = Math.max(8, Math.floor(24 * scale));
+    const maxAt1080 = hasSecondary ? 116 : 168;
+    const minPx = Math.max(9, Math.floor(28 * scale));
     const maxPx = Math.max(minPx + 2, Math.floor(maxAt1080 * scale * userScale));
 
     let lo = minPx;
@@ -347,22 +357,24 @@ export function StageCanvas({
         : 'items-center text-center';
     const textColor = layout.textColor || effectiveTheme.textColor || '#F8FAFC';
     const accentColor = layout.accentColor || effectiveTheme.accentColor || '#D4A853';
-    const titlePx = Math.max(11, Math.round(clamp(layout.titleSizePx ?? 74, 24, 160) * scale));
-    const bodyPx = Math.max(9, Math.round(clamp(layout.bodySizePx ?? 40, 18, 120) * scale));
-    const kickerPx = Math.max(8, Math.round(28 * scale));
-    const footerPx = Math.max(8, Math.round(28 * scale));
+    const rawTitleSize = clamp(layout.titleSizePx ?? 108, 28, 240);
+    const rawBodySize = clamp(layout.bodySizePx ?? 60, 22, 180);
+    const titlePx = Math.max(13, Math.round(rawTitleSize * scale));
+    const bodyPx = Math.max(11, Math.round(rawBodySize * scale));
+    const kickerPx = Math.max(9, Math.round(clamp(rawTitleSize * 0.36, 34, 72) * scale));
+    const footerPx = Math.max(9, Math.round(clamp(rawBodySize * 0.62, 34, 68) * scale));
     const logoH =
       layout.logoSize === 'lg'
-        ? Math.max(22, Math.round(112 * scale))
+        ? Math.max(24, Math.round(132 * scale))
         : layout.logoSize === 'sm'
-        ? Math.max(12, Math.round(54 * scale))
-        : Math.max(16, Math.round(80 * scale));
+        ? Math.max(14, Math.round(64 * scale))
+        : Math.max(18, Math.round(96 * scale));
     const churchNamePx =
       layout.logoSize === 'lg'
-        ? Math.max(10, Math.round(34 * scale))
+        ? Math.max(11, Math.round(38 * scale))
         : layout.logoSize === 'sm'
-        ? Math.max(7, Math.round(22 * scale))
-        : Math.max(9, Math.round(28 * scale));
+        ? Math.max(8, Math.round(24 * scale))
+        : Math.max(10, Math.round(32 * scale));
     const cornerPosClass =
       layout.logoPosition === 'top-right'
         ? 'top-[4%] right-[4%] flex-row-reverse text-right'
@@ -373,10 +385,20 @@ export function StageCanvas({
         : 'top-[4%] left-[4%]';
     const safeLogoUrl = isSafeMediaUrl(layout.logoUrl) ? layout.logoUrl : undefined;
     const safePortraitUrl = isSafeMediaUrl(layout.portraitUrl) ? layout.portraitUrl : undefined;
+    // Avoid duplicating the exact same church logo when the persistent global live logo overlay is active on prepared slides
+    const globalOverlayActiveHere =
+      !blackout &&
+      isSafeMediaUrl(liveLogoUrl) &&
+      (liveLogoOverlay?.enabled ?? true) &&
+      (liveLogoOverlay?.showOnPreparedSlides ?? true);
+    const renderPerSlideLogoImg =
+      layout.showLogo &&
+      Boolean(safeLogoUrl) &&
+      !(globalOverlayActiveHere && safeLogoUrl === liveLogoUrl);
     const showBrandBadge =
       !clearTextOnly &&
       !lowerThirdMode &&
-      ((layout.showLogo && Boolean(safeLogoUrl)) ||
+      (renderPerSlideLogoImg ||
         (layout.showChurchName && Boolean(layout.churchNameText)));
     const scrim = clamp(layout.scrimOpacity ?? (isPlainPhoto ? 0 : 0.6), 0, 0.92);
     const customShadow = `0 ${Math.max(1, Math.round(3 * scale))}px ${Math.max(6, Math.round(18 * scale))}px rgba(0,0,0,0.88)`;
@@ -410,10 +432,10 @@ export function StageCanvas({
             className={`absolute z-20 flex items-center max-w-[60%] ${cornerPosClass}`}
             style={{ gap: `${Math.max(5, Math.round(18 * scale))}px` }}
           >
-            {layout.showLogo && safeLogoUrl && (
+            {renderPerSlideLogoImg && safeLogoUrl && (
               <img
                 src={safeLogoUrl}
-                alt="Church logo"
+                alt="Slide logo"
                 style={{ height: `${logoH}px`, maxWidth: `${logoH * 2.2}px` }}
                 className="object-contain shrink-0 drop-shadow-[0_2px_10px_rgba(0,0,0,0.75)]"
               />
@@ -433,7 +455,7 @@ export function StageCanvas({
           <div
             className={`relative z-10 h-full w-full flex flex-col ${overlayJustify}`}
             style={{
-              padding: `${Math.max(4, Math.round((showBrandBadge ? 96 : 64) * scale))}px ${Math.max(6, Math.round(92 * scale))}px`,
+              padding: `${Math.max(4, Math.round((showBrandBadge ? 84 : 52) * scale))}px ${Math.max(6, Math.round(70 * scale))}px`,
             }}
           >
             {isPortrait && safePortraitUrl ? (
@@ -533,7 +555,7 @@ export function StageCanvas({
                 )}
                 {slide.title && (
                   <h2
-                    className={`w-full max-w-[94%] ${customWeightClass} leading-[1.12] whitespace-pre-line break-words`}
+                    className={`w-full max-w-[96%] ${customWeightClass} leading-[1.12] whitespace-pre-line break-words`}
                     style={{ fontSize: `${titlePx}px`, color: textColor, textShadow: customShadow }}
                   >
                     {slide.title}
@@ -541,7 +563,7 @@ export function StageCanvas({
                 )}
                 {slide.body && (
                   <p
-                    className="w-full max-w-[88%] font-semibold leading-snug whitespace-pre-line break-words opacity-95"
+                    className="w-full max-w-[94%] font-semibold leading-snug whitespace-pre-line break-words opacity-95"
                     style={{ fontSize: `${bodyPx}px`, color: textColor, textShadow: customShadow }}
                   >
                     {slide.body}
@@ -956,6 +978,111 @@ export function StageCanvas({
         </>
       )}
       {captionOverlay}
+      {(() => {
+        const safeGlobalLogo = isSafeMediaUrl(liveLogoUrl) ? liveLogoUrl : null;
+        const logoCfg: LiveLogoOverlayConfig = {
+          ...DEFAULT_LIVE_LOGO_OVERLAY,
+          ...(liveLogoOverlay || {}),
+        };
+        const shouldRenderGlobalLogo =
+          !blackout &&
+          Boolean(safeGlobalLogo) &&
+          logoCfg.enabled &&
+          (!layout || logoCfg.showOnPreparedSlides);
+        if (!shouldRenderGlobalLogo || !safeGlobalLogo) return null;
+
+        const logoPx = Math.max(16, Math.round(clamp(logoCfg.sizePx, 40, 280) * scale));
+        const ox = clamp(logoCfg.offsetXPercent, 0, 25);
+        const oy = clamp(logoCfg.offsetYPercent, 0, 25);
+        const posStyle: Record<string, string | number> = {
+          opacity: clamp(logoCfg.opacity, 0.15, 1),
+        };
+        if (logoCfg.position.startsWith('top')) {
+          posStyle.top = `${oy}%`;
+        } else {
+          posStyle.bottom = `${oy}%`;
+        }
+        if (logoCfg.position.endsWith('left')) {
+          posStyle.left = `${ox}%`;
+        } else if (logoCfg.position.endsWith('right')) {
+          posStyle.right = `${ox}%`;
+        } else {
+          posStyle.left = '50%';
+          posStyle.transform = 'translateX(-50%)';
+        }
+
+        const filters: string[] = [];
+        if (logoCfg.shadow === 'soft') {
+          filters.push(
+            `drop-shadow(0 ${Math.max(1, Math.round(4 * scale))}px ${Math.max(3, Math.round(10 * scale))}px rgba(0,0,0,0.68))`
+          );
+        } else if (logoCfg.shadow === 'strong') {
+          filters.push(
+            `drop-shadow(0 ${Math.max(2, Math.round(7 * scale))}px ${Math.max(5, Math.round(20 * scale))}px rgba(0,0,0,0.92))`
+          );
+        }
+        if (logoCfg.glow !== 'none') {
+          const glowCol =
+            logoCfg.glow === 'gold'
+              ? '#F5C76B'
+              : logoCfg.glow === 'white'
+              ? '#FFFFFF'
+              : logoCfg.glowColor || '#D4A853';
+          const gi = clamp(logoCfg.glowIntensity, 0.2, 1.5);
+          const r1 = Math.max(2, Math.round(10 * gi * scale));
+          const r2 = Math.max(4, Math.round(24 * gi * scale));
+          filters.push(`drop-shadow(0 0 ${r1}px ${glowCol})`);
+          filters.push(`drop-shadow(0 0 ${r2}px ${glowCol})`);
+        }
+
+        const speed = clamp(logoCfg.animationSpeed || 1, 0.25, 3);
+        const animClass =
+          logoCfg.animation === 'rotate'
+            ? 'glory-logo-rotate'
+            : logoCfg.animation === 'spin3d'
+            ? 'glory-logo-spin3d'
+            : logoCfg.animation === 'pulse'
+            ? 'glory-logo-pulse'
+            : '';
+        const animDuration =
+          logoCfg.animation === 'rotate'
+            ? `${(10 / speed).toFixed(2)}s`
+            : logoCfg.animation === 'spin3d'
+            ? `${(7 / speed).toFixed(2)}s`
+            : logoCfg.animation === 'pulse'
+            ? `${(3.2 / speed).toFixed(2)}s`
+            : undefined;
+
+        const padPx = Math.max(3, Math.round(12 * scale));
+        const backdropClass =
+          logoCfg.backdrop === 'circle'
+            ? 'rounded-full bg-black/50 backdrop-blur-md border border-white/25'
+            : logoCfg.backdrop === 'glass'
+            ? 'rounded-xl bg-black/45 backdrop-blur-md border border-white/20'
+            : '';
+
+        return (
+          <div
+            className={`absolute z-40 pointer-events-none flex items-center justify-center ${backdropClass}`}
+            style={{
+              ...posStyle,
+              padding: logoCfg.backdrop === 'none' ? 0 : `${padPx}px`,
+            }}
+          >
+            <img
+              src={safeGlobalLogo}
+              alt="Live church logo"
+              className={`object-contain select-none ${animClass}`}
+              style={{
+                height: `${logoPx}px`,
+                maxWidth: `${Math.round(logoPx * 2.4)}px`,
+                filter: filters.length > 0 ? filters.join(' ') : undefined,
+                animationDuration: animDuration,
+              }}
+            />
+          </div>
+        );
+      })()}
     </div>
   );
 }

@@ -37,6 +37,7 @@ import { StageDisplaySettingsCard } from './StageDisplaySettingsCard.tsx';
 import { ThemeLibraryBrowser } from './ThemeLibraryBrowser.tsx';
 import { UniversalAiKeyManagerPanel } from './UniversalAiKeyManagerPanel.tsx';
 import { VoiceCueManager } from './VoiceCueManager.tsx';
+import { WorkspaceTileBoard, type WorkspaceTileConfig } from './WorkspaceTileBoard.tsx';
 
 interface SettingsViewProps {
   serviceState: ServiceState;
@@ -409,30 +410,39 @@ export function SettingsView({
     }
   }
 
-  return (
-    <div className="space-y-5">
-      {/* 1-Click In-App Desktop Auto-Updater (GitHub Releases) */}
-      <DesktopUpdaterCard />
-
-      {/* Dedicated Universal AI Providers, Encrypted API Key Manager & Health Dashboard */}
-      <UniversalAiKeyManagerPanel
-        onKeysChanged={() => {
-          void onReloadEnv();
-          void refreshEnvSummary();
-        }}
-      />
-
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-        {/* Left: Hybrid AI Provider Registry & Operating Modes */}
-        <div className="lg:col-span-7 space-y-5">
-        <section className="bg-[#12151D] border border-white/10 rounded-lg p-5 space-y-4">
-          <div className="flex items-center justify-between gap-2 border-b border-white/8 pb-3">
-            <h2 className="text-sm font-semibold text-white inline-flex items-center gap-2">
-              <Cpu className="w-4 h-4 text-[#D4A853]" />
-              Cloud-First AI Provider Registry & Operating Modes
-            </h2>
-            <span className="text-xs text-neutral-400">Modular Multi-Provider Routing</span>
-          </div>
+  const settingsTiles: WorkspaceTileConfig[] = [
+    {
+      id: 'desktop-updater',
+      title: 'Desktop Auto-Updater',
+      icon: <Download className="w-3.5 h-3.5 text-[#D4A853]" />,
+      className: 'lg:col-span-12',
+      bodyClassName: 'p-3',
+      content: <DesktopUpdaterCard />,
+    },
+    {
+      id: 'ai-key-manager',
+      title: 'Universal AI Providers & Encrypted API Key Manager',
+      icon: <Cpu className="w-3.5 h-3.5 text-[#D4A853]" />,
+      className: 'lg:col-span-12',
+      bodyClassName: 'p-3',
+      content: (
+        <UniversalAiKeyManagerPanel
+          onKeysChanged={() => {
+            void onReloadEnv();
+            void refreshEnvSummary();
+          }}
+        />
+      ),
+    },
+    {
+      id: 'provider-registry',
+      title: 'Cloud-First AI Provider Registry & Operating Modes',
+      icon: <Cpu className="w-3.5 h-3.5 text-[#D4A853]" />,
+      subtitle: 'Modular Multi-Provider Routing',
+      className: 'lg:col-span-7',
+      bodyClassName: 'p-5 space-y-4',
+      content: (
+        <>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
@@ -876,16 +886,29 @@ export function SettingsView({
               />
             </div>
           </div>
-        </section>
-
-
-        {/* Multi-Model Registry, Failover Supervisor & Projection Thresholds */}
+        </>
+      ),
+    },
+    {
+      id: 'multi-model-registry',
+      title: 'Multi-Model Registry & Failover Supervisor',
+      icon: <Cpu className="w-3.5 h-3.5 text-[#D4A853]" />,
+      className: 'lg:col-span-7',
+      bodyClassName: 'p-3',
+      content: (
         <MultiModelRegistryCard
           serviceState={serviceState}
           onUpdateSettings={onUpdateSettings}
         />
-
-        {/* Stage Output Display (HDMI Auto-Detect) & Editable Bold Full-Screen Typography */}
+      ),
+    },
+    {
+      id: 'stage-display',
+      title: 'Stage Output Display & Typography',
+      icon: <Monitor className="w-3.5 h-3.5 text-[#D4A853]" />,
+      className: 'lg:col-span-7',
+      bodyClassName: 'p-3',
+      content: (
         <StageDisplaySettingsCard
           typography={serviceState.stageTypography}
           isDesktopApp={isDesktopApp}
@@ -897,8 +920,15 @@ export function SettingsView({
           onCloseStageWindow={onCloseStageWindow}
           onRefreshDisplays={onRefreshDisplays}
         />
-
-        {/* Customizable Voice Cue Words & Automatic Functions */}
+      ),
+    },
+    {
+      id: 'voice-cue-manager',
+      title: 'Customizable Voice Cue Words & Automatic Functions',
+      icon: <Sparkles className="w-3.5 h-3.5 text-[#D4A853]" />,
+      className: 'lg:col-span-7',
+      bodyClassName: 'p-3',
+      content: (
         <VoiceCueManager
           rules={voiceCueRules}
           autoStepNavInAssisted={Boolean(serviceState.autoStepNavInAssisted)}
@@ -907,45 +937,48 @@ export function SettingsView({
           }
           onRulesChanged={onVoiceCueRulesChanged}
         />
-
-        {/* Intelligent Visual Theme Studio */}
-        <section className="bg-[#12151D] border border-white/10 rounded-lg p-5 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="text-sm font-semibold text-white inline-flex items-center gap-2">
-              <Palette className="w-4 h-4 text-[#D4A853]" />
-              Stage Visual Themes & AI Backdrop Composer
-            </h3>
-            <div className="flex flex-wrap items-center gap-2">
-              <input
-                ref={themeUploadRef}
-                type="file"
-                accept="image/png,image/jpeg,image/webp,image/gif,video/mp4,video/webm"
-                className="hidden"
-                onChange={(e) => {
-                  const f = e.target.files?.[0];
-                  e.target.value = '';
-                  if (f) void handleUploadThemeFromPc(f);
-                }}
-              />
-              <button
-                type="button"
-                disabled={uploadingTheme}
-                onClick={() => themeUploadRef.current?.click()}
-                className="px-3 py-1.5 rounded bg-white/10 hover:bg-white/15 border border-white/10 text-xs font-medium text-white inline-flex items-center gap-1.5 disabled:opacity-60"
-              >
-                <Upload className="w-3.5 h-3.5 text-[#D4A853]" />
-                {uploadingTheme ? 'Uploading…' : 'Upload Image / GIF / Video'}
-              </button>
-              <button
-                type="button"
-                onClick={() => onOpenStageWindow()}
-                className="px-3 py-1.5 rounded bg-white/10 hover:bg-white/15 text-xs font-medium text-white inline-flex items-center gap-1.5"
-              >
-                <Monitor className="w-3.5 h-3.5" />
-                Launch Fullscreen Stage Display
-              </button>
-            </div>
-          </div>
+      ),
+    },
+    {
+      id: 'visual-theme-studio',
+      title: 'Stage Visual Themes & AI Backdrop Composer',
+      icon: <Palette className="w-3.5 h-3.5 text-[#D4A853]" />,
+      className: 'lg:col-span-12',
+      bodyClassName: 'p-5 space-y-4',
+      headerActions: (
+        <div className="flex flex-wrap items-center gap-2">
+          <input
+            ref={themeUploadRef}
+            type="file"
+            accept="image/*,video/*"
+            className="hidden"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              e.target.value = '';
+              if (f) void handleUploadThemeFromPc(f);
+            }}
+          />
+          <button
+            type="button"
+            disabled={uploadingTheme}
+            onClick={() => themeUploadRef.current?.click()}
+            className="px-2.5 py-1 rounded bg-white/10 hover:bg-white/15 border border-white/10 text-[11px] font-medium text-white inline-flex items-center gap-1.5 disabled:opacity-60"
+          >
+            <Upload className="w-3 h-3 text-[#D4A853]" />
+            {uploadingTheme ? 'Uploading…' : 'Upload Image / GIF / Video'}
+          </button>
+          <button
+            type="button"
+            onClick={() => onOpenStageWindow()}
+            className="px-2.5 py-1 rounded bg-white/10 hover:bg-white/15 text-[11px] font-medium text-white inline-flex items-center gap-1.5"
+          >
+            <Monitor className="w-3 h-3" />
+            Launch Fullscreen Stage
+          </button>
+        </div>
+      ),
+      content: (
+        <>
 
           {/* Universal Sermon Theme Controls */}
           {(() => {
@@ -1101,21 +1134,21 @@ export function SettingsView({
               )}
             </div>
           )}
-        </section>
-      </div>
-
-      {/* Right: Church Pronunciation Dictionary & Adaptive Memory */}
-      <div className="lg:col-span-5 space-y-5">
-        <section className="bg-[#12151D] border border-white/10 rounded-lg p-5 space-y-4">
-          <div>
-            <h3 className="text-sm font-semibold text-white inline-flex items-center gap-2">
-              <BookA className="w-4 h-4 text-[#D4A853]" />
-              Church Vocabulary & Pronunciation Dictionary
-            </h3>
-            <p className="text-xs text-neutral-400 mt-1">
-              Improves recognition of Nigerian/African names, biblical terms, local languages (Yoruba, Hausa, Igbo, Pidgin), and church-specific expressions.
-            </p>
-          </div>
+        </>
+      ),
+    },
+    {
+      id: 'church-dictionary',
+      title: 'Church Vocabulary & Pronunciation Dictionary',
+      icon: <BookA className="w-3.5 h-3.5 text-[#D4A853]" />,
+      subtitle: `${dictionary.length} terms`,
+      className: 'lg:col-span-5',
+      bodyClassName: 'p-5 space-y-4',
+      content: (
+        <>
+          <p className="text-xs text-neutral-400">
+            Improves recognition of Nigerian/African names, biblical terms, local languages (Yoruba, Hausa, Igbo, Pidgin), and church-specific expressions.
+          </p>
 
           <form
             onSubmit={async (e) => {
@@ -1180,30 +1213,42 @@ export function SettingsView({
               </div>
             ))}
           </div>
-        </section>
-
-        <section className="bg-[#12151D] border border-white/10 rounded-lg p-5 space-y-2">
-          <h4 className="text-xs font-semibold text-white">Church Identity</h4>
-          <div className="grid grid-cols-1 gap-2">
-            <input
-              type="text"
-              defaultValue={serviceState.churchName}
-              onBlur={(e) => onUpdateSettings({ churchName: e.target.value })}
-              placeholder="Church Name"
-              className="bg-[#0B0D11] border border-white/10 rounded px-3 py-1.5 text-xs text-white"
-            />
-            <input
-              type="text"
-              defaultValue={serviceState.serviceTitle}
-              onBlur={(e) => onUpdateSettings({ serviceTitle: e.target.value })}
-              placeholder="Service Title"
-              className="bg-[#0B0D11] border border-white/10 rounded px-3 py-1.5 text-xs text-white"
-            />
-          </div>
-        </section>
-
-        <section className="bg-[#12151D] border border-[#D4A853]/30 rounded-lg p-5 space-y-2.5">
-          <h4 className="text-xs font-semibold text-white">Standalone Windows Desktop (.exe) Builder</h4>
+        </>
+      ),
+    },
+    {
+      id: 'church-identity',
+      title: 'Church Identity',
+      className: 'lg:col-span-5',
+      bodyClassName: 'p-5 space-y-2',
+      content: (
+        <div className="grid grid-cols-1 gap-2">
+          <input
+            type="text"
+            defaultValue={serviceState.churchName}
+            onBlur={(e) => onUpdateSettings({ churchName: e.target.value })}
+            placeholder="Church Name"
+            className="bg-[#0B0D11] border border-white/10 rounded px-3 py-1.5 text-xs text-white"
+          />
+          <input
+            type="text"
+            defaultValue={serviceState.serviceTitle}
+            onBlur={(e) => onUpdateSettings({ serviceTitle: e.target.value })}
+            placeholder="Service Title"
+            className="bg-[#0B0D11] border border-white/10 rounded px-3 py-1.5 text-xs text-white"
+          />
+        </div>
+      ),
+    },
+    {
+      id: 'windows-builder',
+      title: 'Standalone Windows Desktop (.exe) Builder',
+      icon: <Download className="w-3.5 h-3.5 text-[#D4A853]" />,
+      accentBorderClass: 'border-[#D4A853]/30',
+      className: 'lg:col-span-5',
+      bodyClassName: 'p-5 space-y-2.5',
+      content: (
+        <>
           <p className="text-[11px] text-neutral-400 leading-relaxed">
             Includes the full GLORYFLOW AI broadcast workspace, complete 66-book offline Bibles, offline hymnal library, cloud AI transcription &amp; failover engines, and <span className="text-neutral-200">desktop/build-windows-exe.ps1</span>. Lightweight offline models can be uploaded and assigned manually anytime inside Settings.
           </p>
@@ -1217,9 +1262,17 @@ export function SettingsView({
             {downloadingBundle ? 'Preparing Bundle…' : 'Download Windows Builder (.zip)'}
           </button>
           {bundleStatus && <p className="text-[11px] text-[#D4A853]">{bundleStatus}</p>}
-        </section>
-      </div>
-      </div>
-    </div>
+        </>
+      ),
+    },
+  ];
+
+  return (
+    <WorkspaceTileBoard
+      boardId="settings-main"
+      tiles={settingsTiles}
+      gridClassName="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start"
+      boardLabel="Settings"
+    />
   );
 }
