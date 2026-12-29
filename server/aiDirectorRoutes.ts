@@ -284,11 +284,11 @@ interface ModeDetectionPolicy {
 
 /**
  * Mode-Gated Auto-Detection & Screen Lock Policy:
- * - Sermon Mode: full Bible detection (references, verbatim quotes, paraphrases, and stories).
- * - Hymn / Song Mode: explicit references & high-confidence verbatim quotes ONLY (no paraphrases/stories/radar),
- *   plus hymn/song detection & live singing verse tracking. Display stays locked on the active hymn.
- * - All Other Modes (Prepared Slides, Announcements, Prayer, Choir, Welcome): explicit references & high-confidence
- *   verbatim quotes ONLY. Paraphrases, stories, and radar are completely disabled to prevent accidental overrides.
+ * - Sermon Mode (Scripture Reading & Main Sermon): full Bible auto-detection
+ *   (explicit references, verbatim quotes, >=80% paraphrases, biblical stories, radar, and reading continuations).
+ * - Outside Sermon Mode (Prayer, Worship/Song, Hymnals, Choir, Announcements, Welcome, Offering, Prepared Slides, etc.):
+ *   STRICTLY EXPLICIT SCRIPTURE REFERENCES ONLY! Verbatim Bible quotations, paraphrases, stories, radar,
+ *   and reading continuations are NEVER auto-displayed or pushed to Live/Preview outside Sermon Mode.
  */
 function getModeDetectionPolicy(s: ServiceState): ModeDetectionPolicy {
   const sermonModeActive = computeSermonModeActive(s);
@@ -301,11 +301,15 @@ function getModeDetectionPolicy(s: ServiceState): ModeDetectionPolicy {
     liveType === 'lyric' ||
     Boolean(s.singingDetected);
   const isPreparedOrOtherSlide =
-    liveType === 'prepared' || liveType === 'announcement' || liveType === 'welcome';
+    liveType === 'prepared' || liveType === 'announcement';
   const isOtherLockedMode = mode === 'prayer' || mode === 'announcements';
+  const isExplicitSermon = s.sermonModeManual === 'on' || mode === 'sermon';
 
   const allowParaphraseAndStory =
-    sermonModeActive && !isHymnOrSongMode && !isPreparedOrOtherSlide && !isOtherLockedMode;
+    sermonModeActive &&
+    !isHymnOrSongMode &&
+    !isOtherLockedMode &&
+    (isExplicitSermon || !isPreparedOrOtherSlide);
   const isScreenProtected = isHymnOrSongMode || isPreparedOrOtherSlide || isOtherLockedMode;
 
   return {
@@ -394,10 +398,13 @@ function shouldAutoProjectBibleQuote(
   matches: Array<{ score: number; matchedKeywords: number; matchType: string; textualSimilarity?: number }>,
   opts: { sermonModeActive: boolean; threshold?: number }
 ): boolean {
+  // STRICT MODE GATE: Verbatim Bible quotes and paraphrases NEVER auto-display outside Sermon Mode
+  // (e.g. during Prayer, Worship, Hymns, Announcements). Outside Sermon Mode, ONLY explicit references display.
+  if (!opts.sermonModeActive) return false;
   const top = matches[0];
   if (!top) return false;
   const sim = typeof top.textualSimilarity === 'number' ? top.textualSimilarity : top.score;
-  // Section 5.2 — 80% Automatic Broadcast Routing Rule:
+  // Section 5.2 — 80% Automatic Broadcast Routing Rule (Sermon Mode only):
   // Any verified match >= 80% (or operator threshold >= 80%) qualifies for auto-broadcast;
   // anything < 80% stays strictly in the Suggestions Panel sorted by score!
   const threshold = Math.max(0.8, opts.threshold ?? PARAPHRASE_AUTO_THRESHOLD);
@@ -5013,10 +5020,23 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
         if (inferredFromRefLine) {
           verifiedScriptureSlide.inferredTranslation = inferredFromRefLine;
         }
+        const inProtectedNonSermonStage = [
+          'Opening prayer',
+          'Intercessory prayer',
+          'Altar call',
+          'Announcements',
+          'Offering',
+          'Benediction',
+          'Choir ministration',
+          'Congregational hymns',
+          'High-energy praise',
+          'Slow worship',
+        ].includes(store.serviceState.currentStage);
         if (
           store.serviceState.autoModeSwitchingEnabled !== false &&
           (store.serviceState.activeListeningMode === 'song' ||
             store.serviceState.activeListeningMode === 'auto') &&
+          !inProtectedNonSermonStage &&
           store.serviceState.autoModeReason !== 'Selected by operator' &&
           !store.serviceState.singingDetected
         ) {
@@ -5217,10 +5237,12 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
       }
     }
 
-    // 2b. Active-Passage Continuation Detector: when the preacher is reading aloud from an active scripture
-    // anchor (e.g. Hebrews 11:1 -> 11:2, Romans 15:8 -> 15:9, 2 Cor 1:19 -> 1:20) and continues into the next
-    // verse without repeating the reference, detect the verbatim/paraphrased continuation immediately!
+    // 2b. Active-Passage Continuation Detector (STRICTLY Sermon Mode ONLY):
+    // When the preacher is reading aloud from an active scripture anchor and continues into the next verse
+    // without repeating the reference, detect the continuation immediately during Sermon Mode.
+    const modePolicy = getModeDetectionPolicy(store.serviceState);
     if (
+      modePolicy.allowParaphraseAndStory &&
       !parsedRef &&
       !verifiedScriptureSlide &&
       !activeSongAction &&
@@ -5285,9 +5307,9 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
     }
 
     // 3. Agent 2: Mode-Gated Verbatim/Paraphrase/Story Detector + Screen Lock Guard
-    // - Sermon Mode: full detection (references, verbatim quotes, paraphrases, and stories)
-    // - Hymn / Song & All Other Modes (Slides, Prayer, Choir, Announcements): explicit refs & verbatim quotes ONLY!
-    const modePolicy = getModeDetectionPolicy(store.serviceState);
+    // - Sermon Mode: full detection (references, verbatim quotes, >=80% paraphrases, stories, radar)
+    // - Outside Sermon Mode (Prayer, Worship, Hymns, Slides, Choir, Announcements, etc.):
+    //   EXPLICIT SCRIPTURE REFERENCES ONLY — quotes, paraphrases, stories, and radar are strictly disabled!
     const blockedByHighConfWorship =
       Boolean(spokenHymn) ||
       (Boolean(activeSongAction) &&
@@ -5295,6 +5317,7 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
         Number(activeSongAction?.confidence || 0) >= 0.88);
     let suggestedVerseCount = 0;
     if (
+      modePolicy.allowParaphraseAndStory &&
       !parsedRef &&
       !verifiedScriptureSlide &&
       !isRelativeScriptureNav &&
@@ -5323,16 +5346,6 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
             strongQuoteMatches = windowMatches;
           }
         }
-      }
-
-      // STRICT MODE GATE: outside Sermon Mode (Hymn/Song, Slides, Prayer, Choir, Announcements),
-      // keep ONLY verified verbatim quotes and drop all paraphrases completely!
-      if (!modePolicy.allowParaphraseAndStory) {
-        strongQuoteMatches = strongQuoteMatches.filter(
-          (m) =>
-            m.matchType === 'verbatim_quote' &&
-            (m.textualSimilarity ?? m.score) >= (modePolicy.isScreenProtected ? 0.76 : 0.72)
-        );
       }
 
       const excludeRefs = new Set(
@@ -5494,18 +5507,14 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
           const sermonModeActive = computeSermonModeActive(store.serviceState);
           store.serviceState.sermonModeActive = sermonModeActive;
 
-          // Section 5.2 — 80% Automatic Broadcast Routing Rule + Noise & Screen Lock Guard:
-          // Outside Sermon Mode (active hymn or prepared slide), require higher confidence (>= 86%)
-          // verbatim quote before interrupting the display!
-          const effectiveAutoThreshold = modePolicy.isScreenProtected
-            ? Math.max(effectiveThreshold, modePolicy.verbatimInterruptMinScore)
-            : effectiveThreshold;
+          // Section 5.2 — 80% Automatic Broadcast Routing Rule (STRICTLY Sermon Mode ONLY)
           const meets80Rule =
+            sermonModeActive &&
+            modePolicy.allowParaphraseAndStory &&
             strongQuoteMatches.length > 0 &&
-            (modePolicy.allowParaphraseAndStory || strongQuoteMatches[0].matchType === 'verbatim_quote') &&
             shouldAutoProjectBibleQuote(strongQuoteMatches, {
               sermonModeActive,
-              threshold: effectiveAutoThreshold,
+              threshold: effectiveThreshold,
             });
           const canAutoBroadcast =
             store.serviceState.autonomyMode === 'autonomous' &&
@@ -5961,15 +5970,10 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
           changed = true;
         }
       } else if (!explicitHymnal) {
-        // 3. Mode-Gated Bible quotation / paraphrase candidate detection
+        // 3. Mode-Gated Bible quotation / paraphrase candidate detection (STRICTLY Sermon Mode ONLY;
+        // outside Sermon Mode such as Prayer/Worship/Announcements, ONLY explicit references display!)
         const interimPolicy = getModeDetectionPolicy(store.serviceState);
-        const quoteMatches = interimPolicy.allowParaphraseAndStory
-          ? interimQuotes
-          : interimQuotes.filter(
-              (m) =>
-                m.matchType === 'verbatim_quote' &&
-                (m.textualSimilarity ?? m.score) >= (interimPolicy.isScreenProtected ? 0.78 : 0.72)
-            );
+        const quoteMatches = interimPolicy.allowParaphraseAndStory ? interimQuotes : [];
         if (quoteMatches.length > 0) {
           const top = quoteMatches[0];
           const sig = `quote:${top.book}:${top.chapter}:${top.verse}`;
@@ -6270,9 +6274,14 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
     }
 
     const safetyPolicy = getModeDetectionPolicy(store.serviceState);
+    // STRICT MODE GATE: outside Sermon Mode (Prayer, Worship, Hymns, Announcements, etc.),
+    // ONLY explicit scripture references (Step 1 above) are detected/displayed.
+    if (!safetyPolicy.allowParaphraseAndStory) {
+      return false;
+    }
 
     // 2. Check biblical story / parable cue across rolling window (ONLY in Sermon Mode)
-    const storyCue = safetyPolicy.allowParaphraseAndStory ? matchBiblicalStoryCue(rollingWindow) : null;
+    const storyCue = matchBiblicalStoryCue(rollingWindow);
     if (storyCue) {
       const storySlide = await buildScriptureSlideAsync(
         storyCue.book,
@@ -6301,17 +6310,10 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
       }
     }
 
-    // 3. Check rolling quote / paraphrase match (strictly verbatim-only outside Sermon Mode)
-    const rawQuoteHits = bibleStore.findPossibleVersesFromQuote(rollingWindow, primaryTrans, 3, {
+    // 3. Check rolling quote / paraphrase match (STRICTLY Sermon Mode ONLY)
+    const quoteHits = bibleStore.findPossibleVersesFromQuote(rollingWindow, primaryTrans, 3, {
       strictLiveMode: true,
     });
-    const quoteHits = safetyPolicy.allowParaphraseAndStory
-      ? rawQuoteHits
-      : rawQuoteHits.filter(
-          (m) =>
-            m.matchType === 'verbatim_quote' &&
-            (m.textualSimilarity ?? m.score) >= (safetyPolicy.isScreenProtected ? 0.78 : 0.72)
-        );
     if (quoteHits.length > 0) {
       let updated = false;
       for (let i = quoteHits.length - 1; i >= 0; i--) {
@@ -6334,6 +6336,7 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
           if (!manualOverrideBlocking) store.serviceState.previewSlide = s;
           const sermonModeActive = computeSermonModeActive(store.serviceState);
           if (
+            sermonModeActive &&
             store.serviceState.autonomyMode === 'autonomous' &&
             !manualOverrideBlocking &&
             shouldAutoProjectBibleQuote(quoteHits, {
@@ -6846,7 +6849,10 @@ Latest Utterance (${activeChannel}):
         const isStory = ref.matchCategory === 'biblical_story';
         const isVerbatim = ref.matchCategory === 'verbatim_quote';
         const isParaphrase = ref.matchCategory === 'paraphrase' || (Boolean(ref.isImplicitQuote) && !isVerbatim && !isStory);
-        const blockedByModeGate = !deepPolicy.allowParaphraseAndStory && (isStory || isParaphrase);
+        const isImplicit = Boolean(ref.isImplicitQuote) || isStory || isParaphrase || isVerbatim;
+        // STRICT MODE GATE: outside Sermon Mode (Prayer, Worship, Hymns, Announcements, etc.),
+        // block ALL non-reference matches (verbatim quotes, paraphrases, stories) — ONLY explicit references display!
+        const blockedByModeGate = !deepPolicy.allowParaphraseAndStory && isImplicit;
         const targetTrans = ref.translation || getPrimaryTranslation();
         const slide = blockedByModeGate
           ? null
@@ -6858,8 +6864,6 @@ Latest Utterance (${activeChannel}):
               getDualTranslation()
             );
         if (slide) {
-          const isImplicit = Boolean(ref.isImplicitQuote) || isStory || ref.matchCategory === 'paraphrase';
-
           if (isImplicit) {
             const lexicalSim = Math.max(
               bibleStore.computeVerseSimilarity(text, ref.book, ref.chapter, ref.verse, targetTrans),
@@ -6908,6 +6912,8 @@ Latest Utterance (${activeChannel}):
                 : PARAPHRASE_AUTO_THRESHOLD
             );
             const canAutoLive =
+              deepPolicy.sermonModeActive &&
+              deepPolicy.allowParaphraseAndStory &&
               store.serviceState.autonomyMode === 'autonomous' &&
               !manualOverrideBlocking &&
               effectiveScore >= threshold;
@@ -6955,7 +6961,8 @@ Latest Utterance (${activeChannel}):
           const isSugStory = sug.matchCategory === 'biblical_story';
           const isSugVerbatim = sug.matchCategory === 'verbatim_quote';
           const isSugRef = sug.matchCategory === 'reference';
-          if (!deepPolicy.allowParaphraseAndStory && !isSugVerbatim && !isSugRef) continue;
+          // Outside Sermon Mode, drop ALL non-reference suggestions (quotes, paraphrases, stories)
+          if (!deepPolicy.allowParaphraseAndStory && !isSugRef) continue;
           const targetTrans = sug.translation || getPrimaryTranslation();
           const sugSlide = await buildScriptureSlideAsync(
             sug.book,
@@ -7491,36 +7498,45 @@ Latest Utterance (${activeChannel}):
       } else if (analysis.scriptureReference && !verifiedScriptureSlide) {
         // Verify AI-detected implicit or explicit scripture STRICTLY against verified BibleStore / bible-api
         const ref = analysis.scriptureReference;
-        const targetTrans = ref.translation || getPrimaryTranslation();
-        const slide = await buildScriptureSlideAsync(
-          ref.book,
-          ref.chapter,
-          ref.verse,
-          targetTrans,
-          getDualTranslation()
-        );
-        if (slide) {
-          if (ref.isImplicitQuote) {
-            const sim = bibleStore.computeVerseSimilarity(text, ref.book, ref.chapter, ref.verse, targetTrans);
-            slide.scriptureMatchKind = 'paraphrase';
-            slide.similarityScore = sim;
-            slide.confidence = sim;
-          } else {
-            slide.scriptureMatchKind = 'reference';
-            slide.similarityScore = 1.0;
-            slide.confidence = 0.96;
-          }
-          engine.applySlideToPreviewOrLive(
-            slide,
-            !ref.isImplicitQuote && store.serviceState.autonomyMode === 'autonomous'
+        const syncPolicy = getModeDetectionPolicy(store.serviceState);
+        const isImplicit =
+          Boolean(ref.isImplicitQuote) ||
+          ref.matchCategory === 'verbatim_quote' ||
+          ref.matchCategory === 'paraphrase' ||
+          ref.matchCategory === 'biblical_story';
+        // Outside Sermon Mode, ONLY explicit scripture references are displayed
+        if (!isImplicit || syncPolicy.allowParaphraseAndStory) {
+          const targetTrans = ref.translation || getPrimaryTranslation();
+          const slide = await buildScriptureSlideAsync(
+            ref.book,
+            ref.chapter,
+            ref.verse,
+            targetTrans,
+            getDualTranslation()
           );
-          store.sermon.scriptureIndex.unshift({
-            reference: slide.title,
-            translation: targetTrans,
-            context: text.slice(0, 90),
-            timestamp,
-          });
-          entry.detectedIntent = entry.detectedIntent || `Scripture: ${slide.title}`;
+          if (slide) {
+            if (isImplicit) {
+              const sim = bibleStore.computeVerseSimilarity(text, ref.book, ref.chapter, ref.verse, targetTrans);
+              slide.scriptureMatchKind = ref.matchCategory === 'verbatim_quote' ? 'verbatim_quote' : 'paraphrase';
+              slide.similarityScore = sim;
+              slide.confidence = sim;
+            } else {
+              slide.scriptureMatchKind = 'reference';
+              slide.similarityScore = 1.0;
+              slide.confidence = 0.96;
+            }
+            engine.applySlideToPreviewOrLive(
+              slide,
+              !isImplicit && store.serviceState.autonomyMode === 'autonomous'
+            );
+            store.sermon.scriptureIndex.unshift({
+              reference: slide.title,
+              translation: targetTrans,
+              context: text.slice(0, 90),
+              timestamp,
+            });
+            entry.detectedIntent = entry.detectedIntent || `Scripture: ${slide.title}`;
+          }
         }
       }
 

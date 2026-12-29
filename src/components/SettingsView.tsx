@@ -862,7 +862,7 @@ export function SettingsView({
           {/* Faithful Quotation Timing Controls */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-white/8">
             <label className="flex items-center justify-between gap-2 text-xs text-neutral-200 cursor-pointer">
-              <span>Auto-project high-confidence verbatim quotes</span>
+              <span>Auto-project verbatim quotes (Sermon Mode only)</span>
               <input
                 type="checkbox"
                 checked={serviceState.autoProjectVerbatimQuotes}

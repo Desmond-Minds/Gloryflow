@@ -2249,14 +2249,12 @@ export default function App() {
           <span aria-hidden="true">·</span>
           <span className="text-[#D4A853] font-medium">{serviceState.currentStage}</span>
           {isListening && activeTab !== 'director' && (
-            <div className="ml-1 inline-flex flex-wrap items-center gap-2 rounded border border-emerald-500/35 bg-emerald-950/35 px-2.5 py-1 text-[11px] text-emerald-200">
+            <div className="ml-1 inline-flex flex-nowrap items-center gap-2 rounded border border-emerald-500/35 bg-emerald-950/35 px-2.5 py-1 text-[11px] text-emerald-200 whitespace-nowrap">
               <Mic className="w-3 h-3 text-emerald-400 shrink-0" />
-              <span className="font-semibold">Auto-Listen active</span>
-              {liveInterim?.text && (
-                <span className="max-w-[240px] truncate text-emerald-100/80 italic">
-                  “{liveInterim.text}”
-                </span>
-              )}
+              <span className="font-semibold shrink-0">Auto-Listen active</span>
+              <span className="w-[180px] sm:w-[220px] truncate text-emerald-100/80 italic inline-block shrink-0">
+                {liveInterim?.text ? `“${liveInterim.text}”` : 'Listening…'}
+              </span>
               <button
                 type="button"
                 onClick={() => setActiveTab('director')}

@@ -287,6 +287,19 @@ export function DirectorWorkspace({
     }
   }, [serviceState.primaryTranslation]);
 
+  const liveTranscriptBarScrollRef = useRef<HTMLDivElement | null>(null);
+  const latestTranscriptText =
+    liveInterim?.text ||
+    transcripts[transcripts.length - 1]?.text ||
+    'Listening live… speak clearly to see words appear instantly.';
+
+  useEffect(() => {
+    const el = liveTranscriptBarScrollRef.current;
+    if (el) {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, [latestTranscriptText]);
+
   useEffect(() => {
     onListeningStateChange?.(isListening);
   }, [isListening, onListeningStateChange]);
@@ -912,8 +925,8 @@ export function DirectorWorkspace({
             </div>
             <span className="text-neutral-400">
               {serviceState.sermonModeActive
-                ? 'Sermon insights & ≥80% paraphrases active · Announcements muted'
-                : 'Smart announcements active · Sermon key points & summaries off'}
+                ? 'Sermon insights, quotes & ≥80% paraphrases active · Announcements muted'
+                : 'Explicit Bible references only (quotes & paraphrases off) · Smart announcements active'}
             </span>
           </div>
 
@@ -1180,14 +1193,14 @@ export function DirectorWorkspace({
       subtitle: isListening || liveInterim ? 'Live Stream' : `${transcripts.length} lines`,
       className: 'lg:col-span-6',
       content: (
-        <div className="max-h-[220px] overflow-y-auto divide-y divide-white/8 pr-1">
+        <div className="h-[220px] overflow-y-auto divide-y divide-white/8 pr-1 [overflow-anchor:none]">
           {liveInterim && (
             <div className="py-2 space-y-0.5 bg-[#D4A853]/10 -mx-1.5 px-1.5 rounded">
               <div className="flex justify-between text-[10px] text-emerald-400 font-semibold">
                 <span>{liveInterim.channel} · Hearing Live</span>
                 <span className="font-mono-tabular">NOW</span>
               </div>
-              <p className="text-xs text-[#F7DF9C]">{liveInterim.text}</p>
+              <p className="text-xs text-[#F7DF9C] break-words">{liveInterim.text}</p>
             </div>
           )}
           {transcripts.length === 0 && !liveInterim ? (
@@ -1207,9 +1220,9 @@ export function DirectorWorkspace({
                     })}
                   </span>
                 </div>
-                <p className="text-xs text-neutral-200">{tr.text}</p>
+                <p className="text-xs text-neutral-200 break-words">{tr.text}</p>
                 {tr.detectedIntent && (
-                  <p className="text-[11px] text-[#D4A853]">{tr.detectedIntent}</p>
+                  <p className="text-[11px] text-[#D4A853] break-words">{tr.detectedIntent}</p>
                 )}
               </div>
             ))
@@ -1256,7 +1269,7 @@ export function DirectorWorkspace({
 
         if (inSermonQueueMode) {
           return (
-            <div className="max-h-[220px] overflow-y-auto divide-y divide-white/8 pr-1">
+            <div className="h-[220px] overflow-y-auto divide-y divide-white/8 pr-1 [overflow-anchor:none]">
               {hasLiveSummary && (
                 <div className="pb-2.5 space-y-1">
                   <span className="text-[10px] font-semibold text-emerald-400">
@@ -1336,7 +1349,7 @@ export function DirectorWorkspace({
         }
 
         return (
-          <div className="max-h-[220px] overflow-y-auto divide-y divide-white/8 pr-1">
+          <div className="h-[220px] overflow-y-auto divide-y divide-white/8 pr-1 [overflow-anchor:none]">
             {activeAnnouncements.length === 0 ? (
               <p className="text-[11px] text-neutral-500 py-2">
                 Listening for spoken notices (&ldquo;please take note,&rdquo; &ldquo;this coming,&rdquo; meetings, dates, venues). Structured announcement cards and summary recaps appear here outside Sermon Mode.
@@ -3142,14 +3155,19 @@ export function DirectorWorkspace({
       )}
 
       {(isListening || liveInterim) && (
-        <div className="bg-[#12151D] border border-emerald-500/30 rounded-lg px-4 py-2 flex items-center gap-3 text-xs">
-          <span className="inline-flex items-center gap-1.5 font-bold uppercase tracking-wider text-emerald-400 shrink-0">
+        <div className="bg-[#12151D] border border-emerald-500/30 rounded-lg px-4 h-[52px] flex items-center gap-3 text-xs overflow-hidden shrink-0">
+          <span className="inline-flex items-center gap-1.5 font-bold uppercase tracking-wider text-emerald-400 shrink-0 whitespace-nowrap">
             <Mic className="w-3 h-3" />
             Live Transcript ({liveInterim?.channel || serviceState.activeChannel})
           </span>
-          <p className="text-[#F4F5F7] flex-1 min-w-0 leading-relaxed">
-            {liveInterim?.text || transcripts[transcripts.length - 1]?.text || 'Listening live… speak clearly to see words appear instantly.'}
-          </p>
+          <div
+            ref={liveTranscriptBarScrollRef}
+            className="flex-1 min-w-0 h-full overflow-y-auto py-1.5 flex items-start [overflow-anchor:none]"
+          >
+            <p className="text-[#F4F5F7] leading-snug break-words w-full my-auto">
+              {latestTranscriptText}
+            </p>
+          </div>
         </div>
       )}
 
