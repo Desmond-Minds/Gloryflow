@@ -278,6 +278,7 @@ export type SlideType =
   | 'key_point'
   | 'announcement'
   | 'sermon_recap'
+  | 'sermon_overview'
   | 'lower_third'
   | 'prepared';
 
@@ -439,6 +440,10 @@ export interface AnnouncementItem {
   uncertainFields?: string[];
   elapsedFormatted?: string;
   scheduledFor?: string | null;
+  contactName?: string;
+  phoneNumber?: string;
+  accountDetails?: string;
+  emailAddress?: string;
   status: 'detected' | 'approved' | 'projected' | 'archived';
   createdAt: string;
 }

@@ -132,10 +132,13 @@ import {
   tryHuggingFaceSummary,
 } from './openSourceAi.ts';
 import {
+  buildChurchWelcomeSlide,
   buildScriptureSlide,
   buildScriptureSlideAsync,
   buildSongSectionSlide,
   computeSermonModeActive,
+  getKeyPointIntervalMs,
+  isKeyPointIntervalElapsed,
   ServiceContextEngine,
   themeIdForStage,
 } from './contextEngine.ts';
@@ -444,6 +447,9 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
   };
   let lastAutoServicePresetAtMs = 0;
   let lastAutoServicePresetKey = '';
+  let lastTranscriptActivityAtMs = Date.now();
+  let nextWelcomeLullAtMs = Date.now() + (240_000 + Math.floor(Math.random() * 240_000));
+  let lastSermonOverviewAutoAtMs = 0;
 
   // Bootstrap Saved Transcript Archive from any existing session lines on first startup
   transcriptArchiveStore.seedFromExistingTranscriptsIfEmpty(engine.getStore().transcripts, {
@@ -466,7 +472,12 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
     let newestAutoStageCandidate: ProjectionSlide | null = null;
     let changedAnything = false;
 
-    // Strict Mode Separation: Sermon summary, key points & punchlines ONLY during Sermon Mode
+    const nowMs = Date.now();
+    const kpIntervalReady = inSermonMode && !store.serviceState.singingDetected && isKeyPointIntervalElapsed(store.serviceState, nowMs);
+
+    // Strict Mode Separation + Interval Lock:
+    // Sermon summary metadata updates in Sermon Mode; key points, punchlines & recap slide generation
+    // strictly respect BOTH Sermon Mode AND the configured X-minute key-point cooldown.
     if (inSermonMode) {
       if (analysis.summary && analysis.lineCountAnalyzed > 0) {
         const prevSummary = (store.sermon.liveSummary || '').trim();
@@ -484,7 +495,7 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
           store.sermon.liveSummary = nextSummary;
           changedAnything = true;
         }
-        if (analysis.lineCountAnalyzed >= 2 && nextSummary.length >= 24) {
+        if (kpIntervalReady && analysis.lineCountAnalyzed >= 2 && nextSummary.length >= 24) {
           const recapSlide: ProjectionSlide = {
             id: `slide-ai-recap-${analysis.lineCountAnalyzed}-${Date.now()}`,
             type: 'sermon_recap',
@@ -507,8 +518,8 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
         store.sermon.centralTheme = analysis.centralTheme;
       }
 
-      // Push freshly distilled AI Key Points into BOTH Director's Key Points panel (sermon.quotes + keyTakeaways) AND Suggestions!
-      if (analysis.keyPoints.length > 0) {
+      // Push freshly distilled AI Key Points ONLY when the X-minute interval has elapsed
+      if (kpIntervalReady && analysis.keyPoints.length > 0) {
         const existingQuoteTexts = store.sermon.quotes.map((q) => q.text);
         for (const kp of [...analysis.keyPoints].reverse()) {
           const clean = kp.trim();
@@ -558,7 +569,7 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
         }
       }
 
-      // Store Agent 3's Running Summary & Pastor's Punchlines (exact quote + [HH:MM:SS] + caption)
+      // Store Agent 3's Running Summary & Pastor's Punchlines (strictly inside Sermon Mode + interval guard)
       if (analysis.summary && analysis.lineCountAnalyzed > 0) {
         const cleanedRunning = analysis.summary
           .trim()
@@ -572,7 +583,7 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
           : '';
       }
 
-      if (analysis.punchlines && analysis.punchlines.length > 0) {
+      if (kpIntervalReady && analysis.punchlines && analysis.punchlines.length > 0) {
         if (!Array.isArray(store.sermon.punchlines)) store.sermon.punchlines = [];
         const existingPunchTexts = store.sermon.punchlines.map((p) => p.exactQuote);
         for (const pl of analysis.punchlines) {
@@ -597,8 +608,8 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
       intervalMin > 0 ? new Date(Date.now() + intervalMin * 60_000).toISOString() : null;
     agentEventBus.updateAgent('agent3_sermon', { nextRunAt: store.sermon.nextAgent3RunAt });
 
-    // Strict Mode Separation: Zero announcement callouts or drafts while Sermon Mode is active
-    if (!inSermonMode && analysis.draftedAnnouncements.length > 0) {
+    // Global Announcement Detection (Mode-Independent): active across Sermon, Prayer, Hymn, Worship & Announcements
+    if (analysis.draftedAnnouncements.length > 0) {
       const existingCheck = store.announcements.flatMap((a) => [
         a.title,
         a.summary,
@@ -612,16 +623,11 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
         const annSlide = buildAnnouncementCardSlide(
           ann,
           store.serviceState.churchName,
-          ann.isImplicit ? 'Agent 3 Contextual Announcement' : 'Church Announcement AI'
+          ann.isImplicit ? 'Smart Announcement' : 'Church Announcement AI'
         );
         engine.enqueueSuggestion(annSlide);
-        const annPolicy = store.serviceState.announcementPolicy || 'approval_required';
-        if (
-          (annPolicy === 'approved_auto_project' && ann.status === 'approved') ||
-          store.serviceState.activeListeningMode === 'announcements'
-        ) {
-          newestAutoStageCandidate = annSlide;
-        }
+        store.serviceState.previewSlide = annSlide;
+        newestAutoStageCandidate = annSlide;
         changedAnything = true;
       }
       if (store.announcements.length > 40) {
@@ -634,29 +640,49 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
       opts.allowAutoStage !== false &&
       store.serviceState.autonomyMode === 'autonomous' &&
       !store.serviceState.displayFrozen &&
-      !store.serviceState.activeHymnLocked &&
-      !store.serviceState.singingDetected &&
       (candidateIsAnnouncement
-        ? !inSermonMode && store.serviceState.autoBroadcastAnnouncements !== false
+        ? store.serviceState.autoBroadcastAnnouncements !== false
         : inSermonMode &&
+          !store.serviceState.activeHymnLocked &&
+          !store.serviceState.singingDetected &&
           !store.serviceState.scriptureLocked &&
           !store.serviceState.autoScripturePaused &&
-          store.serviceState.autoKeyPointBroadcastEnabled !== false);
+          store.serviceState.autoKeyPointBroadcastEnabled !== false &&
+          isKeyPointIntervalElapsed(store.serviceState, nowMs));
 
     if (allowAutoStage && newestAutoStageCandidate) {
-      const nowMs = Date.now();
       const sig = `${newestAutoStageCandidate.type}:${newestAutoStageCandidate.body.slice(0, 80).toLowerCase()}`;
-      const scriptureQuiet = nowMs - lastLiveScriptureAtMs >= 12_000;
-      const autoStageCooldownOk = nowMs - lastAutoStagedAnalystAtMs >= 14_000;
+      const scriptureQuiet = candidateIsAnnouncement ? true : nowMs - lastLiveScriptureAtMs >= 12_000;
+      const autoStageCooldownOk = candidateIsAnnouncement
+        ? nowMs - lastAutoStagedAnalystAtMs >= 3_000
+        : isKeyPointIntervalElapsed(store.serviceState, nowMs);
       if (scriptureQuiet && autoStageCooldownOk && sig !== lastAutoStagedAnalystSig) {
         lastAutoStagedAnalystSig = sig;
         lastAutoStagedAnalystAtMs = nowMs;
-        engine.applySlideToPreviewOrLive(newestAutoStageCandidate, true);
-        if (newestAutoStageCandidate.type === 'key_point') {
-          const matchingQuote = store.sermon.quotes.find(
-            (q) => q.text.trim().toLowerCase() === newestAutoStageCandidate!.body.trim().toLowerCase()
-          );
-          if (matchingQuote) matchingQuote.status = 'projected';
+        if (candidateIsAnnouncement) {
+          engine.applySlideToPreviewOrLive(newestAutoStageCandidate, true, {
+            isManual: false,
+            keepInSuggestions: true,
+          });
+          store.serviceState.lastAnnouncementBroadcastAt = nowIso;
+        } else {
+          const { projectedLive } = engine.applySlideToPreviewOrLive(newestAutoStageCandidate, false, {
+            isManual: false,
+          });
+          if (projectedLive) {
+            const ivMs = getKeyPointIntervalMs(store.serviceState);
+            store.serviceState.lastKeyPointBroadcastAt = nowIso;
+            store.serviceState.nextKeyPointBroadcastAt = new Date(nowMs + ivMs).toISOString();
+            if (newestAutoStageCandidate.type === 'key_point') {
+              const matchingQuote = store.sermon.quotes.find(
+                (q) => q.text.trim().toLowerCase() === newestAutoStageCandidate!.body.trim().toLowerCase()
+              );
+              if (matchingQuote) {
+                matchingQuote.status = 'projected';
+                matchingQuote.broadcastedAt = nowIso;
+              }
+            }
+          }
         }
         changedAnything = true;
       }
@@ -869,20 +895,111 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
     verifiedSource = 'Live Announcement Card'
   ): ProjectionSlide {
     const detailParts = [
-      ann.dateText && ann.dateText !== 'Upcoming' ? ann.dateText : ann.dateText || '',
+      ann.dateText && ann.dateText !== 'Upcoming' ? ann.dateText : '',
       ann.timeText && ann.timeText !== 'TBA' ? ann.timeText : '',
-      ann.venue || '',
+      ann.venue && ann.venue !== 'Main Sanctuary' ? ann.venue : ann.venue || '',
     ].filter(Boolean);
+    const contactLines: string[] = [];
+    if (ann.contactName) contactLines.push(`Contact: ${ann.contactName}`);
+    if (ann.phoneNumber) contactLines.push(`Phone: ${ann.phoneNumber}`);
+    if (ann.emailAddress) contactLines.push(`Email: ${ann.emailAddress}`);
+    if (ann.accountDetails) contactLines.push(`Account: ${ann.accountDetails}`);
+
+    const baseBody = (ann.draftCopy || ann.summary || '').trim();
+    const bodyLower = baseBody.toLowerCase();
+    const missingContacts = contactLines.filter((line) => {
+      const value = line.split(':').slice(1).join(':').trim().toLowerCase();
+      return value.length > 0 && !bodyLower.includes(value);
+    });
+    const combinedBody =
+      missingContacts.length > 0
+        ? [baseBody, missingContacts.join(' · ')].filter(Boolean).join('\n')
+        : baseBody;
+
+    const subtitleParts = [
+      ...detailParts,
+      ...(ann.phoneNumber && !detailParts.some((p) => p.includes(ann.phoneNumber!)) ? [ann.phoneNumber] : []),
+      ...(ann.emailAddress && !detailParts.some((p) => p.includes(ann.emailAddress!)) ? [ann.emailAddress] : []),
+    ];
+
     return {
       id: `slide-ann-${ann.id}-${Date.now()}`,
       type: 'announcement',
       title: ann.broadcastTitle || ann.title,
-      body: ann.draftCopy || ann.summary,
-      subtitle: detailParts.join(' · ') || 'Upcoming · Main Sanctuary',
-      metadataLine: [churchName, ann.targetGroup].filter(Boolean).join(' · '),
+      body: combinedBody,
+      subtitle: subtitleParts.join(' · ') || 'Church Notice · Main Sanctuary',
+      metadataLine: [churchName, ann.contactName || ann.targetGroup].filter(Boolean).join(' · '),
       themeId: 'theme-sermon',
       verifiedSource,
       confidence: ann.confidence ?? 0.94,
+      timestamp: new Date().toISOString(),
+    };
+  }
+
+  /**
+   * Dedicated Sermon Overview Slide:
+   * - Sermon Title / Topic
+   * - Major Bible Reference(s) — CITATIONS ONLY (e.g., "John 3:16, Romans 8:28"), ZERO verse text
+   * - Name of the Preacher
+   */
+  function buildSermonOverviewSlide(
+    store: ReturnType<ServiceContextEngine['getStore']>,
+    overrides?: { title?: string; references?: string[]; speaker?: string }
+  ): ProjectionSlide {
+    const s = store.serviceState;
+    const rawRefs: string[] = [];
+    if (Array.isArray(overrides?.references) && overrides!.references.length > 0) {
+      rawRefs.push(...overrides!.references);
+    } else {
+      for (const item of store.sermon.scriptureIndex || []) {
+        if (item.reference) rawRefs.push(item.reference);
+      }
+      for (const point of store.sermon.outline || []) {
+        for (const ref of point.scriptures || []) {
+          if (ref) rawRefs.push(ref);
+        }
+      }
+      for (const quote of store.sermon.quotes || []) {
+        if (quote.associatedScripture) rawRefs.push(quote.associatedScripture);
+      }
+      if (s.activeScriptureAnchor) {
+        const a = s.activeScriptureAnchor;
+        rawRefs.push(`${a.book} ${a.chapter}:${a.verse}`);
+      }
+    }
+
+    // Deduplicate & keep strictly canonical citation strings (strip any accidental verse text)
+    const seen = new Set<string>();
+    const cleanCitations: string[] = [];
+    for (const raw of rawRefs) {
+      const normalized = String(raw || '')
+        .replace(/\s*\([^)]*\)\s*/g, ' ')
+        .replace(/["“”].*$/, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (!normalized || normalized.length > 48) continue;
+      const key = normalized.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      cleanCitations.push(normalized);
+      if (cleanCitations.length >= 6) break;
+    }
+
+    const sermonTitle =
+      (overrides?.title || store.sermon.title || store.sermon.centralTheme || 'Sunday Sermon').trim();
+    const preacherName =
+      (overrides?.speaker || store.sermon.speaker || 'Minister').trim();
+
+    return {
+      id: `slide-sermon-overview-${Date.now()}`,
+      type: 'sermon_overview',
+      title: sermonTitle,
+      body: cleanCitations.join(', '),
+      subtitle: preacherName,
+      metadataLine: s.churchName || 'Sermon Overview',
+      themeId: 'theme-sermon',
+      verifiedSource: 'Sermon Overview',
+      confidence: 1,
       timestamp: new Date().toISOString(),
     };
   }
@@ -917,16 +1034,9 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
     };
   }
 
-  function broadcastAnnouncementRecap(forceLive = true) {
+  function broadcastAnnouncementRecap(forceLive = true, isManual = false) {
     const store = engine.getStore();
     const s = store.serviceState;
-    if (computeSermonModeActive(s)) {
-      return {
-        ok: false as const,
-        status: 409,
-        error: 'Announcements are disabled while Sermon Mode is active.',
-      };
-    }
     const recapSlide = buildAnnouncementRecapSlide(store.announcements, s.churchName);
     if (!recapSlide) {
       return {
@@ -937,7 +1047,7 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
     }
     const nowIso = new Date().toISOString();
     if (forceLive) {
-      engine.applySlideToPreviewOrLive(recapSlide, true);
+      engine.applySlideToPreviewOrLive(recapSlide, true, { isManual, keepInSuggestions: true });
       notifyStageStateChanged();
     } else {
       s.previewSlide = recapSlide;
@@ -962,36 +1072,17 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
     const nowIso = new Date().toISOString();
 
     if (!wasSermon && nowSermon) {
-      // Entering Sermon Mode: guarantee ZERO announcement callouts or summary lists remain queued or displayed
-      s.queuedSuggestions = s.queuedSuggestions.filter((item) => item.type !== 'announcement');
-      if (s.previewSlide?.type === 'announcement') {
-        s.previewSlide = s.liveSlide?.type !== 'announcement'
-          ? s.liveSlide
-          : {
-              id: `slide-sermon-cover-${Date.now()}`,
-              type: 'welcome',
-              title: store.sermon.title || s.serviceTitle || 'Sermon',
-              body: store.sermon.speaker || s.churchName,
-              subtitle: s.churchName,
-              themeId: 'theme-sermon',
-              verifiedSource: 'Sermon Mode Active',
-              timestamp: nowIso,
-            };
-      }
-      if (s.liveSlide?.type === 'announcement') {
-        engine.applySlideToPreviewOrLive(
-          {
-            id: `slide-sermon-cover-${Date.now()}`,
-            type: 'welcome',
-            title: store.sermon.title || s.serviceTitle || 'Sermon',
-            body: store.sermon.speaker || s.churchName,
-            subtitle: s.churchName,
-            themeId: 'theme-sermon',
-            verifiedSource: 'Sermon Mode Active',
-            timestamp: nowIso,
-          },
-          true
-        );
+      // Entering Sermon Mode: keep announcements available globally; stage a fresh Sermon Overview suggestion
+      const overviewSlide = buildSermonOverviewSlide(store);
+      engine.enqueueSuggestion(overviewSlide);
+      if (
+        !engine.isManualLiveActive() &&
+        (s.liveSlide?.type === 'welcome' || s.liveSlide?.type === 'blank') &&
+        s.autonomyMode === 'autonomous' &&
+        !s.displayFrozen
+      ) {
+        engine.applySlideToPreviewOrLive(overviewSlide, true, { isManual: false, keepInSuggestions: true });
+        lastSermonOverviewAutoAtMs = Date.now();
         notifyStageStateChanged();
       }
       liveTickVersion++;
@@ -999,7 +1090,7 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
     }
 
     if (wasSermon && !nowSermon) {
-      // Leaving Sermon Mode: clear sermon insights from queue & automatically re-enable announcements + surface recap
+      // Leaving Sermon Mode: strictly clear sermon key points, quotes & recaps from queue
       s.queuedSuggestions = s.queuedSuggestions.filter(
         (item) => item.type !== 'key_point' && item.type !== 'quotation' && item.type !== 'sermon_recap'
       );
@@ -1012,12 +1103,13 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
           !s.displayFrozen &&
           !s.activeHymnLocked &&
           !s.singingDetected &&
+          !engine.isManualLiveActive() &&
           s.autoBroadcastAnnouncements !== false &&
           s.activeListeningMode !== 'song' &&
           s.activeListeningMode !== 'hymn' &&
           s.activeListeningMode !== 'prayer'
         ) {
-          engine.applySlideToPreviewOrLive(recapSlide, true);
+          engine.applySlideToPreviewOrLive(recapSlide, true, { isManual: false, keepInSuggestions: true });
           s.lastAnnouncementRecapAt = nowIso;
           s.lastAnnouncementBroadcastAt = nowIso;
           notifyStageStateChanged();
@@ -1063,11 +1155,19 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
     }
     const store = engine.getStore();
     const s = store.serviceState;
-    if (!computeSermonModeActive(s)) {
+    const nowMs = Date.now();
+    if (!computeSermonModeActive(s) || s.singingDetected) {
       return {
         ok: false as const,
         status: 409,
-        error: 'Key points, punchlines, and sermon summaries are enabled exclusively during Sermon Mode.',
+        error: 'Key points, preacher quotes, and punchlines are enabled exclusively during Sermon Mode.',
+      };
+    }
+    if (!opts.forceManual && !isKeyPointIntervalElapsed(s, nowMs)) {
+      return {
+        ok: false as const,
+        status: 429,
+        error: `Key point cooldown active (${s.keyPointBroadcastIntervalMin || 5} min interval).`,
       };
     }
     keyPointBroadcastInFlight = true;
@@ -1121,8 +1221,8 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
       const shouldGoLive = Boolean(opts.forceManual) || (s.keyPointBroadcastTarget !== 'suggestion' && s.autonomyMode !== 'manual');
       let projectedLive = false;
       if (shouldGoLive) {
-        engine.applySlideToPreviewOrLive(slide, true);
-        projectedLive = true;
+        const resApply = engine.applySlideToPreviewOrLive(slide, true, { isManual: Boolean(opts.forceManual) });
+        projectedLive = resApply.projectedLive;
       } else {
         engine.enqueueSuggestion(slide);
         s.previewSlide = slide;
@@ -1196,10 +1296,12 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
     if (rollingKeyPointInFlight || keyPointBroadcastInFlight) return;
     const store = engine.getStore();
     const s = store.serviceState;
-    if (s.singingDetected || !isKeyPointModeAllowed(s)) return;
-
     const nowMs = Date.now();
-    if (nowMs - lastRollingKeyPointAtMs < 75_000) return;
+    // STRICT SERMON-MODE + INTERVAL LOCK: never generate rolling key points outside Sermon Mode or before X-min cooldown elapses
+    if (s.singingDetected || !isKeyPointModeAllowed(s) || !isKeyPointIntervalElapsed(s, nowMs)) return;
+
+    const intervalMs = getKeyPointIntervalMs(s);
+    if (nowMs - lastRollingKeyPointAtMs < intervalMs) return;
 
     const finalCount = store.transcripts.length;
     if (finalCount - lastRollingKeyPointTranscriptCount < 4) return;
@@ -1285,16 +1387,9 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
     }
   }
 
-  function broadcastNextAnnouncement() {
+  function broadcastNextAnnouncement(isManual = false) {
     const store = engine.getStore();
     const s = store.serviceState;
-    if (computeSermonModeActive(s)) {
-      return {
-        ok: false as const,
-        status: 409,
-        error: 'Announcements are disabled while Sermon Mode is active.',
-      };
-    }
     const active = (store.announcements || []).filter((a) => a.status !== 'archived');
     if (active.length === 0) {
       return { ok: false as const, status: 404, error: 'No announcements available to broadcast.' };
@@ -1306,7 +1401,7 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
     target.status = 'projected';
     const nowIso = new Date().toISOString();
     const slide = buildAnnouncementCardSlide(target, s.churchName, 'Church Announcement');
-    engine.applySlideToPreviewOrLive(slide, true);
+    engine.applySlideToPreviewOrLive(slide, true, { isManual, keepInSuggestions: true });
     notifyStageStateChanged();
     s.lastAnnouncementBroadcastAt = nowIso;
     liveTickVersion++;
@@ -3033,6 +3128,16 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
         // Manual mode switch always releases the active hymn lock
         unlockActiveHymn();
       }
+      // Selecting a non-sermon mode explicitly suppresses Sermon Mode even if sermonModeManual was previously 'on'
+      if (
+        (activeListeningMode === 'prayer' ||
+          activeListeningMode === 'song' ||
+          activeListeningMode === 'hymn' ||
+          activeListeningMode === 'announcements') &&
+        s.sermonModeManual === 'on'
+      ) {
+        s.sermonModeManual = 'auto';
+      }
       setListeningMode(
         activeListeningMode,
         activeListeningMode === 'auto' ? 'Automatic service detection' : 'Selected by operator'
@@ -3045,7 +3150,8 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
       s.autoKeyPointBroadcastEnabled = autoKeyPointBroadcastEnabled;
       if (autoKeyPointBroadcastEnabled && !s.nextKeyPointBroadcastAt) {
         const iv = Math.min(10, Math.max(1, Number(s.keyPointBroadcastIntervalMin) || 5));
-        s.nextKeyPointBroadcastAt = new Date(Date.now() + iv * 60_000).toISOString();
+        const baseMs = s.lastKeyPointBroadcastAt ? Date.parse(s.lastKeyPointBroadcastAt) : Date.now();
+        s.nextKeyPointBroadcastAt = new Date((Number.isFinite(baseMs) ? baseMs : Date.now()) + iv * 60_000).toISOString();
       } else if (!autoKeyPointBroadcastEnabled) {
         s.nextKeyPointBroadcastAt = null;
       }
@@ -3054,7 +3160,8 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
       const iv = Math.min(10, Math.max(1, Math.round(keyPointBroadcastIntervalMin)));
       s.keyPointBroadcastIntervalMin = iv;
       if (s.autoKeyPointBroadcastEnabled) {
-        s.nextKeyPointBroadcastAt = new Date(Date.now() + iv * 60_000).toISOString();
+        const baseMs = s.lastKeyPointBroadcastAt ? Date.parse(s.lastKeyPointBroadcastAt) : Date.now();
+        s.nextKeyPointBroadcastAt = new Date((Number.isFinite(baseMs) ? baseMs : Date.now()) + iv * 60_000).toISOString();
       }
     }
     if (keyPointBroadcastTarget === 'live' || keyPointBroadcastTarget === 'suggestion') {
@@ -4421,6 +4528,7 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
     const store = engine.getStore();
     const activeChannel = channel || store.serviceState.activeChannel;
     const timestamp = new Date().toISOString();
+    lastTranscriptActivityAtMs = Date.now();
 
     const rawTrimmed = text.trim();
     const dedup = transcriptManager.deduplicateIncoming(store.transcripts, rawTrimmed, {
@@ -5561,11 +5669,16 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
       lastLiveScriptureAtMs = Date.now();
     }
 
-    // 4. Live Sermon Key Point, Punchline & Verbatim Quote Detector — STRICTLY Sermon Mode ONLY
+    // 4. Live Sermon Key Point, Punchline & Verbatim Quote Detector
+    // STRICTLY Sermon Mode ONLY + STRICT X-minute cooldown (blocks both generation and projection until elapsed)
     const isWorshipOnlyChannel = ['Worship leader', 'Choir', 'Instruments'].includes(activeChannel);
     const hasStrongBibleQuote = directQuoteMatches.length > 0 && directQuoteMatches[0].score >= 0.72;
     const inSermonModeNow = computeSermonModeActive(store.serviceState);
-    const modeAllowsKeyPoints = inSermonModeNow && !store.serviceState.singingDetected;
+    const nowKeyPointMs = Date.now();
+    const modeAllowsKeyPoints =
+      inSermonModeNow &&
+      !store.serviceState.singingDetected &&
+      isKeyPointIntervalElapsed(store.serviceState, nowKeyPointMs);
     if (
       modeAllowsKeyPoints &&
       !parsedRef &&
@@ -5582,17 +5695,15 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
         ...store.sermon.quotes.slice(0, 12).map((q) => q.text),
         ...store.sermon.keyTakeaways.slice(0, 8),
       ];
-      const nowMs = Date.now();
-      const allowHeuristic = nowMs - lastHeuristicKeyPointAt >= 12_000;
+      const nowMs = nowKeyPointMs;
+      const allowHeuristic = nowMs - lastHeuristicKeyPointAt >= getKeyPointIntervalMs(store.serviceState);
       const detected =
         detectLiveSermonKeyPoint(text, existingPoints, allowHeuristic) ||
         (lastTwoWindowText.length > text.length + 10
           ? detectLiveSermonKeyPoint(lastTwoWindowText, existingPoints, allowHeuristic)
           : null);
       if (detected) {
-        if (detected.confidence < 0.88) {
-          lastHeuristicKeyPointAt = nowMs;
-        }
+        lastHeuristicKeyPointAt = nowMs;
         const isVerbatim = detected.contentType === 'verbatim';
         const quoteId = `q-${nowMs}`;
         const speaker = store.sermon.speaker || 'Guest Minister';
@@ -5612,7 +5723,12 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
           confidence: detected.confidence,
           timestamp,
         };
-        const { projectedLive } = engine.applySlideToPreviewOrLive(pointSlide, false);
+        const { projectedLive } = engine.applySlideToPreviewOrLive(pointSlide, false, { isManual: false });
+        if (projectedLive) {
+          const ivMs = getKeyPointIntervalMs(store.serviceState);
+          store.serviceState.lastKeyPointBroadcastAt = timestamp;
+          store.serviceState.nextKeyPointBroadcastAt = new Date(nowMs + ivMs).toISOString();
+        }
         store.sermon.quotes.unshift({
           id: quoteId,
           contentType: detected.contentType,
@@ -5649,21 +5765,19 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
       }
     }
 
-    // 5. Live Announcement Callouts (Key-Point Style) — STRICTLY disabled during Sermon Mode
+    // 5. Global Live Announcement Detection (Mode-Independent — works across Sermon, Prayer, Hymn, Worship & Announcements)
+    // Detects explicit cues, implicit events/reminders, AND person callouts, phone numbers, account details & email addresses.
+    // Always retains the card in Preview & Suggestions so the operator can also display/re-display manually.
     if (
-      !inSermonModeNow &&
-      !hymnLocked &&
-      !store.serviceState.singingDetected &&
       !parsedRef &&
       !verifiedScriptureSlide &&
       !activeSongAction &&
-      !explicitHymnal &&
-      store.serviceState.activeListeningMode !== 'song' &&
-      store.serviceState.activeListeningMode !== 'hymn'
+      !explicitHymnal
     ) {
       const existingAnnTitles = [
         ...store.announcements.map((a) => a.title),
         ...store.announcements.map((a) => a.summary),
+        ...store.announcements.map((a) => a.draftCopy || ''),
       ];
       const extractedAnn =
         extractAnnouncementFromText(text, existingAnnTitles) ||
@@ -5678,24 +5792,33 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
           createdAt: timestamp,
         };
         store.announcements.unshift(newAnn);
+        if (store.announcements.length > 40) {
+          store.announcements = store.announcements.slice(0, 40);
+        }
         const annCardSlide = buildAnnouncementCardSlide(
           newAnn,
           store.serviceState.churchName,
-          'Live Announcement Card'
+          newAnn.contactName || newAnn.phoneNumber || newAnn.accountDetails || newAnn.emailAddress
+            ? 'Live Contact / Account Notice'
+            : 'Live Announcement Card'
         );
+        // Always stage into Suggestions & Preview for manual operator access
         engine.enqueueSuggestion(annCardSlide);
         store.serviceState.previewSlide = annCardSlide;
+
+        const manualRecentlyPinned =
+          engine.isManualLiveActive() && Date.now() - engine.getLastManualLiveAtMs() < 15_000;
         const shouldAutoProjectAnnouncement =
           store.serviceState.autonomyMode === 'autonomous' &&
           !store.serviceState.displayFrozen &&
-          store.serviceState.autoBroadcastAnnouncements !== false &&
-          (store.serviceState.activeListeningMode === 'announcements' ||
-            store.serviceState.currentStage === 'Announcements' ||
-            store.serviceState.announcementPolicy === 'approved_auto_project' ||
-            store.serviceState.announcementPolicy === 'scheduled_auto_display');
+          !manualRecentlyPinned &&
+          store.serviceState.autoBroadcastAnnouncements !== false;
         if (shouldAutoProjectAnnouncement) {
           newAnn.status = 'projected';
-          engine.applySlideToPreviewOrLive(annCardSlide, true);
+          engine.applySlideToPreviewOrLive(annCardSlide, true, {
+            isManual: false,
+            keepInSuggestions: true,
+          });
           store.serviceState.lastAnnouncementBroadcastAt = timestamp;
           notifyStageStateChanged();
         }
@@ -5706,7 +5829,7 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
       }
     }
 
-    if (inSermonModeNow) {
+    if (inSermonModeNow && isKeyPointIntervalElapsed(store.serviceState, Date.now())) {
       void maybeDistillRollingKeyPoint();
     }
 
@@ -5744,6 +5867,7 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
       res.json({ matched: false, latencyMs: Date.now() - started });
       return;
     }
+    lastTranscriptActivityAtMs = Date.now();
 
     if (!skipCaption && engine.getState().showLiveTranscriptionOnStage) {
       setLiveCaption({ text: clean, isInterim: true });
@@ -6510,7 +6634,8 @@ CRITICAL POLICIES:
 3. HIGHEST-PROBABILITY BIBLE DETECTION (REFERENCES, VERBATIM, PARAPHRASES & STORIES): Whenever the speaker cites (even with heavy STT errors), quotes, paraphrases, or retells a biblical story/event across the latest utterance or rolling transcript context, return up to 3 candidate references in suggestedScriptures sorted strictly from highest to lowest probability (with calibrated confidence 0.0–1.0 and matchCategory), AND put the #1 highest-probability canonical verse in scriptureReference (with isImplicitQuote=false for explicit/repaired references and isImplicitQuote=true for verbatim/paraphrase/story cues, plus matchCategory and calibrated confidence 0.0–1.0).
 4. LIVE SERMON KEY POINTS, PUNCHLINES & GRAMMAR POLICY: Whenever the preacher shares a clear teaching point, numbered point, memorable punchline, or takeaway, paraphrase or polish it into ONE grammatically complete, meaningful, stand-alone declarative sentence (8–24 words, proper punctuation, zero fillers like "um/you know", zero dangling fragments or stage directions) in sermonPoint.takeaway / sermonPoint.outlineTitle and/or sermonPoint.verbatimQuote. Only set quoteType='verbatim' if verbatimQuote matches the speaker's actual words; otherwise set quoteType='punchline', 'key_point', or 'ai_summary'.
 5. SPEAKER & CHURCH DETECTION: If the speaker introduces themselves or is introduced by name (e.g. "My name is Pastor..."), set detectedSpeakerName. If a church/ministry name is explicitly announced, set detectedChurchName. Otherwise omit them.
-6. Recognize West African / Nigerian / International church expressions, accents, code-switching, and local names. Vocabulary hints: ${dictionaryList}.${customCuePromptBlock}
+6. GLOBAL ANNOUNCEMENTS & CONTACT / ACCOUNT CALLOUTS: At ANY point in the service (including during Sermon, Prayer, Hymn, or Worship), capture announcements about upcoming events, meetings, dates, venues, reminders, OR callouts mentioning a person's name, phone number, bank account number/details, or email address in announcements (populate contactName, phoneNumber, accountDetails, emailAddress when spoken).
+7. Recognize West African / Nigerian / International church expressions, accents, code-switching, and local names. Vocabulary hints: ${dictionaryList}.${customCuePromptBlock}
 Return ONLY valid JSON matching the requested structure.`;
 
     const userInput = `Current Service State:
@@ -6609,6 +6734,10 @@ Latest Utterance (${activeChannel}):
               organizer: { type: 'string' },
               targetGroup: { type: 'string' },
               registrationDeadline: { type: 'string' },
+              contactName: { type: 'string' },
+              phoneNumber: { type: 'string' },
+              accountDetails: { type: 'string' },
+              emailAddress: { type: 'string' },
               summary: { type: 'string' },
             },
             required: ['title', 'summary'],
@@ -7103,7 +7232,12 @@ Latest Utterance (${activeChannel}):
         }
       }
 
-      // Strict Mode Separation: Sermon Points & Live Summary ONLY in Sermon Mode
+      // Strict Mode Separation + Interval Lock: Sermon Points & Quotes ONLY in Sermon Mode + after X-min cooldown
+      const deepNowMs = Date.now();
+      const deepKpIntervalReady =
+        deepInSermonMode &&
+        !store.serviceState.singingDetected &&
+        isKeyPointIntervalElapsed(store.serviceState, deepNowMs);
       if (deepInSermonMode && analysis.sermonPoint) {
         const sp = analysis.sermonPoint;
         if (sp.sermonThemeUpdate) store.sermon.centralTheme = sp.sermonThemeUpdate;
@@ -7139,55 +7273,62 @@ Latest Utterance (${activeChannel}):
         if (sp.aiSuggestedPrayer && !store.sermon.aiSuggestedPrayers.includes(sp.aiSuggestedPrayer)) {
           store.sermon.aiSuggestedPrayers.push(sp.aiSuggestedPrayer);
         }
-        const rawPointBody = (sp.verbatimQuote || sp.takeaway || sp.outlineTitle || '').trim();
-        const qType = sp.verbatimQuote ? sp.quoteType || 'key_point' : sp.quoteType === 'punchline' ? 'punchline' : 'key_point';
-        const pointBody = polishGrammaticalSentence(rawPointBody);
-        const grammarOk = pointBody.length >= 20 && (qType === 'verbatim' || isGrammaticallyCompleteSentence(pointBody));
-        const isDuplicatePoint =
-          pointBody.length > 0 &&
-          isNearDuplicateText(pointBody, store.sermon.quotes.map((q) => q.text));
-        if (grammarOk && !isDuplicatePoint && !hasExplicitHymnalKeyword(text)) {
-          const quoteId = `q-${Date.now()}`;
-          const speaker = store.sermon.speaker || 'Guest Minister';
-          const churchName = store.serviceState.churchName || 'Grace Covenant Sanctuary';
-          const quoteSlide: ProjectionSlide = {
-            id: `slide-quote-${quoteId}`,
-            type: qType === 'verbatim' ? 'quotation' : 'key_point',
-            title: qType === 'verbatim' ? speaker : qType === 'punchline' ? 'Punchline' : sp.outlineTitle || 'Key Point',
-            body: pointBody,
-            subtitle: formatAttributionSubtitle(speaker, churchName),
-            metadataLine: formatAttributionMeta(churchName, store.sermon.title),
-            themeId: 'theme-sermon',
-            isVerbatimQuote: qType === 'verbatim',
-            verifiedSource:
-              qType === 'verbatim'
-                ? 'Verbatim Spoken Transcript'
-                : qType === 'punchline'
-                ? 'Sermon Punchline'
-                : 'Sermon Key Point',
-            confidence: sp.quoteConfidence ?? 0.86,
-            timestamp,
-          };
-          const { projectedLive } = engine.applySlideToPreviewOrLive(quoteSlide, false);
-          store.sermon.quotes.unshift({
-            id: quoteId,
-            contentType: qType,
-            text: pointBody,
-            speaker,
-            churchName,
-            sermonTitle: store.sermon.title,
-            associatedScripture: analysis.scriptureReference
-              ? `${analysis.scriptureReference.book} ${analysis.scriptureReference.chapter}:${analysis.scriptureReference.verse}`
-              : undefined,
-            confidence: sp.quoteConfidence ?? 0.86,
-            status: projectedLive ? 'projected' : 'pending',
-            broadcastedAt: projectedLive ? timestamp : null,
-            timestamp,
-          });
-          if (entry && !entry.detectedIntent) {
-            entry.detectedIntent = `Sermon ${qType}: ${pointBody.slice(0, 48)}…`;
+        if (deepKpIntervalReady) {
+          const rawPointBody = (sp.verbatimQuote || sp.takeaway || sp.outlineTitle || '').trim();
+          const qType = sp.verbatimQuote ? sp.quoteType || 'key_point' : sp.quoteType === 'punchline' ? 'punchline' : 'key_point';
+          const pointBody = polishGrammaticalSentence(rawPointBody);
+          const grammarOk = pointBody.length >= 20 && (qType === 'verbatim' || isGrammaticallyCompleteSentence(pointBody));
+          const isDuplicatePoint =
+            pointBody.length > 0 &&
+            isNearDuplicateText(pointBody, store.sermon.quotes.map((q) => q.text));
+          if (grammarOk && !isDuplicatePoint && !hasExplicitHymnalKeyword(text)) {
+            const quoteId = `q-${deepNowMs}`;
+            const speaker = store.sermon.speaker || 'Guest Minister';
+            const churchName = store.serviceState.churchName || 'Grace Covenant Sanctuary';
+            const quoteSlide: ProjectionSlide = {
+              id: `slide-quote-${quoteId}`,
+              type: qType === 'verbatim' ? 'quotation' : 'key_point',
+              title: qType === 'verbatim' ? speaker : qType === 'punchline' ? 'Punchline' : sp.outlineTitle || 'Key Point',
+              body: pointBody,
+              subtitle: formatAttributionSubtitle(speaker, churchName),
+              metadataLine: formatAttributionMeta(churchName, store.sermon.title),
+              themeId: 'theme-sermon',
+              isVerbatimQuote: qType === 'verbatim',
+              verifiedSource:
+                qType === 'verbatim'
+                  ? 'Verbatim Spoken Transcript'
+                  : qType === 'punchline'
+                  ? 'Sermon Punchline'
+                  : 'Sermon Key Point',
+              confidence: sp.quoteConfidence ?? 0.86,
+              timestamp,
+            };
+            const { projectedLive } = engine.applySlideToPreviewOrLive(quoteSlide, false, { isManual: false });
+            if (projectedLive) {
+              const ivMs = getKeyPointIntervalMs(store.serviceState);
+              store.serviceState.lastKeyPointBroadcastAt = timestamp;
+              store.serviceState.nextKeyPointBroadcastAt = new Date(deepNowMs + ivMs).toISOString();
+            }
+            store.sermon.quotes.unshift({
+              id: quoteId,
+              contentType: qType,
+              text: pointBody,
+              speaker,
+              churchName,
+              sermonTitle: store.sermon.title,
+              associatedScripture: analysis.scriptureReference
+                ? `${analysis.scriptureReference.book} ${analysis.scriptureReference.chapter}:${analysis.scriptureReference.verse}`
+                : undefined,
+              confidence: sp.quoteConfidence ?? 0.86,
+              status: projectedLive ? 'projected' : 'pending',
+              broadcastedAt: projectedLive ? timestamp : null,
+              timestamp,
+            });
+            if (entry && !entry.detectedIntent) {
+              entry.detectedIntent = `Sermon ${qType}: ${pointBody.slice(0, 48)}…`;
+            }
+            stateMutated = true;
           }
-          stateMutated = true;
         }
       }
 
@@ -7195,13 +7336,19 @@ Latest Utterance (${activeChannel}):
         store.sermon.liveSummary = analysis.liveSummaryUpdate;
       }
 
-      // Strict Mode Separation: Announcements ONLY outside Sermon Mode
-      if (!deepInSermonMode && analysis.announcements && analysis.announcements.length > 0) {
+      // Global Announcement Detection (Mode-Independent — works during Sermon, Prayer, Hymn, Worship & Announcements)
+      if (analysis.announcements && analysis.announcements.length > 0) {
         for (const ann of analysis.announcements) {
           const duplicate = store.announcements.some(
             (existing) => existing.title.toLowerCase() === ann.title.toLowerCase()
           );
           if (!duplicate) {
+            const annAny = ann as typeof ann & {
+              contactName?: string;
+              phoneNumber?: string;
+              accountDetails?: string;
+              emailAddress?: string;
+            };
             const newAnn: AnnouncementItem = {
               id: `ann-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
               title: ann.title,
@@ -7211,6 +7358,10 @@ Latest Utterance (${activeChannel}):
               organizer: ann.organizer || 'Church Office',
               targetGroup: ann.targetGroup || 'Entire Congregation',
               registrationDeadline: ann.registrationDeadline,
+              contactName: annAny.contactName,
+              phoneNumber: annAny.phoneNumber,
+              accountDetails: annAny.accountDetails,
+              emailAddress: annAny.emailAddress,
               summary: ann.summary,
               rawTranscript: text,
               status: 'detected',
@@ -7223,6 +7374,22 @@ Latest Utterance (${activeChannel}):
               'AI Announcement Card'
             );
             engine.enqueueSuggestion(annCardSlide);
+            store.serviceState.previewSlide = annCardSlide;
+            const manualRecentlyPinned =
+              engine.isManualLiveActive() && Date.now() - engine.getLastManualLiveAtMs() < 15_000;
+            if (
+              store.serviceState.autonomyMode === 'autonomous' &&
+              !store.serviceState.displayFrozen &&
+              !manualRecentlyPinned &&
+              store.serviceState.autoBroadcastAnnouncements !== false
+            ) {
+              newAnn.status = 'projected';
+              engine.applySlideToPreviewOrLive(annCardSlide, true, {
+                isManual: false,
+                keepInSuggestions: true,
+              });
+              store.serviceState.lastAnnouncementBroadcastAt = timestamp;
+            }
             stateMutated = true;
           }
         }
@@ -7388,6 +7555,10 @@ Latest Utterance (${activeChannel}):
                     organizer: { type: 'string' },
                     targetGroup: { type: 'string' },
                     registrationDeadline: { type: 'string' },
+                    contactName: { type: 'string' },
+                    phoneNumber: { type: 'string' },
+                    accountDetails: { type: 'string' },
+                    emailAddress: { type: 'string' },
                     summary: { type: 'string' },
                   },
                   required: ['title', 'summary'],
@@ -7540,8 +7711,13 @@ Latest Utterance (${activeChannel}):
         }
       }
 
-      // Apply Sermon Intelligence (Outline, Punchline Policy, Takeaways, Prayers) — STRICTLY Sermon Mode ONLY
+      // Apply Sermon Intelligence (Outline, Punchline Policy, Takeaways, Prayers) — STRICTLY Sermon Mode + Interval Lock
       const syncInSermonMode = computeSermonModeActive(store.serviceState);
+      const syncNowMs = Date.now();
+      const syncKpIntervalReady =
+        syncInSermonMode &&
+        !store.serviceState.singingDetected &&
+        isKeyPointIntervalElapsed(store.serviceState, syncNowMs);
       if (syncInSermonMode && analysis.sermonPoint) {
         const sp = analysis.sermonPoint;
         if (sp.sermonThemeUpdate) store.sermon.centralTheme = sp.sermonThemeUpdate;
@@ -7577,9 +7753,9 @@ Latest Utterance (${activeChannel}):
         if (sp.aiSuggestedPrayer && !store.sermon.aiSuggestedPrayers.includes(sp.aiSuggestedPrayer)) {
           store.sermon.aiSuggestedPrayers.push(sp.aiSuggestedPrayer);
         }
-        if (sp.verbatimQuote) {
+        if (syncKpIntervalReady && sp.verbatimQuote) {
           const qType = sp.quoteType || 'key_point';
-          const quoteId = `q-${Date.now()}`;
+          const quoteId = `q-${syncNowMs}`;
           const quoteSlide: ProjectionSlide = {
             id: `slide-quote-${quoteId}`,
             type: qType === 'verbatim' ? 'quotation' : 'key_point',
@@ -7594,7 +7770,12 @@ Latest Utterance (${activeChannel}):
             timestamp,
           };
 
-          const { projectedLive } = engine.applySlideToPreviewOrLive(quoteSlide, false);
+          const { projectedLive } = engine.applySlideToPreviewOrLive(quoteSlide, false, { isManual: false });
+          if (projectedLive) {
+            const ivMs = getKeyPointIntervalMs(store.serviceState);
+            store.serviceState.lastKeyPointBroadcastAt = timestamp;
+            store.serviceState.nextKeyPointBroadcastAt = new Date(syncNowMs + ivMs).toISOString();
+          }
           store.sermon.quotes.unshift({
             id: quoteId,
             contentType: qType,
@@ -7606,6 +7787,7 @@ Latest Utterance (${activeChannel}):
               : undefined,
             confidence: sp.quoteConfidence ?? 0.86,
             status: projectedLive ? 'projected' : 'pending',
+            broadcastedAt: projectedLive ? timestamp : null,
             timestamp,
           });
           entry.detectedIntent = entry.detectedIntent || `Sermon ${qType}: ${sp.verbatimQuote.slice(0, 48)}…`;
@@ -7616,13 +7798,19 @@ Latest Utterance (${activeChannel}):
         store.sermon.liveSummary = analysis.liveSummaryUpdate;
       }
 
-      // Apply Automatic Announcements Extraction — STRICTLY outside Sermon Mode
-      if (!syncInSermonMode && analysis.announcements && analysis.announcements.length > 0) {
+      // Global Automatic Announcements Extraction (Mode-Independent)
+      if (analysis.announcements && analysis.announcements.length > 0) {
         for (const ann of analysis.announcements) {
           const duplicate = store.announcements.some(
             (existing) => existing.title.toLowerCase() === ann.title.toLowerCase()
           );
           if (!duplicate) {
+            const annAny = ann as typeof ann & {
+              contactName?: string;
+              phoneNumber?: string;
+              accountDetails?: string;
+              emailAddress?: string;
+            };
             const newAnn: AnnouncementItem = {
               id: `ann-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
               title: ann.title,
@@ -7632,15 +7820,38 @@ Latest Utterance (${activeChannel}):
               organizer: ann.organizer || 'Church Office',
               targetGroup: ann.targetGroup || 'Entire Congregation',
               registrationDeadline: ann.registrationDeadline,
+              contactName: annAny.contactName,
+              phoneNumber: annAny.phoneNumber,
+              accountDetails: annAny.accountDetails,
+              emailAddress: annAny.emailAddress,
               summary: ann.summary,
               rawTranscript: text,
               status: 'detected',
               createdAt: timestamp,
             };
             store.announcements.unshift(newAnn);
-            engine.enqueueSuggestion(
-              buildAnnouncementCardSlide(newAnn, store.serviceState.churchName, 'AI Announcement Card')
+            const annCardSlide = buildAnnouncementCardSlide(
+              newAnn,
+              store.serviceState.churchName,
+              'AI Announcement Card'
             );
+            engine.enqueueSuggestion(annCardSlide);
+            store.serviceState.previewSlide = annCardSlide;
+            const manualRecentlyPinned =
+              engine.isManualLiveActive() && Date.now() - engine.getLastManualLiveAtMs() < 15_000;
+            if (
+              store.serviceState.autonomyMode === 'autonomous' &&
+              !store.serviceState.displayFrozen &&
+              !manualRecentlyPinned &&
+              store.serviceState.autoBroadcastAnnouncements !== false
+            ) {
+              newAnn.status = 'projected';
+              engine.applySlideToPreviewOrLive(annCardSlide, true, {
+                isManual: false,
+                keepInSuggestions: true,
+              });
+              store.serviceState.lastAnnouncementBroadcastAt = timestamp;
+            }
           }
         }
         entry.detectedIntent = `Extracted ${analysis.announcements.length} Announcement(s)`;
@@ -8926,9 +9137,57 @@ Current Stage: ${s.currentStage}`,
     res.json(result);
   });
 
+  // Generate & project/preview the dedicated standalone Sermon Overview Slide
+  // (Sermon Title / Topic, Major Bible Reference citations ONLY, Preacher Name)
+  router.post('/sermon/overview-slide', (req, res) => {
+    const store = engine.getStore();
+    const body = (req.body || {}) as {
+      title?: string;
+      references?: string[] | string;
+      speaker?: string;
+      target?: 'live' | 'preview';
+    };
+    if (typeof body.title === 'string' && body.title.trim()) {
+      store.sermon.title = body.title.trim();
+    }
+    if (typeof body.speaker === 'string' && body.speaker.trim()) {
+      store.sermon.speaker = body.speaker.trim();
+    }
+    const parsedRefs = Array.isArray(body.references)
+      ? body.references
+      : typeof body.references === 'string'
+      ? body.references
+          .split(/[,;\n]+/)
+          .map((r) => r.trim())
+          .filter(Boolean)
+      : undefined;
+
+    const slide = buildSermonOverviewSlide(store, {
+      title: body.title,
+      references: parsedRefs,
+      speaker: body.speaker,
+    });
+    const target = body.target === 'preview' ? 'preview' : 'live';
+    if (target === 'live') {
+      engine.applySlideToPreviewOrLive(slide, true, { isManual: true, keepInSuggestions: true });
+      notifyStageStateChanged();
+    } else {
+      store.serviceState.previewSlide = slide;
+      engine.enqueueSuggestion(slide);
+    }
+    liveTickVersion++;
+    engine.persist();
+    res.json({
+      ok: true,
+      slide,
+      serviceState: engine.getState(),
+      sermon: store.sermon,
+    });
+  });
+
   // Broadcast the next approved or detected announcement to Live
   router.post('/announcements/broadcast-next', (_req, res) => {
-    const result = broadcastNextAnnouncement();
+    const result = broadcastNextAnnouncement(true);
     if (!result.ok) {
       res.status(result.status).json(result);
       return;
@@ -8938,7 +9197,7 @@ Current Stage: ${s.currentStage}`,
 
   // Broadcast the running Announcement Summary List (Periodic Announcement Recap) to Live
   router.post('/announcements/broadcast-recap', (_req, res) => {
-    const result = broadcastAnnouncementRecap(true);
+    const result = broadcastAnnouncementRecap(true, true);
     if (!result.ok) {
       res.status(result.status).json(result);
       return;
@@ -8959,16 +9218,17 @@ Current Stage: ${s.currentStage}`,
     const inSermonMode = computeSermonModeActive(s);
     s.sermonModeActive = inSermonMode;
 
-    // Non-blocking rolling key-point capture — STRICTLY Sermon Mode ONLY
-    if (inSermonMode && !s.singingDetected && isKeyPointModeAllowed(s)) {
+    // Non-blocking rolling key-point capture — STRICTLY Sermon Mode + X-minute interval ONLY
+    if (inSermonMode && !s.singingDetected && isKeyPointModeAllowed(s) && isKeyPointIntervalElapsed(s, now)) {
       void maybeDistillRollingKeyPoint();
     }
 
-    // Periodic key-point broadcast — STRICTLY Sermon Mode ONLY
+    // Periodic key-point broadcast — STRICTLY Sermon Mode + X-minute cooldown ONLY
     if (
       inSermonMode &&
       s.autoKeyPointBroadcastEnabled &&
       isKeyPointModeAllowed(s) &&
+      isKeyPointIntervalElapsed(s, now) &&
       !keyPointBroadcastInFlight &&
       now - lastLiveScriptureAtMs >= 12_000
     ) {
@@ -8981,14 +9241,33 @@ Current Stage: ${s.currentStage}`,
       }
     }
 
-    // Periodic announcement callouts & running Announcement Summary List recap
-    // STRICTLY outside Sermon Mode, during natural lulls across non-sermon segments
+    // Auto-stage dedicated Sermon Overview Slide as a clean visual anchor once sermon details exist
     if (
-      !inSermonMode &&
+      inSermonMode &&
+      lastSermonOverviewAutoAtMs === 0 &&
+      (store.sermon.title || store.sermon.speaker || (store.sermon.scriptureIndex?.length || 0) > 0)
+    ) {
+      const overviewSlide = buildSermonOverviewSlide(store);
+      engine.enqueueSuggestion(overviewSlide);
+      lastSermonOverviewAutoAtMs = now;
+      if (
+        s.autonomyMode === 'autonomous' &&
+        !s.displayFrozen &&
+        !engine.isManualLiveActive() &&
+        (s.liveSlide.type === 'welcome' || s.liveSlide.type === 'blank')
+      ) {
+        engine.applySlideToPreviewOrLive(overviewSlide, true, { isManual: false, keepInSuggestions: true });
+        notifyStageStateChanged();
+      }
+    }
+
+    // Global Periodic Announcement Callouts & Summary Recap (mode-independent, respects active hymns/scripture/manual lock)
+    if (
       s.autoBroadcastAnnouncements !== false &&
       !s.displayFrozen &&
       !s.singingDetected &&
       !s.activeHymnLocked &&
+      !engine.isManualLiveActive() &&
       s.liveSlide.type !== 'hymn' &&
       s.liveSlide.type !== 'lyric' &&
       now - lastLiveScriptureAtMs >= 15_000
@@ -9007,15 +9286,51 @@ Current Stage: ${s.currentStage}`,
         const recapIntervalMs = Math.max(120_000, ivMs);
 
         if (hasPendingAnn && (!lastBroadcastMs || now - lastBroadcastMs >= Math.min(ivMs, 180_000))) {
-          broadcastNextAnnouncement();
-        } else if (!lastRecapMs || now - lastRecapMs >= recapIntervalMs) {
+          broadcastNextAnnouncement(false);
+        } else if (!inSermonMode && (!lastRecapMs || now - lastRecapMs >= recapIntervalMs)) {
           if (s.autonomyMode === 'autonomous') {
-            broadcastAnnouncementRecap(true);
+            broadcastAnnouncementRecap(true, false);
           } else {
-            broadcastAnnouncementRecap(false);
+            broadcastAnnouncementRecap(false, false);
           }
         }
       }
+    }
+
+    // Occasional Gentle Church Welcome Slide during natural lulls in the service
+    // Never abruptly overrides active scriptures, announcements, hymns/lyrics, prepared slides, or manually locked/pushed live slides
+    const activeProtectedLiveTypes = new Set([
+      'scripture',
+      'announcement',
+      'hymn',
+      'lyric',
+      'prepared',
+      'welcome',
+      'sermon_overview',
+    ]);
+    if (
+      now >= nextWelcomeLullAtMs &&
+      s.autonomyMode === 'autonomous' &&
+      !s.blackout &&
+      !s.displayFrozen &&
+      !s.clearTextOnly &&
+      !s.scriptureLocked &&
+      !s.activeHymnLocked &&
+      !s.singingDetected &&
+      !engine.isManualLiveActive() &&
+      !activeProtectedLiveTypes.has(s.liveSlide.type) &&
+      now - lastTranscriptActivityAtMs >= 25_000 &&
+      now - engine.getLastSlideChangeMs() >= 60_000
+    ) {
+      const welcomeSlide = buildChurchWelcomeSlide(s, store.preparedSlides);
+      engine.applySlideToPreviewOrLive(welcomeSlide, true, { isManual: false });
+      nextWelcomeLullAtMs = now + (240_000 + Math.floor(Math.random() * 240_000));
+      liveTickVersion++;
+      notifyStageStateChanged();
+      engine.persist();
+    } else if (now >= nextWelcomeLullAtMs) {
+      // Gently postpone the next welcome lull check by 2–4 minutes if something active is on screen
+      nextWelcomeLullAtMs = now + (120_000 + Math.floor(Math.random() * 120_000));
     }
 
     res.json({

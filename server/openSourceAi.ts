@@ -1222,39 +1222,93 @@ const TIME_RE =
 const VENUE_RE =
   /\b(?:(?:at|in)\s+(?:the\s+)?|venue(?:\s+is)?[:\s]+(?:the\s+)?)((?:[A-Za-z][A-Za-z'&\-]*\s+){0,3}(?:Sanctuary|Auditorium|Hall|Chapel|Gallery|Room|Annex|Office|Grounds?|Field|Center|Centre|Park|Lounge|Arena|Court|Basement|Pavilion|Building)|Livestream|Zoom|Online)\b/i;
 
+const EMAIL_RE = /\b([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})\b/i;
+const SPOKEN_EMAIL_RE =
+  /\b([A-Za-z0-9._%+-]+)\s+at\s+([A-Za-z0-9.-]+)\s+dot\s+(com|org|net|church|ng|uk|edu|gov|io|co)\b/i;
+const PHONE_RE =
+  /(?:(?:\b(?:call|phone|dial|whatsapp|text|reach|contact|number(?:\s+is)?|line(?:\s+is)?)\s*(?:us\s+|him\s+|her\s+|them\s+|on\s+|at\s+)?[:\-]?\s*)?(\+?\d[\d\s\-()]{7,16}\d))\b/i;
+const ACCOUNT_KEYWORD_RE =
+  /\b(?:account\s+(?:number|no\.?|name|details?)|bank\s+(?:account|name|details?|transfer)|routing\s+(?:number|no\.?)|sort\s+code|iban|swift|zelle|cash\s*app|venmo|paypal|paybill|m-?pesa|gtbank|guaranty\s+trust|zenith\s+bank|access\s+bank|first\s+bank|uba|opay|palmpay|kuda|moniepoint|fidelity\s+bank|sterling\s+bank|union\s+bank|wema\s+bank|stanbic|fcmb|ecobank|tithe\s+(?:and\s+offering\s+)?account|giving\s+account|church\s+account|offering\s+account|building\s+fund\s+account)\b/i;
+const ACCOUNT_NUMBER_RE = /\b(\d{9,14})\b/;
+const PERSON_CALLOUT_RE =
+  /\b(?:(?:please\s+|kindly\s+)?(?:see|contact|meet|reach\s+out\s+to|call|report\s+to|visit|speak\s+(?:with|to)|ask\s+for)\s+((?:Pastor|Brother|Bro\.?|Sister|Sis\.?|Deacon|Deaconess|Elder|Minister|Evangelist|Rev\.?|Reverend|Dr\.?|Mr\.?|Mrs\.?|Miss|Ms\.?)\s+[A-Z][a-zA-Z.'\-]+(?:\s+[A-Z][a-zA-Z.'\-]+){0,2})|((?:Pastor|Brother|Bro\.?|Sister|Sis\.?|Deacon|Deaconess|Elder|Minister|Evangelist|Rev\.?|Reverend|Dr\.?|Mr\.?|Mrs\.?|Miss|Ms\.?)\s+[A-Z][a-zA-Z.'\-]+(?:\s+[A-Z][a-zA-Z.'\-]+){0,2})\s+(?:is\s+(?:wanted|needed|requested|waiting)|please\s+(?:come|see|report|meet|move))|owner\s+of\s+(?:the\s+)?(?:car|vehicle|suv|bus|truck|plate)|move\s+your\s+(?:car|vehicle)|plate\s+(?:number|no\.?))\b/i;
+
 /**
  * Deterministic offline extractor for church announcements spoken during live listening.
- * Returns null if the utterance does not read like an announcement or duplicates an existing one.
+ * Captures explicit/implicit event notices PLUS contact callouts (person's name, phone number,
+ * bank account details, email address) across ANY service mode.
  */
 export function extractAnnouncementFromText(
   text: string,
   existingTitles: string[]
 ): Omit<AnnouncementItem, 'id' | 'status' | 'createdAt'> | null {
   const raw = (text || '').trim();
-  if (raw.length < 22 || raw.length > 520) return null;
+  if (raw.length < 18 || raw.length > 560) return null;
 
   const hasTrigger = ANNOUNCEMENT_TRIGGER_RE.test(raw);
   const dayMatch = raw.match(DAY_OR_DATE_RE);
   const timeMatch = raw.match(TIME_RE);
   const venueMatch = raw.match(VENUE_RE);
 
-  // Require either a natural announcement cue OR at least two scheduling signals (day + time/venue)
-  if (!hasTrigger && !(dayMatch && (timeMatch || venueMatch))) return null;
-  // Avoid mistaking a sermon Bible quote or prayer for an announcement
-  if (/\b(?:in\s+jesus'?\s+name|heavenly\s+father|let\s+us\s+pray|chapter\s+\d+\s+verse)\b/i.test(raw)) {
+  // Extract contact / banking / person-callout signals
+  const directEmailMatch = raw.match(EMAIL_RE);
+  const spokenEmailMatch = !directEmailMatch ? raw.match(SPOKEN_EMAIL_RE) : null;
+  const emailAddress = directEmailMatch
+    ? directEmailMatch[1].trim()
+    : spokenEmailMatch
+    ? `${spokenEmailMatch[1]}@${spokenEmailMatch[2]}.${spokenEmailMatch[3]}`.toLowerCase()
+    : undefined;
+
+  const hasAccountSignal = ACCOUNT_KEYWORD_RE.test(raw);
+  const accountNumMatch = hasAccountSignal ? raw.match(ACCOUNT_NUMBER_RE) : null;
+  const accountDetails = hasAccountSignal
+    ? accountNumMatch?.[1]
+      ? raw.slice(Math.max(0, raw.search(ACCOUNT_KEYWORD_RE) - 10), Math.min(raw.length, (raw.indexOf(accountNumMatch[1]) + accountNumMatch[1].length + 45))).trim()
+      : raw.slice(Math.max(0, raw.search(ACCOUNT_KEYWORD_RE) - 8), Math.min(raw.length, raw.search(ACCOUNT_KEYWORD_RE) + 120)).trim()
+    : undefined;
+
+  const phoneMatch = raw.match(PHONE_RE);
+  const rawPhoneDigits = phoneMatch?.[1]?.replace(/\D/g, '') || '';
+  // Avoid confusing a 10-digit bank account number with a phone number when account keywords are present
+  const phoneNumber =
+    phoneMatch?.[1] &&
+    rawPhoneDigits.length >= 8 &&
+    rawPhoneDigits.length <= 15 &&
+    !(accountNumMatch && rawPhoneDigits === accountNumMatch[1])
+      ? phoneMatch[1].trim()
+      : undefined;
+
+  const personCalloutMatch = raw.match(PERSON_CALLOUT_RE);
+  const contactName = (personCalloutMatch?.[1] || personCalloutMatch?.[2] || '').trim() || undefined;
+  const hasContactOrAccountSignal = Boolean(
+    emailAddress || phoneNumber || accountDetails || personCalloutMatch
+  );
+
+  // Require either a natural announcement cue, a contact/account/person callout, or >=2 scheduling signals
+  if (!hasTrigger && !hasContactOrAccountSignal && !(dayMatch && (timeMatch || venueMatch))) {
+    return null;
+  }
+  // Avoid mistaking a sermon Bible quote or prayer for an announcement (unless explicit contact/account details were given)
+  if (
+    !hasContactOrAccountSignal &&
+    /\b(?:in\s+jesus'?\s+name|heavenly\s+father|let\s+us\s+pray|chapter\s+\d+\s+verse)\b/i.test(raw)
+  ) {
     return null;
   }
 
-  const stripped = raw
+  let stripped = raw
     .replace(/^(?:(?:quick|special|important|church)\s+)?announcements?[:.,\-\s]+/i, '')
     .replace(
       /^(?:please\s+(?:take\s+note|be\s+reminded|note)|take\s+note(?:\s+of\s+(?:the\s+following|this))?|this\s+is\s+to\s+(?:inform|remind|announce)\s+(?:everyone\s+|us\s+)?|kindly\s+(?:take\s+)?note|remember|don'?t\s+forget|do\s+not\s+forget)(?:\s+that)?[:.,\s]+/i,
       ''
     )
     .trim();
-  if (stripped.length < 14) return null;
+  if (spokenEmailMatch && emailAddress) {
+    stripped = stripped.replace(SPOKEN_EMAIL_RE, emailAddress);
+  }
+  if (stripped.length < 12) return null;
 
-  // Build concise, clean Event / Action headline
+  // Build concise, clean Event / Action / Contact headline
   const titleSource = stripped
     .replace(/^(?:notice\s+to\s+(?:all\s+)?[^:]{3,42}:\s*)/i, '')
     .replace(
@@ -1263,31 +1317,54 @@ export function extractAnnouncementFromText(
     )
     .trim();
   let title = '';
-  const subjectMatch = titleSource.match(
-    /^([A-Za-z0-9&'\-\s]{4,56}?)\s+(?:holds?|will\s+(?:hold|take\s+place|be\s+held|meet|begin|start)|is\s+(?:holding|coming\s+up|scheduled|happening|taking\s+place)|takes\s+place|comes\s+up|starts?|begins?|at\s+\d|in\s+the\b|every|this\s+coming|this|next|on\s+(?:Sunday|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday))/i
-  );
-  if (subjectMatch?.[1]) {
-    title = subjectMatch[1].replace(/^(?:our|the|a|an|that|all)\s+/i, '').trim();
+  if (accountDetails) {
+    title = /\btithe|offering|giving|seed\b/i.test(raw)
+      ? 'Church Giving & Account Details'
+      : 'Bank Account Details';
+  } else if (contactName && (phoneNumber || emailAddress)) {
+    title = `Contact Notice · ${contactName}`;
+  } else if (contactName && !hasTrigger && !dayMatch) {
+    title = `Attention · ${contactName}`;
+  } else if (emailAddress && !hasTrigger && !dayMatch) {
+    title = 'Contact Email Details';
+  } else if (phoneNumber && !hasTrigger && !dayMatch) {
+    title = 'Contact Phone Details';
+  } else if (/\b(?:car|vehicle|plate\s+number|parking\s+lot)\b/i.test(raw)) {
+    title = 'Vehicle / Parking Notice';
   }
-  if (!title || title.length < 4) {
-    title = titleSource
-      .split(/[.,;:]/)[0]
-      .replace(/\s+(?:at\s+\d.*|in\s+the\s+.*)$/i, '')
-      .split(/\s+/)
-      .slice(0, 7)
-      .join(' ')
-      .trim();
-  }
-  title = title
-    .replace(/\s+/g, ' ')
-    .slice(0, 64)
-    .split(/\s+/)
-    .map((w) => (/^(?:and|of|the|for|in|at|to|with|&)$/i.test(w) ? w.toLowerCase() : w.charAt(0).toUpperCase() + w.slice(1)))
-    .join(' ');
-  if (title.length > 0) title = title.charAt(0).toUpperCase() + title.slice(1);
-  if (title.length < 4) title = 'Church Announcement';
 
-  if (isNearDuplicateText(title, existingTitles) || isNearDuplicateText(stripped, existingTitles)) {
+  if (!title) {
+    const subjectMatch = titleSource.match(
+      /^([A-Za-z0-9&'\-\s]{4,56}?)\s+(?:holds?|will\s+(?:hold|take\s+place|be\s+held|meet|begin|start)|is\s+(?:holding|coming\s+up|scheduled|happening|taking\s+place)|takes\s+place|comes\s+up|starts?|begins?|at\s+\d|in\s+the\b|every|this\s+coming|this|next|on\s+(?:Sunday|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday))/i
+    );
+    if (subjectMatch?.[1]) {
+      title = subjectMatch[1].replace(/^(?:our|the|a|an|that|all)\s+/i, '').trim();
+    }
+    if (!title || title.length < 4) {
+      title = titleSource
+        .split(/[.,;:]/)[0]
+        .replace(/\s+(?:at\s+\d.*|in\s+the\s+.*)$/i, '')
+        .split(/\s+/)
+        .slice(0, 7)
+        .join(' ')
+        .trim();
+    }
+    title = title
+      .replace(/\s+/g, ' ')
+      .slice(0, 64)
+      .split(/\s+/)
+      .map((w) => (/^(?:and|of|the|for|in|at|to|with|&)$/i.test(w) ? w.toLowerCase() : w.charAt(0).toUpperCase() + w.slice(1)))
+      .join(' ');
+    if (title.length > 0) title = title.charAt(0).toUpperCase() + title.slice(1);
+    if (title.length < 4) title = 'Church Announcement';
+  }
+
+  const dedupProbe = `${title} ${stripped} ${phoneNumber || ''} ${emailAddress || ''} ${accountNumMatch?.[1] || ''}`.trim();
+  if (
+    isNearDuplicateText(stripped, existingTitles) ||
+    (!hasContactOrAccountSignal && isNearDuplicateText(title, existingTitles)) ||
+    isNearDuplicateText(dedupProbe, existingTitles)
+  ) {
     return null;
   }
 
@@ -1300,24 +1377,43 @@ export function extractAnnouncementFromText(
   else if (/\b(?:children|kids|sunday\s+school)\b/i.test(raw)) targetGroup = 'Children & Parents';
   else if (/\b(?:first[\s-]timers?|new\s+comers?|guests?|visitors?)\b/i.test(raw)) targetGroup = 'First-Timers & Guests';
 
-  const dateText = dayMatch ? dayMatch[1].replace(/\s+/g, ' ').trim() : 'Upcoming';
+  const dateText = dayMatch ? dayMatch[1].replace(/\s+/g, ' ').trim() : hasContactOrAccountSignal ? 'Notice' : 'Upcoming';
   const timeText = timeMatch
     ? timeMatch[1].replace(/\s+/g, ' ').trim().toUpperCase().replace(/A\.?M\.?/, 'AM').replace(/P\.?M\.?/, 'PM')
+    : hasContactOrAccountSignal
+    ? 'TBA'
     : 'See Details';
   const venue = venueMatch ? venueMatch[1].replace(/\s+/g, ' ').trim() : 'Main Sanctuary';
 
-  const summary = polishGrammaticalSentence(stripped);
-  if (summary.length < 16) return null;
+  const polishedBody = polishGrammaticalSentence(stripped);
+  if (polishedBody.length < 12) return null;
+
+  const extraLines: string[] = [];
+  if (contactName && !polishedBody.toLowerCase().includes(contactName.toLowerCase())) {
+    extraLines.push(`Contact: ${contactName}`);
+  }
+  if (phoneNumber && !polishedBody.includes(phoneNumber)) {
+    extraLines.push(`Phone: ${phoneNumber}`);
+  }
+  if (emailAddress && !polishedBody.toLowerCase().includes(emailAddress.toLowerCase())) {
+    extraLines.push(`Email: ${emailAddress}`);
+  }
+  const summary = extraLines.length > 0 ? `${polishedBody}\n${extraLines.join(' · ')}` : polishedBody;
 
   return {
     title,
     dateText,
     timeText,
     venue,
-    organizer: targetGroup === 'Entire Congregation' ? 'Church Office' : targetGroup,
+    organizer: contactName || (targetGroup === 'Entire Congregation' ? 'Church Office' : targetGroup),
     targetGroup,
     summary,
-    rawTranscript: raw.slice(0, 360),
+    draftCopy: summary,
+    contactName,
+    phoneNumber,
+    accountDetails,
+    emailAddress,
+    rawTranscript: raw.slice(0, 380),
   };
 }
 

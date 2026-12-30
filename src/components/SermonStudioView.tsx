@@ -227,6 +227,43 @@ export function SermonStudioView({
     );
   }
 
+  async function projectSermonOverviewSlide() {
+    const rawRefs = [
+      ...(sermon.scriptureIndex || []).map((s) => s.reference),
+      ...(sermon.outline || []).flatMap((o) => o.scriptures || []),
+      ...(sermon.quotes || []).map((q) => q.associatedScripture || ''),
+    ];
+    const seen = new Set<string>();
+    const citations: string[] = [];
+    for (const raw of rawRefs) {
+      const clean = String(raw || '')
+        .replace(/\s*\([^)]*\)\s*/g, ' ')
+        .replace(/["“”].*$/, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (!clean || clean.length > 48) continue;
+      const k = clean.toLowerCase();
+      if (seen.has(k)) continue;
+      seen.add(k);
+      citations.push(clean);
+      if (citations.length >= 6) break;
+    }
+    await onProjectSlide(
+      {
+        id: `slide-sermon-overview-${Date.now()}`,
+        type: 'sermon_overview',
+        title: sermon.title || sermon.centralTheme || 'Sunday Sermon',
+        body: citations.join(', '),
+        subtitle: sermon.speaker || 'Minister',
+        metadataLine: churchName,
+        themeId: 'theme-sermon',
+        verifiedSource: 'Sermon Overview',
+        timestamp: new Date().toISOString(),
+      },
+      'live'
+    );
+  }
+
   async function handleAddAnnouncement(e: React.FormEvent) {
     e.preventDefault();
     if (!annTitle.trim() || !annSummary.trim()) return;
@@ -392,6 +429,13 @@ export function SermonStudioView({
                 className="px-3.5 py-2 rounded-md bg-white/10 hover:bg-white/15 text-white text-xs font-medium"
               >
                 Project Recap Slide
+              </button>
+              <button
+                type="button"
+                onClick={projectSermonOverviewSlide}
+                className="px-3.5 py-2 rounded-md bg-white/10 hover:bg-white/15 border border-[#D4A853]/35 text-[#F0C76E] text-xs font-semibold"
+              >
+                Project Sermon Overview
               </button>
             </div>
             {failoverNote && <p className="text-xs text-amber-300">{failoverNote}</p>}

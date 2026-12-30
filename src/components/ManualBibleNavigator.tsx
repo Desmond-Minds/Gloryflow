@@ -6,13 +6,16 @@ import {
   ChevronRight,
   Eye,
   History,
+  Loader2,
   Radio,
   RotateCcw,
   Search,
   Sparkles,
+  X,
 } from 'lucide-react';
 import type {
   BibleTranslationCatalogItem,
+  BibleVerseRecord,
   ManualScriptureReference,
   ProjectionSlide,
   ServiceState,
@@ -31,6 +34,7 @@ interface ManualBibleNavigatorProps {
   bibleCatalog?: BibleTranslationCatalogItem[];
   pendingActions: Set<string>;
   compact?: boolean;
+  embeddedInTile?: boolean;
   onOpenFullScriptures?: () => void;
   onProjectManualPassage: (params: {
     book: string;
@@ -71,6 +75,7 @@ export function ManualBibleNavigator({
   bibleCatalog = [],
   pendingActions,
   compact = false,
+  embeddedInTile = false,
   onOpenFullScriptures,
   onProjectManualPassage,
   onReturnManualRef,
@@ -101,6 +106,11 @@ export function ManualBibleNavigator({
   const [disambiguationChoices, setDisambiguationChoices] = useState<ParsedBibleCandidate[]>([]);
   const [normalizedHint, setNormalizedHint] = useState<string | null>(null);
   const [syncedFromLiveBadge, setSyncedFromLiveBadge] = useState(false);
+
+  const [phraseResults, setPhraseResults] = useState<Array<BibleVerseRecord & { score?: number }>>([]);
+  const [isSearchingPhrase, setIsSearchingPhrase] = useState(false);
+  const [phraseSearchedQuery, setPhraseSearchedQuery] = useState<string | null>(null);
+  const phraseSearchSeqRef = useRef(0);
 
   const [chapterVerseCounts, setChapterVerseCounts] = useState<number[]>(() =>
     getFallbackChapterCounts(initialRef?.book || bibleBooks[0] || 'Genesis')
@@ -582,6 +592,130 @@ export function ManualBibleNavigator({
     });
   };
 
+  const runPhraseSearch = useCallback(
+    async (queryText: string, trans: string) => {
+      const cleaned = queryText.trim();
+      if (!cleaned) {
+        setPhraseResults([]);
+        setPhraseSearchedQuery(null);
+        setIsSearchingPhrase(false);
+        return;
+      }
+      const seq = ++phraseSearchSeqRef.current;
+      setIsSearchingPhrase(true);
+      setLocalError(null);
+      try {
+        const resp = await fetch('/api/bible/search', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ query: cleaned, translation: trans }),
+        });
+        if (seq !== phraseSearchSeqRef.current) return;
+        if (!resp.ok) {
+          setPhraseResults([]);
+          setPhraseSearchedQuery(cleaned);
+          return;
+        }
+        const data = (await resp.json()) as {
+          results?: Array<BibleVerseRecord & { score?: number }>;
+        };
+        if (seq !== phraseSearchSeqRef.current) return;
+        setPhraseResults(Array.isArray(data.results) ? data.results : []);
+        setPhraseSearchedQuery(cleaned);
+      } catch {
+        if (seq !== phraseSearchSeqRef.current) return;
+        setPhraseResults([]);
+        setPhraseSearchedQuery(cleaned);
+      } finally {
+        if (seq === phraseSearchSeqRef.current) {
+          setIsSearchingPhrase(false);
+        }
+      }
+    },
+    []
+  );
+
+  // Live debounced word & phrase search whenever input doesn't look like a chapter:verse reference
+  useEffect(() => {
+    const trimmed = quickInput.trim();
+    if (trimmed.length < 3) {
+      phraseSearchSeqRef.current += 1;
+      setIsSearchingPhrase(false);
+      if (trimmed.length === 0) {
+        setPhraseResults([]);
+        setPhraseSearchedQuery(null);
+      }
+      return;
+    }
+
+    const parsedRef = parseFlexibleBibleReference(trimmed, bibleBooks, bibleTranslations);
+    if (parsedRef) {
+      phraseSearchSeqRef.current += 1;
+      setIsSearchingPhrase(false);
+      setPhraseResults([]);
+      setPhraseSearchedQuery(null);
+      return;
+    }
+
+    const timer = setTimeout(() => {
+      void runPhraseSearch(trimmed, translation);
+    }, 240);
+
+    return () => clearTimeout(timer);
+  }, [quickInput, translation, bibleBooks, bibleTranslations, runPhraseSearch]);
+
+  const selectPhraseVerse = async (
+    verse: BibleVerseRecord,
+    target: 'preview' | 'live'
+  ) => {
+    const resolvedTrans =
+      bibleTranslations.find((t) => t.toLowerCase() === verse.translation.toLowerCase()) ||
+      verse.translation ||
+      translation;
+    const refLabel = `${verse.book} ${verse.chapter}:${verse.verse}`;
+    const optimisticSlide: ProjectionSlide = {
+      id: `slide-man-${verse.book}-${verse.chapter}-${verse.verse}-${Date.now()}`,
+      type: 'scripture',
+      title: refLabel,
+      body: verse.text,
+      subtitle: `${refLabel} · ${resolvedTrans}`,
+      themeId: 'theme-scripture',
+      verifiedSource: `Manual Bible Search (${resolvedTrans})`,
+      confidence: 1,
+      similarityScore: 1,
+      scriptureMatchKind: 'manual',
+      timestamp: new Date().toISOString(),
+    };
+
+    const nextKey = `${resolvedTrans.toUpperCase()}|${verse.book}`;
+    countsBookKeyRef.current = nextKey;
+    setChapterVerseCounts(
+      chapterCacheRef.current.get(nextKey) || getFallbackChapterCounts(verse.book)
+    );
+    setTranslation(resolvedTrans);
+    setBook(verse.book);
+    setChapter(verse.chapter);
+    setVerseStart(verse.verse);
+    setVerseEnd(verse.verse);
+    setPreviewLabel(`${refLabel} (${resolvedTrans})`);
+    setPreviewText(verse.text);
+    setLocalError(null);
+    setDisambiguationChoices([]);
+    setNormalizedHint(null);
+
+    flashSent(target);
+    await onProjectManualPassage({
+      book: verse.book,
+      chapter: verse.chapter,
+      verseStart: verse.verse,
+      verseEnd: verse.verse,
+      translation: resolvedTrans,
+      target,
+      pinManual: true,
+      optimisticSlide,
+    });
+  };
+
   const handleQuickRefSubmit = async (e: React.FormEvent, target: 'live' | 'preview' = 'live') => {
     e.preventDefault();
     const trimmed = quickInput.trim();
@@ -589,6 +723,15 @@ export function ManualBibleNavigator({
 
     // 1. Immediate flexible local parse (handles typos, natural phrasing, abbreviations, missing colons)
     const localParsed = parseFlexibleBibleReference(trimmed, bibleBooks, bibleTranslations);
+
+    // If the input doesn't look like a Bible reference (e.g. words/phrases like "the Lord is my shepherd"),
+    // run word/phrase search immediately instead of rejecting it as an invalid reference.
+    if (!localParsed) {
+      setDisambiguationChoices([]);
+      setNormalizedHint(null);
+      await runPhraseSearch(trimmed, translation);
+      return;
+    }
 
     // 2. Validate against the real server Bible DB for exact verification & disambiguation
     try {
@@ -629,6 +772,8 @@ export function ManualBibleNavigator({
             p.translation ||
             translation;
           setLocalError(null);
+          setPhraseResults([]);
+          setPhraseSearchedQuery(null);
           setDisambiguationChoices(p.alternatives || []);
           setNormalizedHint(
             trimmed.toLowerCase() !== p.normalizedLabel.toLowerCase()
@@ -688,14 +833,6 @@ export function ManualBibleNavigator({
       // Fall back to client-side flexible parser if network call fails
     }
 
-    if (!localParsed) {
-      setDisambiguationChoices([]);
-      setLocalError(
-        'Could not recognize that reference. Try e.g. "John 3:16", "john 3 16", "Psal 23 verse 3", or "1 Cor 13 4-7".'
-      );
-      return;
-    }
-
     if (!localParsed.isValidInCanon && localParsed.validationWarning) {
       setDisambiguationChoices(localParsed.alternatives || []);
       setLocalError(localParsed.validationWarning);
@@ -709,6 +846,8 @@ export function ManualBibleNavigator({
       : translation;
 
     setLocalError(null);
+    setPhraseResults([]);
+    setPhraseSearchedQuery(null);
     setDisambiguationChoices(localParsed.alternatives || []);
     setNormalizedHint(
       trimmed.toLowerCase() !== localParsed.normalizedLabel.toLowerCase()
@@ -718,6 +857,10 @@ export function ManualBibleNavigator({
     setQuickInput('');
     await projectParsedCandidate(localParsed, targetTrans, target);
   };
+
+  const isReferenceQuery = Boolean(
+    quickInput.trim() && parseFlexibleBibleReference(quickInput.trim(), bibleBooks, bibleTranslations)
+  );
 
   const manualRef = serviceState.manualScriptureRef;
   const recentRefs = (serviceState.recentManualScriptures || []).slice(0, compact ? 4 : 8);
@@ -797,15 +940,119 @@ export function ManualBibleNavigator({
     );
   };
 
+  const renderPhraseResults = () => {
+    if (!isSearchingPhrase && phraseSearchedQuery === null) return null;
+    return (
+      <div className="bg-[#12151D] border border-[#D4A853]/30 rounded p-2 space-y-1.5">
+        <div className="flex items-center justify-between gap-2 text-[10px]">
+          <span className="inline-flex items-center gap-1.5 text-neutral-300 truncate">
+            {isSearchingPhrase ? (
+              <>
+                <Loader2 className="w-3 h-3 animate-spin text-[#D4A853] shrink-0" />
+                <span>Searching verses for &ldquo;{quickInput.trim()}&rdquo;…</span>
+              </>
+            ) : (
+              <>
+                <Search className="w-3 h-3 text-[#D4A853] shrink-0" />
+                <span>
+                  <strong className="text-[#D4A853]">{phraseResults.length}</strong>{' '}
+                  {phraseResults.length === 1 ? 'match' : 'matches'} for &ldquo;{phraseSearchedQuery}&rdquo; ({translation})
+                </span>
+              </>
+            )}
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              setPhraseResults([]);
+              setPhraseSearchedQuery(null);
+              setQuickInput('');
+            }}
+            className="text-neutral-400 hover:text-white inline-flex items-center gap-0.5 shrink-0"
+          >
+            <X className="w-3 h-3" />
+            Clear
+          </button>
+        </div>
+
+        {!isSearchingPhrase && phraseResults.length === 0 && (
+          <p className="text-[11px] text-neutral-400 py-1">
+            No verses matched &ldquo;{phraseSearchedQuery}&rdquo; in {translation}. Try fewer words or a different translation.
+          </p>
+        )}
+
+        {phraseResults.length > 0 && (
+          <div className="max-h-[210px] overflow-y-auto space-y-1 pr-0.5">
+            {phraseResults.map((v) => {
+              const refLabel = `${v.book} ${v.chapter}:${v.verse}`;
+              return (
+                <div
+                  key={`${v.translation}-${v.book}-${v.chapter}-${v.verse}`}
+                  onClick={() => void selectPhraseVerse(v, 'preview')}
+                  onDoubleClick={() => void selectPhraseVerse(v, 'live')}
+                  title="Click to Preview · Double-click to Go Live"
+                  className="bg-[#0B0D11] hover:bg-white/[0.06] border border-white/10 hover:border-[#D4A853]/40 rounded px-2 py-1.5 cursor-pointer transition-colors"
+                >
+                  <div className="flex items-center justify-between gap-2 mb-0.5">
+                    <span className="text-[11px] font-bold text-[#D4A853] truncate">
+                      {refLabel}{' '}
+                      <span className="text-[10px] font-normal text-neutral-400">
+                        ({v.translation})
+                      </span>
+                    </span>
+                    <div
+                      className="flex items-center gap-1 shrink-0"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => void selectPhraseVerse(v, 'preview')}
+                        className="px-1.5 py-0.5 rounded bg-white/10 hover:bg-white/15 border border-white/10 text-[10px] text-white inline-flex items-center gap-0.5"
+                      >
+                        <Eye className="w-2.5 h-2.5" />
+                        Preview
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void selectPhraseVerse(v, 'live')}
+                        className="px-2 py-0.5 rounded bg-[#D4A853] hover:bg-[#e1b96b] text-[#0B0D11] text-[10px] font-bold inline-flex items-center gap-0.5"
+                      >
+                        <Radio className="w-2.5 h-2.5" />
+                        {serviceState.displayFrozen ? 'Stage' : 'Live'}
+                      </button>
+                    </div>
+                  </div>
+                  <p className="text-[11px] text-neutral-200 leading-snug line-clamp-2">
+                    {v.text}
+                  </p>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    );
+  };
+
   if (compact) {
     return (
-      <div className="bg-[#0B0D11] border border-[#D4A853]/30 rounded-md p-2.5 space-y-2">
+      <div
+        className={
+          embeddedInTile
+            ? 'space-y-2'
+            : 'bg-[#0B0D11] border border-[#D4A853]/30 rounded-md p-2.5 space-y-2'
+        }
+      >
         <div className="flex flex-wrap items-center justify-between gap-1.5">
           <div className="flex items-center gap-1.5 min-w-0">
-            <BookOpen className="w-3.5 h-3.5 text-[#D4A853] shrink-0" />
-            <span className="text-[11px] font-semibold text-[#D4A853] whitespace-nowrap">
-              Bible Picker
-            </span>
+            {!embeddedInTile && (
+              <>
+                <BookOpen className="w-3.5 h-3.5 text-[#D4A853] shrink-0" />
+                <span className="text-[11px] font-semibold text-[#D4A853] whitespace-nowrap">
+                  Bible Picker
+                </span>
+              </>
+            )}
             {syncedFromLiveBadge && (
               <span className="text-[9px] px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 whitespace-nowrap">
                 Synced with Live
@@ -813,7 +1060,13 @@ export function ManualBibleNavigator({
             )}
             {manualRef && !syncedFromLiveBadge && (
               <span className="text-[10px] text-neutral-400 truncate">
-                · Pinned: <strong className="text-neutral-200">{formatManualLabel(manualRef)}</strong>
+                {embeddedInTile ? 'Pinned: ' : '· Pinned: '}
+                <strong className="text-neutral-200">{formatManualLabel(manualRef)}</strong>
+              </span>
+            )}
+            {embeddedInTile && !syncedFromLiveBadge && !manualRef && (
+              <span className="text-[10px] text-neutral-400 truncate">
+                Search reference, word, or phrase · pick book/chapter/verse
               </span>
             )}
           </div>
@@ -844,7 +1097,7 @@ export function ManualBibleNavigator({
           </div>
         </div>
 
-        {/* Fast Flexible Type-to-Live Reference Input */}
+        {/* Fast Flexible Reference OR Word/Phrase Search Input */}
         <form onSubmit={(e) => void handleQuickRefSubmit(e, 'live')} className="flex items-center gap-1.5">
           <div className="relative flex-1 min-w-0">
             <Search className="w-3 h-3 text-neutral-500 absolute left-2 top-2" />
@@ -855,19 +1108,45 @@ export function ManualBibleNavigator({
                 setQuickInput(e.target.value);
                 if (localError) setLocalError(null);
               }}
-              placeholder='Type any ref e.g. "john 3 16", "Jon 3:16", "Psal 23 verse 3" & Enter…'
-              className="w-full bg-[#12151D] border border-white/15 rounded pl-7 pr-2 py-1 text-[11px] text-white placeholder:text-neutral-500 focus:border-[#D4A853] focus:outline-none"
+              placeholder='Search ref or words e.g. "John 3:16" or "Lord is my shepherd"…'
+              className="w-full bg-[#12151D] border border-white/15 rounded pl-7 pr-6 py-1 text-[11px] text-white placeholder:text-neutral-500 focus:border-[#D4A853] focus:outline-none"
             />
+            {quickInput && (
+              <button
+                type="button"
+                aria-label="Clear Bible search"
+                onClick={() => {
+                  setQuickInput('');
+                  setPhraseResults([]);
+                  setPhraseSearchedQuery(null);
+                  setLocalError(null);
+                }}
+                className="absolute right-1.5 top-1.5 text-neutral-500 hover:text-white"
+              >
+                <X className="w-3 h-3" />
+              </button>
+            )}
           </div>
           <button
             type="submit"
             className="px-2.5 py-1 rounded bg-[#D4A853] hover:bg-[#e1b96b] text-[#0B0D11] text-[10px] font-bold whitespace-nowrap active:scale-95 transition-transform"
           >
-            {serviceState.displayFrozen ? 'Prep Preview' : 'Jump Live'}
+            {isSearchingPhrase
+              ? 'Searching…'
+              : isReferenceQuery
+              ? serviceState.displayFrozen
+                ? 'Prep Preview'
+                : 'Jump Live'
+              : quickInput.trim()
+              ? 'Search'
+              : serviceState.displayFrozen
+              ? 'Prep / Search'
+              : 'Go / Search'}
           </button>
         </form>
 
         {renderDisambiguationBar()}
+        {renderPhraseResults()}
 
         {/* Compact Interconnected Dropdown Selector: Trans | Book | Ch | From | To */}
         <div className="grid grid-cols-12 gap-1.5 items-center">
@@ -1052,7 +1331,7 @@ export function ManualBibleNavigator({
         )}
       </div>
 
-      {/* Fast Flexible Type-to-Live Reference Input */}
+      {/* Fast Flexible Reference OR Word/Phrase Search Input */}
       <form onSubmit={(e) => void handleQuickRefSubmit(e, 'live')} className="flex flex-wrap items-center gap-2">
         <div className="relative flex-1 min-w-[200px]">
           <Search className="w-3.5 h-3.5 text-neutral-500 absolute left-2.5 top-2" />
@@ -1063,19 +1342,45 @@ export function ManualBibleNavigator({
               setQuickInput(e.target.value);
               if (localError) setLocalError(null);
             }}
-            placeholder='Flexible jump: "john 3 16", "Jon 3:16", "Psal 23 verse 3", "1 Cor 13 4-7"…'
-            className="w-full bg-[#12151D] border border-white/15 rounded pl-8 pr-3 py-1.5 text-xs text-white placeholder:text-neutral-500 focus:border-[#D4A853] focus:outline-none"
+            placeholder='Search ref or words/phrases: "John 3:16", "Lord is my shepherd", "no weapon formed"…'
+            className="w-full bg-[#12151D] border border-white/15 rounded pl-8 pr-7 py-1.5 text-xs text-white placeholder:text-neutral-500 focus:border-[#D4A853] focus:outline-none"
           />
+          {quickInput && (
+            <button
+              type="button"
+              aria-label="Clear Bible search"
+              onClick={() => {
+                setQuickInput('');
+                setPhraseResults([]);
+                setPhraseSearchedQuery(null);
+                setLocalError(null);
+              }}
+              className="absolute right-2 top-2 text-neutral-500 hover:text-white"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
         </div>
         <button
           type="submit"
           className="px-3 py-1.5 rounded bg-[#D4A853] hover:bg-[#e1b96b] text-[#0B0D11] text-xs font-bold whitespace-nowrap active:scale-95 transition-transform"
         >
-          {serviceState.displayFrozen ? 'Prep Preview' : 'Jump Live'}
+          {isSearchingPhrase
+            ? 'Searching…'
+            : isReferenceQuery
+            ? serviceState.displayFrozen
+              ? 'Prep Preview'
+              : 'Jump Live'
+            : quickInput.trim()
+            ? 'Search'
+            : serviceState.displayFrozen
+            ? 'Prep / Search'
+            : 'Go / Search'}
         </button>
       </form>
 
       {renderDisambiguationBar()}
+      {renderPhraseResults()}
 
       {/* Interconnected Translation → Book → Chapter → From Verse → To Verse */}
       <div className="grid grid-cols-2 sm:grid-cols-6 gap-2 items-end">

@@ -70,14 +70,74 @@ export const SERMON_ACTIVE_STAGES = new Set<ServiceStage>([
 ]);
 
 export function computeSermonModeActive(s: ServiceState): boolean {
-  if (s.sermonModeManual === 'on') return true;
   if (s.sermonModeManual === 'off') return false;
+  if (s.singingDetected) return false;
   const mode = s.activeListeningMode || 'auto';
-  if (mode === 'sermon') return true;
   if (mode === 'prayer' || mode === 'song' || mode === 'hymn' || mode === 'announcements') {
     return false;
   }
+  if (s.sermonModeManual === 'on') return true;
+  if (mode === 'sermon') return true;
   return SERMON_ACTIVE_STAGES.has(s.currentStage);
+}
+
+export function getKeyPointIntervalMs(s: ServiceState): number {
+  const intervalMin = Math.min(30, Math.max(1, Number(s.keyPointBroadcastIntervalMin) || 5));
+  return intervalMin * 60_000;
+}
+
+export function isKeyPointIntervalElapsed(s: ServiceState, nowMs = Date.now()): boolean {
+  const lastRaw = s.lastKeyPointBroadcastAt;
+  if (!lastRaw) return true;
+  const lastMs = Date.parse(lastRaw);
+  if (!Number.isFinite(lastMs) || lastMs <= 0) return true;
+  return nowMs - lastMs >= getKeyPointIntervalMs(s);
+}
+
+export function buildChurchWelcomeSlide(
+  s: ServiceState,
+  preparedSlides?: import('../shared/types.ts').PreparedSlide[]
+): ProjectionSlide {
+  const customWelcome = (preparedSlides || []).find((ps) => ps.template === 'welcome');
+  if (customWelcome) {
+    return {
+      id: `slide-welcome-${Date.now()}`,
+      type: 'welcome',
+      title: customWelcome.title || s.churchName || 'Welcome to Church',
+      body: customWelcome.body || s.serviceTitle || 'Sunday Celebration Service',
+      subtitle: customWelcome.footer || customWelcome.kicker || `${s.churchName} · Sanctuary Display`,
+      metadataLine: s.churchName,
+      themeId: customWelcome.themeId || s.universalThemeId || 'theme-worship',
+      preparedSlideId: customWelcome.id,
+      verifiedSource: 'Church Welcome Slide',
+      confidence: 1.0,
+      timestamp: new Date().toISOString(),
+    };
+  }
+  return {
+    id: `slide-welcome-${Date.now()}`,
+    type: 'welcome',
+    title: s.churchName || 'Grace Covenant Sanctuary',
+    body: s.serviceTitle || 'Welcome to Worship',
+    subtitle: `${s.churchName || 'Church'} · Sanctuary Display`,
+    metadataLine: 'We are glad you are here',
+    themeId: s.universalThemeId || 'theme-worship',
+    verifiedSource: 'Church Welcome Slide',
+    confidence: 1.0,
+    timestamp: new Date().toISOString(),
+  };
+}
+
+function isBlankOrEmptySlide(slide: ProjectionSlide | null | undefined): boolean {
+  if (!slide) return true;
+  if (slide.type === 'blank') return true;
+  const hasText = Boolean(slide.title?.trim() || slide.body?.trim());
+  const hasVisualMedia = Boolean(
+    slide.customLayout?.backgroundImageUrl ||
+      slide.customLayout?.backgroundVideoUrl ||
+      slide.customLayout?.portraitUrl
+  );
+  return !hasText && !hasVisualMedia;
 }
 
 export function themeIdForStage(stage: ServiceStage): string {
@@ -206,6 +266,8 @@ export class ServiceContextEngine {
   private pendingStageCandidate: { stage: ServiceStage; hits: number } | null = null;
   private lastSlideChangeMs = 0;
   private lastManualStepMs = 0;
+  private lastManualLiveAtMs = 0;
+  private currentLiveIsManual = false;
   private scriptureHistory: ScriptureRefSnapshot[] = [];
 
   constructor(store: PersistedStoreData) {
@@ -218,6 +280,12 @@ export class ServiceContextEngine {
       bibleStore.loadCustomVerses(store.customVerses);
     }
     this.store.serviceState.sermonModeActive = computeSermonModeActive(this.store.serviceState);
+    if (isBlankOrEmptySlide(this.store.serviceState.liveSlide)) {
+      this.store.serviceState.liveSlide = buildChurchWelcomeSlide(
+        this.store.serviceState,
+        this.store.preparedSlides
+      );
+    }
   }
 
   getStore(): PersistedStoreData {
@@ -229,12 +297,30 @@ export class ServiceContextEngine {
   }
 
   getState(): ServiceState {
-    this.store.serviceState.sermonModeActive = computeSermonModeActive(this.store.serviceState);
-    return this.store.serviceState;
+    const s = this.store.serviceState;
+    s.sermonModeActive = computeSermonModeActive(s);
+    if (isBlankOrEmptySlide(s.liveSlide)) {
+      s.liveSlide = buildChurchWelcomeSlide(s, this.store.preparedSlides);
+    }
+    return s;
+  }
+
+  getLastSlideChangeMs(): number {
+    return this.lastSlideChangeMs;
+  }
+
+  getLastManualLiveAtMs(): number {
+    return this.lastManualLiveAtMs;
+  }
+
+  isManualLiveActive(): boolean {
+    return this.currentLiveIsManual;
   }
 
   markManualScriptureStep() {
     this.lastManualStepMs = Date.now();
+    this.lastManualLiveAtMs = Date.now();
+    this.currentLiveIsManual = true;
   }
 
   isInManualStepGuard(windowMs = 2800): boolean {
@@ -355,8 +441,8 @@ export class ServiceContextEngine {
     }
   }
 
-  resolveEffectiveThemeId(slide: Pick<ProjectionSlide, 'type' | 'themeId'>): string {
-    if (slide.type === 'prepared') return slide.themeId;
+  resolveEffectiveThemeId(slide: Pick<ProjectionSlide, 'type' | 'themeId' | 'customLayout'>): string {
+    if (slide.type === 'prepared' || slide.customLayout) return slide.themeId;
     const uid = this.store.serviceState.universalThemeId;
     if (uid && themeExists(this.store, uid)) {
       return uid;
@@ -491,9 +577,38 @@ export class ServiceContextEngine {
     s.recentManualScriptures = [snap, ...deduped].slice(0, 12);
   }
 
-  applySlideToPreviewOrLive(rawSlide: ProjectionSlide, forceLive = false): { projectedLive: boolean } {
+  applySlideToPreviewOrLive(
+    rawSlide: ProjectionSlide,
+    forceLive = false,
+    opts?: { isManual?: boolean; keepInSuggestions?: boolean }
+  ): { projectedLive: boolean } {
     const s = this.store.serviceState;
-    const slide = this.withUniversalTheme(rawSlide);
+    const resolvedRaw = isBlankOrEmptySlide(rawSlide)
+      ? buildChurchWelcomeSlide(s, this.store.preparedSlides)
+      : rawSlide;
+    const slide = this.withUniversalTheme(resolvedRaw);
+    const now = Date.now();
+    const isManual = opts?.isManual ?? forceLive;
+    const isKeyPointOrQuote =
+      slide.type === 'key_point' || slide.type === 'quotation' || slide.type === 'sermon_recap';
+    const isProtectedStage =
+      s.currentStage === 'Altar call' ||
+      s.currentStage === 'Intercessory prayer' ||
+      s.currentStage === 'Opening prayer' ||
+      s.activeListeningMode === 'prayer';
+    const inSermonMode = computeSermonModeActive(s);
+
+    // STRICT SERMON-MODE & INTERVAL GUARD for automatic key points, preacher quotes, and punchlines:
+    // Suppress completely outside Sermon Mode, and block new auto-generation/projection until full X-minute cooldown elapses.
+    if (!forceLive && isKeyPointOrQuote) {
+      if (!inSermonMode || isProtectedStage || s.singingDetected) {
+        return { projectedLive: false };
+      }
+      if (!isKeyPointIntervalElapsed(s, now)) {
+        return { projectedLive: false };
+      }
+    }
+
     s.previewSlide = slide;
 
     // HARD FREEZE GUARD: When Live Display is frozen, neither Auto-Live nor manual live triggers
@@ -505,7 +620,7 @@ export class ServiceContextEngine {
       }
       s.liveSlide = { ...s.frozenSlide };
       s.latestBackgroundSlide = slide;
-      if (!forceLive) {
+      if (!forceLive || opts?.keepInSuggestions) {
         this.enqueueSuggestion(slide);
       } else if (slide.id) {
         s.queuedSuggestions = s.queuedSuggestions.filter(
@@ -516,45 +631,66 @@ export class ServiceContextEngine {
       return { projectedLive: false };
     }
 
-    const now = Date.now();
     const minDurationMs = s.minimumQuoteDurationSec * 1000;
-    const isProtectedStage =
-      s.currentStage === 'Altar call' ||
-      s.currentStage === 'Intercessory prayer' ||
-      s.currentStage === 'Opening prayer' ||
-      s.activeListeningMode === 'prayer';
 
     if (forceLive) {
       s.liveSlide = slide;
-      // Immediately clear the accepted suggestion from queuedSuggestions so Go Live gives unmistakable feedback
-      if (slide.id) {
+      // Clear accepted suggestion unless explicitly preserved (e.g. live announcements kept in suggestions for manual re-display)
+      if (opts?.keepInSuggestions) {
+        this.enqueueSuggestion(slide);
+      } else if (slide.id) {
         s.queuedSuggestions = s.queuedSuggestions.filter(
           (item) => item.id !== slide.id && !(item.type === slide.type && item.title === slide.title)
         );
       }
+      if (slide.type === 'key_point' || slide.type === 'quotation') {
+        const ivMs = getKeyPointIntervalMs(s);
+        s.lastKeyPointBroadcastAt = new Date(now).toISOString();
+        s.nextKeyPointBroadcastAt = new Date(now + ivMs).toISOString();
+      }
       this.recordLiveScripture(slide);
       this.recordLiveSong(slide);
       this.lastSlideChangeMs = now;
+      if (isManual) {
+        this.lastManualLiveAtMs = now;
+        this.currentLiveIsManual = true;
+      } else {
+        this.currentLiveIsManual = false;
+      }
       this.persist();
       return { projectedLive: true };
     }
 
     if (s.autonomyMode === 'autonomous') {
-      const inSermonMode = computeSermonModeActive(s);
-
-      // Strict Mode Separation Guard:
-      // 1. Key points, punchlines, and sermon summaries ONLY project during Sermon Mode.
-      if (
-        (slide.type === 'key_point' || slide.type === 'quotation' || slide.type === 'sermon_recap') &&
-        !inSermonMode
-      ) {
-        return { projectedLive: false };
+      // 1. Key points, preacher quotes, punchlines, and sermon summaries ONLY project during Sermon Mode
+      //    and strictly obey the full X-minute interval cooldown setting.
+      if (isKeyPointOrQuote) {
+        if (
+          !inSermonMode ||
+          isProtectedStage ||
+          s.singingDetected ||
+          s.autoKeyPointBroadcastEnabled === false ||
+          s.keyPointBroadcastTarget === 'suggestion' ||
+          !isKeyPointIntervalElapsed(s, now)
+        ) {
+          return { projectedLive: false };
+        }
+        if (slide.type === 'quotation' && !s.autoProjectVerbatimQuotes) {
+          this.enqueueSuggestion(slide);
+          this.persist();
+          return { projectedLive: false };
+        }
+        if (
+          s.liveSlide.type === 'scripture' &&
+          now - this.lastSlideChangeMs < Math.min(8000, minDurationMs)
+        ) {
+          this.enqueueSuggestion(slide);
+          this.persist();
+          return { projectedLive: false };
+        }
       }
 
-      // 2. Zero announcement callouts or summary lists while Sermon Mode is active.
-      if (slide.type === 'announcement' && inSermonMode) {
-        return { projectedLive: false };
-      }
+      // 2. Announcements are GLOBAL (mode-independent) and trigger in any mode!
 
       // 3. Hard Active Hymn Lock: never allow an automatic trigger to overwrite a locked hymn with another song/slide.
       if (
@@ -567,56 +703,32 @@ export class ServiceContextEngine {
         return { projectedLive: false };
       }
 
-      // Structural guard: paraphrases auto-project when similarity >= configured threshold
-      // and listening mode is not explicitly locked to worship/prayer/announcements.
+      // Structural guard: paraphrases auto-project ONLY in Sermon Mode when similarity >= configured threshold
       if (slide.type === 'scripture' && slide.scriptureMatchKind === 'paraphrase') {
         const sim = slide.similarityScore ?? slide.confidence ?? 0;
         const threshold =
           typeof s.paraphraseAutoThreshold === 'number' && Number.isFinite(s.paraphraseAutoThreshold)
             ? Math.max(0.65, Math.min(0.95, s.paraphraseAutoThreshold))
             : 0.8;
-        const modeBlocked =
-          s.sermonModeManual === 'off' ||
-          s.activeListeningMode === 'song' ||
-          s.activeListeningMode === 'hymn' ||
-          s.activeListeningMode === 'prayer' ||
-          s.activeListeningMode === 'announcements';
-        const allowParaphraseLive =
-          (inSermonMode || !modeBlocked) && !isProtectedStage && sim >= threshold;
+        const allowParaphraseLive = inSermonMode && !isProtectedStage && sim >= threshold;
         if (!allowParaphraseLive) {
           this.enqueueSuggestion(slide);
           this.persist();
           return { projectedLive: false };
         }
       }
-      // Respect faithful quotation & prayer timing guards
-      if (slide.type === 'quotation' && !s.autoProjectVerbatimQuotes) {
-        this.enqueueSuggestion(slide);
-        return { projectedLive: false };
-      }
-      if ((slide.type === 'quotation' || slide.type === 'key_point') && isProtectedStage) {
-        this.enqueueSuggestion(slide);
-        return { projectedLive: false };
-      }
-      if (
-        (slide.type === 'quotation' || slide.type === 'key_point') &&
-        (s.liveSlide.type === 'quotation' || s.liveSlide.type === 'key_point') &&
-        now - this.lastSlideChangeMs < minDurationMs
-      ) {
-        this.enqueueSuggestion(slide);
-        return { projectedLive: false };
-      }
-      if (
-        slide.type === 'key_point' &&
-        s.liveSlide.type === 'scripture' &&
-        now - this.lastSlideChangeMs < Math.min(8000, minDurationMs)
-      ) {
-        this.enqueueSuggestion(slide);
-        return { projectedLive: false };
-      }
+
       s.liveSlide = slide;
-      // Remove newly projected slide from queuedSuggestions so already-live passages don't clog the queue
-      if (slide.type === 'scripture' && slide.title) {
+      // Record key-point cooldown timestamp whenever a key point/quote/summary projects automatically
+      if (isKeyPointOrQuote) {
+        const ivMs = getKeyPointIntervalMs(s);
+        s.lastKeyPointBroadcastAt = new Date(now).toISOString();
+        s.nextKeyPointBroadcastAt = new Date(now + ivMs).toISOString();
+      }
+      // Keep announcements in queuedSuggestions so the operator can always re-display them manually
+      if (slide.type === 'announcement' || opts?.keepInSuggestions) {
+        this.enqueueSuggestion(slide);
+      } else if (slide.type === 'scripture' && slide.title) {
         const liveTitleLower = slide.title.trim().toLowerCase();
         s.queuedSuggestions = s.queuedSuggestions.filter(
           (item) => !(item.type === 'scripture' && item.title.trim().toLowerCase() === liveTitleLower)
@@ -625,6 +737,7 @@ export class ServiceContextEngine {
       this.recordLiveScripture(slide);
       this.recordLiveSong(slide);
       this.lastSlideChangeMs = now;
+      this.currentLiveIsManual = false;
       this.persist();
       return { projectedLive: true };
     }
@@ -676,8 +789,11 @@ export class ServiceContextEngine {
 
   promotePreviewToLive() {
     const s = this.store.serviceState;
+    const rawCandidate = isBlankOrEmptySlide(s.previewSlide)
+      ? buildChurchWelcomeSlide(s, this.store.preparedSlides)
+      : s.previewSlide;
     const candidate = this.withUniversalTheme({
-      ...s.previewSlide,
+      ...rawCandidate,
     });
     if (s.displayFrozen) {
       s.latestBackgroundSlide = candidate;
@@ -685,10 +801,18 @@ export class ServiceContextEngine {
       this.persist();
       return;
     }
+    const now = Date.now();
     s.liveSlide = candidate;
+    if (candidate.type === 'key_point' || candidate.type === 'quotation') {
+      const ivMs = getKeyPointIntervalMs(s);
+      s.lastKeyPointBroadcastAt = new Date(now).toISOString();
+      s.nextKeyPointBroadcastAt = new Date(now + ivMs).toISOString();
+    }
     this.recordLiveScripture(s.liveSlide);
     this.recordLiveSong(s.liveSlide);
-    this.lastSlideChangeMs = Date.now();
+    this.lastSlideChangeMs = now;
+    this.lastManualLiveAtMs = now;
+    this.currentLiveIsManual = true;
     this.persist();
   }
 

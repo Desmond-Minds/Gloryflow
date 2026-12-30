@@ -137,7 +137,16 @@ export function StageCanvas({
     return () => window.removeEventListener('resize', update);
   }, []);
 
-  const displayBody = slide.type === 'quotation' ? `“${slide.body}”` : slide.body;
+  const isBlankFallback =
+    slide.type === 'blank' || (!slide.title?.trim() && !slide.body?.trim());
+  const displayBody =
+    slide.type === 'sermon_overview'
+      ? slide.title || 'Sunday Sermon'
+      : isBlankFallback
+      ? slide.subtitle || 'Welcome to Service'
+      : slide.type === 'quotation'
+      ? `“${slide.body}”`
+      : slide.body;
   const hasVisibleCaption = Boolean(showLiveCaption && liveCaptionText?.trim() && !blackout);
 
   // EasyWorship-style bold auto-fit: binary search the largest crisp size that fills the stage box without clipping
@@ -833,7 +842,20 @@ export function StageCanvas({
                     {slide.title}
                   </p>
                 )}
-                {slide.type === 'welcome' && (
+                {slide.type === 'sermon_overview' && (
+                  <p
+                    className="font-extrabold tracking-[0.16em] uppercase shrink-0"
+                    style={{
+                      fontSize: `${categoryPx}px`,
+                      marginBottom: `${Math.max(4, Math.round(24 * scale))}px`,
+                      color: accentColorResolved,
+                      textShadow: shadowValue,
+                    }}
+                  >
+                    {slide.metadataLine ? `${slide.metadataLine} · Sermon` : 'Sermon Overview'}
+                  </p>
+                )}
+                {(slide.type === 'welcome' || isBlankFallback) && (
                   <p
                     className="font-extrabold tracking-tight shrink-0"
                     style={{
@@ -843,7 +865,7 @@ export function StageCanvas({
                       textShadow: shadowValue,
                     }}
                   >
-                    {slide.title}
+                    {slide.title || 'Welcome'}
                   </p>
                 )}
 
@@ -914,6 +936,44 @@ export function StageCanvas({
                         }}
                       >
                         {slide.metadataLine}
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                {slide.type === 'sermon_overview' && (
+                  <div
+                    className={`border-t w-full max-w-[86%] shrink-0 flex flex-col ${alignClass}`}
+                    style={{
+                      marginTop: `${Math.max(6, Math.round(32 * scale))}px`,
+                      paddingTop: `${Math.max(5, Math.round(22 * scale))}px`,
+                      borderColor: isLightTheme ? 'rgba(15,23,42,0.22)' : 'rgba(255,255,255,0.22)',
+                      gap: `${Math.max(4, Math.round(14 * scale))}px`,
+                    }}
+                  >
+                    {slide.body?.trim() && (
+                      <p
+                        className="font-extrabold tracking-wide"
+                        style={{
+                          fontSize: `${Math.max(9, Math.round(42 * scale * refScale))}px`,
+                          color: accentColorResolved,
+                          textShadow: shadowValue,
+                        }}
+                      >
+                        {slide.body}
+                      </p>
+                    )}
+                    {slide.subtitle?.trim() && (
+                      <p
+                        className={`font-semibold tracking-wide ${
+                          isLightTheme ? 'text-slate-900/90' : 'text-white/90'
+                        }`}
+                        style={{
+                          fontSize: `${Math.max(8, Math.round(34 * scale * refScale))}px`,
+                          textShadow: shadowValue,
+                        }}
+                      >
+                        {slide.subtitle}
                       </p>
                     )}
                   </div>

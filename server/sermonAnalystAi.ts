@@ -41,7 +41,7 @@ interface AnalystAiJsonOutput {
 }
 
 const IMPLICIT_ANNOUNCEMENT_CUE_REGEX =
-  /\b(?:next\s+(?:sunday|week|saturday|friday|thursday|wednesday|tuesday|monday|month)|this\s+(?:sunday|saturday|friday|thursday|wednesday|tuesday|monday|evening|afternoon|week)|tomorrow|on\s+(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)|by\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)|at\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)|(?:choir|youth|men'?s|women'?s|workers?|ushers?|teens?|children|singles?|couples?|elders?|deacons?|leaders?|pastors?|prayer\s+band|media\s+team|evangelism)\s+(?:meeting|rehearsal|practice|fellowship|breakfast|dinner|retreat|conference|hangout|vigil|outreach|class|training)|(?:don'?t\s+forget|remember\s+(?:to|that|our|we)|remind\s+(?:the|everyone|our)|before\s+(?:we\s+close|i\s+forget|you\s+leave)|please\s+note|take\s+note|moved\s+to|rescheduled|registration\s+(?:closes|ends|opens|is\s+open)|sign\s+up|thanksgiving\s+service|communion\s+service|baptism|child\s+dedication|baby\s+dedication|night\s+vigil|fasting\s+and\s+prayer|prayer\s+and\s+fasting|crusade|convention|harvest|revival|seminar|workshop|outreach|midweek\s+service|bible\s+study|cell\s+meeting|house\s+fellowship|announcement|announcements|notice))\b/i;
+  /\b(?:next\s+(?:sunday|week|saturday|friday|thursday|wednesday|tuesday|monday|month)|this\s+(?:sunday|saturday|friday|thursday|wednesday|tuesday|monday|evening|afternoon|week)|tomorrow|on\s+(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)|by\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)|at\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)|(?:choir|youth|men'?s|women'?s|workers?|ushers?|teens?|children|singles?|couples?|elders?|deacons?|leaders?|pastors?|prayer\s+band|media\s+team|evangelism)\s+(?:meeting|rehearsal|practice|fellowship|breakfast|dinner|retreat|conference|hangout|vigil|outreach|class|training)|(?:don'?t\s+forget|remember\s+(?:to|that|our|we)|remind\s+(?:the|everyone|our)|before\s+(?:we\s+close|i\s+forget|you\s+leave)|please\s+note|take\s+note|moved\s+to|rescheduled|registration\s+(?:closes|ends|opens|is\s+open)|sign\s+up|thanksgiving\s+service|communion\s+service|baptism|child\s+dedication|baby\s+dedication|night\s+vigil|fasting\s+and\s+prayer|prayer\s+and\s+fasting|crusade|convention|harvest|revival|seminar|workshop|outreach|midweek\s+service|bible\s+study|cell\s+meeting|house\s+fellowship|announcement|announcements|notice)|account\s+(?:number|no\.?|name|details?)|bank\s+(?:account|details?|transfer)|zelle|cash\s*app|venmo|paypal|paybill|m-?pesa|gtbank|zenith|access\s+bank|first\s+bank|uba|opay|palmpay|kuda|moniepoint|@[a-z0-9.-]+\.[a-z]{2,}|(?:\+?\d[\d\s\-()]{7,16}\d)|(?:please\s+|kindly\s+)?(?:see|contact|call|meet)\s+(?:pastor|brother|sister|deacon|deaconess|elder|mr\.?|mrs\.?|miss|dr\.?))\b/i;
 
 const EXPLICIT_ANNOUNCEMENT_HEADER_REGEX =
   /\b(?:announcement|announcements|church\s+notice|family\s+news|for\s+our\s+announcements|listen\s+to\s+these\s+announcements)\b/i;
@@ -209,10 +209,11 @@ YOUR THREE PRIMARY MISSIONS:
 
 3. CONTEXTUAL & IMPLICIT CHURCH ANNOUNCEMENTS (CRITICAL):
    - Detect announcements EVEN WHEN the speaker never says the word "announcement" (e.g., "Before we close, let's remember we have midweek communion next Wednesday at 5:30 PM", "Tell the choir rehearsal moved to Friday at 6pm", "Youth fellowship meets Saturday morning at the annex").
+   - ALSO detect any announcement or callout mentioning a person's name, phone number, bank account / giving details, or email address (preserve the exact name, phone number, account number/bank, and email address verbatim in draftCopy!).
    - For EVERY detected announcement:
-     * title: Concise event title (e.g., "Midweek Communion Service").
+     * title: Concise event or contact title (e.g., "Midweek Communion Service", "Church Giving Account Details", "Contact Notice — Sister Grace").
      * broadcastTitle: Clean uppercase broadcast title (e.g., "MIDWEEK COMMUNION SERVICE — WEDNESDAY, 5:30 PM").
-     * draftCopy: Warm, polished 1–2 sentence ready-to-project church announcement copy.
+     * draftCopy: Warm, polished 1–2 sentence ready-to-project church announcement copy preserving exact names, phone numbers, account numbers, and emails.
      * dateText & rawDatePhrase: Date mentioned in speech.
      * timeText, venue, targetGroup, organizer, registrationDeadline.
      * uncertainFields: Array of field names (e.g. ["time", "venue"]) that were missing or unclear in speech.
@@ -500,7 +501,11 @@ export function runOfflineTranscriptAnalysis(
       /\b(?:sunday|monday|tuesday|wednesday|thursday|friday|saturday|tomorrow|next\s+week|this\s+week|\d{1,2}(?::\d{2})?\s*(?:am|pm)|moved\s+to|rescheduled|closes|deadline|remind|don'?t\s+forget|do\s+not\s+forget|remember|before\s+we\s+close|announcement|venue|hall|annex|sanctuary|auditorium|zoom)\b/i.test(
         chunk
       );
-    if (!hasChurchEventOrGroup || !hasTimeOrReminder) return false;
+    const hasContactOrAccountDetails =
+      /\b(?:account\s+(?:number|no\.?|name|details?)|bank\s+(?:account|details?|transfer)|zelle|cash\s*app|venmo|paypal|paybill|m-?pesa|gtbank|zenith|access\s+bank|first\s+bank|uba|opay|palmpay|kuda|moniepoint|@[a-z0-9.-]+\.[a-z]{2,}|(?:\+?\d[\d\s\-()]{7,16}\d)|(?:please\s+|kindly\s+)?(?:see|contact|call|meet)\s+(?:pastor|brother|sister|deacon|deaconess|elder|mr\.?|mrs\.?|miss|dr\.?))\b/i.test(
+        chunk
+      );
+    if (!hasContactOrAccountDetails && (!hasChurchEventOrGroup || !hasTimeOrReminder)) return false;
     if (isNearDuplicate(chunk, seenExcerpts)) return false;
     seenExcerpts.push(chunk);
 

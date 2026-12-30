@@ -27,6 +27,7 @@ interface PreviewSongHymnDeckProps {
   buildSongSlide: (song: SongRecord, sectionIdx: number) => ProjectionSlide;
   onProjectSlide: (slide?: ProjectionSlide, target?: 'live' | 'preview') => Promise<void>;
   onCreateSong?: (song: SongRecord) => Promise<void>;
+  embeddedInTile?: boolean;
 }
 
 interface DraftSectionBlock {
@@ -193,6 +194,7 @@ export function PreviewSongHymnDeck({
   buildSongSlide,
   onProjectSlide,
   onCreateSong,
+  embeddedInTile = false,
 }: PreviewSongHymnDeckProps) {
   const [deckMode, setDeckMode] = useState<'select' | 'paste'>('select');
   const [query, setQuery] = useState('');
@@ -454,7 +456,13 @@ export function PreviewSongHymnDeck({
   };
 
   return (
-    <div className="flex-1 flex flex-col space-y-2 pt-1 border-t border-white/8">
+    <div
+      className={
+        embeddedInTile
+          ? 'flex-1 flex flex-col space-y-2'
+          : 'flex-1 flex flex-col space-y-2 pt-1 border-t border-white/8'
+      }
+    >
       {/* Header Row: Mode Switcher + Push Preview Live */}
       <div className="flex flex-wrap items-center justify-between gap-1.5">
         <div className="inline-flex items-center p-0.5 rounded bg-[#0B0D11] border border-white/10">

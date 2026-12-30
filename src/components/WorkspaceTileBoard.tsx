@@ -64,9 +64,20 @@ function reconcileOrder(saved: string[] | null, defaultIds: string[]): string[] 
   const validSet = new Set(defaultIds);
   const kept = saved.filter((id) => validSet.has(id));
   const seen = new Set(kept);
-  for (const id of defaultIds) {
+  for (let i = 0; i < defaultIds.length; i++) {
+    const id = defaultIds[i];
     if (!seen.has(id)) {
-      kept.push(id);
+      // Insert newly added tile immediately after its closest existing predecessor from defaultIds
+      let insertAt = kept.length;
+      for (let prev = i - 1; prev >= 0; prev--) {
+        const prevIdx = kept.indexOf(defaultIds[prev]);
+        if (prevIdx !== -1) {
+          insertAt = prevIdx + 1;
+          break;
+        }
+      }
+      kept.splice(insertAt, 0, id);
+      seen.add(id);
     }
   }
   return kept;
@@ -143,6 +154,8 @@ export interface WorkspaceTileConfig {
   subtitle?: React.ReactNode;
   headerActions?: React.ReactNode;
   className?: string;
+  /** Optional grid column placement class (e.g. "xl:col-start-1") applied only when using default layout order. */
+  defaultPlacementClassName?: string;
   tileClassName?: string;
   headerClassName?: string;
   bodyClassName?: string;
@@ -350,6 +363,7 @@ export function WorkspaceTileBoard({
             boardId={boardId}
             tile={tile}
             compact={compact}
+            useDefaultPlacement={!isOrderCustomized}
             isArmed={armedTileId === tile.id}
             isDragging={draggingId === tile.id}
             isDropTarget={dropTargetId === tile.id && draggingId !== null && draggingId !== tile.id}
@@ -375,6 +389,7 @@ interface SortableCollapsibleTileProps {
   boardId: string;
   tile: WorkspaceTileConfig;
   compact: boolean;
+  useDefaultPlacement: boolean;
   isArmed: boolean;
   isDragging: boolean;
   isDropTarget: boolean;
@@ -391,6 +406,7 @@ function SortableCollapsibleTile({
   boardId,
   tile,
   compact,
+  useDefaultPlacement,
   isArmed,
   isDragging,
   isDropTarget,
@@ -452,7 +468,9 @@ function SortableCollapsibleTile({
       onDragOver={onDragOver}
       onDragLeave={onDragLeave}
       onDrop={onDrop}
-      className={`${tile.className || 'col-span-1'} ${compact ? 'pb-3' : 'pb-4'} min-w-0`}
+      className={`${tile.className || 'col-span-1'} ${
+        useDefaultPlacement && tile.defaultPlacementClassName ? tile.defaultPlacementClassName : ''
+      } ${compact ? 'pb-3' : 'pb-4'} min-w-0`}
       style={{ gridRowEnd: 'span 24' }}
     >
       <section

@@ -68,6 +68,7 @@ import { DEFAULT_STAGE_TYPOGRAPHY, StageCanvas } from './StageCanvas.tsx';
 import { ThemeBackdrop } from './ThemeBackdropRenderer.tsx';
 import { ThemeLibraryBrowser } from './ThemeLibraryBrowser.tsx';
 import {
+  CollapsibleSubCard,
   usePanelCollapse,
   WorkspaceTileBoard,
   type WorkspaceTileConfig,
@@ -235,13 +236,33 @@ export function DirectorWorkspace({
   onBroadcastNextAnnouncement,
   onCreateSong,
 }: DirectorWorkspaceProps) {
-  const [broadcastBusy, setBroadcastBusy] = useState<'kp' | 'ann' | null>(null);
+  const [broadcastBusy, setBroadcastBusy] = useState<'kp' | 'ann' | 'overview' | null>(null);
   const [broadcastFeedback, setBroadcastFeedback] = useState<string | null>(null);
   const [logoTileCollapsed, , setLogoTileCollapsed] = usePanelCollapse(
     'director-main:persistent-live-logo',
     true
   );
   const [bottomTab, setBottomTab] = useState<BottomResourceTab>('live_ai');
+  const [insightsViewTab, setInsightsViewTab] = useState<'auto' | 'sermon' | 'announcements'>('auto');
+
+  // Quick Slide composer state directly inside Director tab
+  const [quickSlideType, setQuickSlideType] = useState<
+    'announcement' | 'key_point' | 'sermon_overview' | 'welcome' | 'lower_third'
+  >('announcement');
+  const [quickSlideTitle, setQuickSlideTitle] = useState('');
+  const [quickSlideBody, setQuickSlideBody] = useState('');
+  const [quickSlideSubtitle, setQuickSlideSubtitle] = useState('');
+  const [quickSlideThemeId, setQuickSlideThemeId] = useState<string>('auto');
+  const [quickSlideBgImageUrl, setQuickSlideBgImageUrl] = useState<string | undefined>(undefined);
+  const [quickSlideBgVideoUrl, setQuickSlideBgVideoUrl] = useState<string | undefined>(undefined);
+  const [quickSlideBgColor, setQuickSlideBgColor] = useState<string | undefined>(undefined);
+  const [quickSlideScrimOpacity, setQuickSlideScrimOpacity] = useState<number>(0.55);
+  const [quickSlideTitleSizePx, setQuickSlideTitleSizePx] = useState<number>(108);
+  const [quickSlideBodySizePx, setQuickSlideBodySizePx] = useState<number>(60);
+  const [quickSlideUploadingBg, setQuickSlideUploadingBg] = useState(false);
+  const [quickSlideUploadError, setQuickSlideUploadError] = useState<string | null>(null);
+  const [quickSlideFeedback, setQuickSlideFeedback] = useState<string | null>(null);
+  const quickSlideBgInputRef = useRef<HTMLInputElement | null>(null);
   const [songQuery, setSongQuery] = useState('');
   const [songEdition, setSongEdition] = useState('all');
   const [filteredSongs, setFilteredSongs] = useState<SongRecord[]>(songs);
@@ -634,13 +655,254 @@ export function DirectorWorkspace({
     }
   }
 
+  function collectSermonOverviewCitations(): string {
+    const rawRefs: string[] = [];
+    for (const item of sermon.scriptureIndex || []) {
+      if (item.reference) rawRefs.push(item.reference);
+    }
+    for (const pt of sermon.outline || []) {
+      for (const ref of pt.scriptures || []) {
+        if (ref) rawRefs.push(ref);
+      }
+    }
+    for (const q of sermon.quotes || []) {
+      if (q.associatedScripture) rawRefs.push(q.associatedScripture);
+    }
+    if (serviceState.activeScriptureAnchor) {
+      const a = serviceState.activeScriptureAnchor;
+      rawRefs.push(`${a.book} ${a.chapter}:${a.verse}`);
+    }
+    const seen = new Set<string>();
+    const clean: string[] = [];
+    for (const raw of rawRefs) {
+      const normalized = String(raw || '')
+        .replace(/\s*\([^)]*\)\s*/g, ' ')
+        .replace(/["“”].*$/, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (!normalized || normalized.length > 48) continue;
+      const key = normalized.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      clean.push(normalized);
+      if (clean.length >= 6) break;
+    }
+    return clean.join(', ');
+  }
+
+  async function handleQuickSlideUploadBackground(file: File) {
+    setQuickSlideUploadingBg(true);
+    setQuickSlideUploadError(null);
+    setQuickSlideFeedback(null);
+    try {
+      const params = new URLSearchParams({
+        category: 'background',
+        addAsTheme: '1',
+        filename: file.name,
+      });
+      const resp = await fetch(`/api/media/upload?${params.toString()}`, {
+        method: 'POST',
+        headers: { 'Content-Type': file.type || 'application/octet-stream' },
+        body: file,
+      });
+      const json = (await resp.json()) as {
+        item?: UploadedMediaItem;
+        theme?: VisualTheme | null;
+        visualThemes?: VisualTheme[];
+        uploadedMedia?: UploadedMediaItem[];
+        serviceState?: ServiceState;
+        error?: string;
+      };
+      if (!resp.ok) {
+        setQuickSlideUploadError(
+          json.error || 'Upload failed. Use PNG, JPG, WebP, GIF (≤15 MB), or MP4/WebM (≤45 MB).'
+        );
+        return;
+      }
+      onMediaUpdated({
+        visualThemes: json.visualThemes,
+        uploadedMedia: json.uploadedMedia,
+        serviceState: json.serviceState,
+      });
+      if (json.theme) {
+        setQuickSlideThemeId(json.theme.id);
+        setQuickSlideBgImageUrl(undefined);
+        setQuickSlideBgVideoUrl(undefined);
+        setQuickSlideBgColor(undefined);
+        setQuickSlideFeedback(
+          `Uploaded "${json.theme.name}" — applied & added to Background Library.`
+        );
+      } else if (json.item) {
+        const isVideo =
+          json.item.mimeType?.toLowerCase().startsWith('video/') ||
+          file.type.toLowerCase().startsWith('video/');
+        setQuickSlideBgVideoUrl(isVideo ? json.item.url : undefined);
+        setQuickSlideBgImageUrl(isVideo ? undefined : json.item.url);
+        setQuickSlideBgColor(undefined);
+        setQuickSlideFeedback(
+          `Uploaded "${json.item.name}" — applied & added to Uploaded / AI.`
+        );
+      }
+    } catch (err) {
+      setQuickSlideUploadError(
+        err instanceof Error ? err.message : 'Background upload failed.'
+      );
+    } finally {
+      setQuickSlideUploadingBg(false);
+    }
+  }
+
+  function buildQuickSlidePayload(): ProjectionSlide | null {
+    const title = quickSlideTitle.trim();
+    const body = quickSlideBody.trim();
+    const subtitle = quickSlideSubtitle.trim();
+    const hasCustomMedia = Boolean(
+      quickSlideBgImageUrl || quickSlideBgVideoUrl || quickSlideBgColor
+    );
+    const hasExplicitTheme = quickSlideThemeId !== 'auto';
+    if (!title && !body && !hasCustomMedia && !hasExplicitTheme) return null;
+
+    const defaultTheme =
+      quickSlideType === 'welcome'
+        ? 'theme-worship'
+        : quickSlideType === 'announcement'
+        ? 'theme-broadcast-clean'
+        : 'theme-sermon';
+    const resolvedThemeId = hasExplicitTheme ? quickSlideThemeId : defaultTheme;
+    const chosenTheme = findThemeById(resolvedThemeId, themes);
+    const isMediaOnlyPhoto = !title && !body && (Boolean(quickSlideBgImageUrl || quickSlideBgVideoUrl) || Boolean(chosenTheme?.imageUrl || chosenTheme?.videoUrl));
+    const hasCustomVisual =
+      hasCustomMedia ||
+      hasExplicitTheme ||
+      quickSlideTitleSizePx !== 108 ||
+      quickSlideBodySizePx !== 60 ||
+      Math.abs(quickSlideScrimOpacity - 0.55) > 0.01;
+
+    const resolvedTitle =
+      title ||
+      (isMediaOnlyPhoto
+        ? ''
+        : quickSlideType === 'sermon_overview'
+        ? sermon.title || 'Sunday Sermon'
+        : quickSlideType === 'announcement'
+        ? 'Church Announcement'
+        : quickSlideType === 'welcome'
+        ? serviceState.churchName
+        : 'Quick Slide');
+    const resolvedBody =
+      quickSlideType === 'sermon_overview'
+        ? body || collectSermonOverviewCitations()
+        : isMediaOnlyPhoto
+        ? ''
+        : body || title;
+    const resolvedSubtitle =
+      subtitle ||
+      (quickSlideType === 'sermon_overview'
+        ? sermon.speaker || 'Minister'
+        : serviceState.churchName);
+
+    const customLayout =
+      quickSlideType !== 'sermon_overview' && quickSlideType !== 'lower_third' && hasCustomVisual
+        ? {
+            template: (isMediaOnlyPhoto
+              ? 'photo'
+              : quickSlideType === 'welcome'
+              ? 'welcome'
+              : quickSlideType === 'announcement'
+              ? 'announcement'
+              : 'custom') as PreparedSlide['template'],
+            photoMode: (isMediaOnlyPhoto ? 'plain' : 'overlay') as 'plain' | 'overlay',
+            photoFit: 'cover' as const,
+            overlayPosition: 'center' as const,
+            kicker:
+              isMediaOnlyPhoto
+                ? undefined
+                : quickSlideType === 'announcement'
+                ? 'Church Announcement'
+                : quickSlideType === 'key_point'
+                ? 'Key Point'
+                : undefined,
+            footer: isMediaOnlyPhoto ? undefined : resolvedSubtitle,
+            backgroundImageUrl: quickSlideBgImageUrl,
+            backgroundVideoUrl: quickSlideBgVideoUrl,
+            backgroundColor: quickSlideBgColor,
+            showLogo: false,
+            showChurchName: false,
+            fontFamily: 'sans' as const,
+            fontWeight: 'bold' as const,
+            textAlign: 'center' as const,
+            titleSizePx: quickSlideTitleSizePx,
+            bodySizePx: quickSlideBodySizePx,
+            textColor: chosenTheme?.textColor || '#F8FAFC',
+            accentColor: chosenTheme?.accentColor || '#D4A853',
+            scrimOpacity: isMediaOnlyPhoto ? 0 : quickSlideScrimOpacity,
+          }
+        : undefined;
+
+    return {
+      id: `slide-quick-${Date.now()}`,
+      type: quickSlideType,
+      title: resolvedTitle,
+      body: resolvedBody,
+      subtitle: resolvedSubtitle,
+      metadataLine: serviceState.churchName,
+      themeId: resolvedThemeId,
+      customLayout,
+      verifiedSource:
+        quickSlideType === 'sermon_overview' ? 'Sermon Overview' : 'Director Quick Slide',
+      confidence: 1,
+      timestamp: new Date().toISOString(),
+    };
+  }
+
+  async function projectSermonOverview(target: 'preview' | 'live' = 'live') {
+    setBroadcastBusy('overview');
+    setBroadcastFeedback(null);
+    try {
+      const resp = await fetch('/api/sermon/overview-slide', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ target }),
+      });
+      const data = (await resp.json()) as { ok?: boolean; slide?: ProjectionSlide; error?: string };
+      if (!resp.ok || !data.ok) {
+        setBroadcastFeedback(data.error || 'Could not project Sermon Overview.');
+      } else {
+        setBroadcastFeedback(
+          target === 'live' ? 'Sermon Overview projected live.' : 'Sermon Overview sent to Preview.'
+        );
+      }
+    } catch {
+      // Fallback directly via onProjectSlide if network call fails
+      await onProjectSlide(
+        {
+          id: `slide-sermon-overview-${Date.now()}`,
+          type: 'sermon_overview',
+          title: sermon.title || sermon.centralTheme || 'Sunday Sermon',
+          body: collectSermonOverviewCitations(),
+          subtitle: sermon.speaker || 'Minister',
+          metadataLine: serviceState.churchName,
+          themeId: 'theme-sermon',
+          verifiedSource: 'Sermon Overview',
+          confidence: 1,
+          timestamp: new Date().toISOString(),
+        },
+        target
+      );
+    } finally {
+      setBroadcastBusy(null);
+    }
+  }
+
   const inSermonQueueMode = Boolean(serviceState.sermonModeActive);
   const allQueuedCues = serviceState.queuedSuggestions;
   const scripturalCues = allQueuedCues.filter((c) => c.type === 'scripture');
+  // Global announcements remain visible in Suggestions across ALL modes (including Sermon Mode);
+  // Key points, preacher quotes & sermon recaps remain strictly locked to Sermon Mode only.
   const summaryAndInsightCues = allQueuedCues.filter((c) => {
     if (c.type === 'scripture') return false;
     if (inSermonQueueMode) {
-      return c.type !== 'announcement';
+      return true;
     }
     return c.type !== 'key_point' && c.type !== 'quotation' && c.type !== 'sermon_recap';
   });
@@ -655,6 +917,7 @@ export function DirectorWorkspace({
     key_point: 'Key Point',
     announcement: 'Announcement',
     sermon_recap: 'AI Summary',
+    sermon_overview: 'Sermon Overview',
     lower_third: 'Lower 3rd',
     welcome: 'Welcome',
     blank: 'Slide',
@@ -925,8 +1188,8 @@ export function DirectorWorkspace({
             </div>
             <span className="text-neutral-400">
               {serviceState.sermonModeActive
-                ? 'Sermon insights, quotes & ≥80% paraphrases active · Announcements muted'
-                : 'Explicit Bible references only (quotes & paraphrases off) · Smart announcements active'}
+                ? `Sermon key points, quotes & punchlines active (strict every ${serviceState.keyPointBroadcastIntervalMin ?? 5}m cooldown) · Global announcements active`
+                : 'Explicit Bible references only (key points, quotes & paraphrases off) · Global smart announcements active'}
             </span>
           </div>
 
@@ -1008,6 +1271,15 @@ export function DirectorWorkspace({
             )}
             <button
               type="button"
+              disabled={broadcastBusy !== null}
+              title="Project standalone Sermon Overview Slide (Title, Bible Reference citations only, Preacher Name)"
+              onClick={() => void projectSermonOverview('live')}
+              className="px-2.5 py-1 rounded bg-white/10 hover:bg-white/15 border border-[#D4A853]/35 text-[10px] font-semibold text-[#F0C76E] whitespace-nowrap disabled:opacity-45"
+            >
+              {broadcastBusy === 'overview' ? 'Projecting…' : 'Sermon Overview Slide'}
+            </button>
+            <button
+              type="button"
               onClick={() =>
                 void onUpdateSettings({
                   autoBroadcastAnnouncements: !serviceState.autoBroadcastAnnouncements,
@@ -1024,12 +1296,8 @@ export function DirectorWorkspace({
             {onBroadcastNextAnnouncement && (
               <button
                 type="button"
-                disabled={broadcastBusy !== null || Boolean(serviceState.sermonModeActive)}
-                title={
-                  serviceState.sermonModeActive
-                    ? 'Disabled during Sermon Mode'
-                    : 'Display the next captured Announcement Card'
-                }
+                disabled={broadcastBusy !== null}
+                title="Display the next captured Announcement Card (works in any mode)"
                 onClick={async () => {
                   setBroadcastBusy('ann');
                   setBroadcastFeedback(null);
@@ -1082,7 +1350,7 @@ export function DirectorWorkspace({
     {
       id: 'insight-suggestions',
       title: inSermonQueueMode
-        ? '2. Sermon Key Points, Punchlines & Summaries'
+        ? '2. Sermon Insights & Smart Announcements'
         : '2. Smart Announcement Callouts & Recaps',
       icon: <Sparkles className="w-3.5 h-3.5 text-emerald-400" />,
       subtitle: `${summaryAndInsightCues.length} ready`,
@@ -1111,8 +1379,8 @@ export function DirectorWorkspace({
           {summaryAndInsightCues.length === 0 ? (
             <p className="text-[11px] text-neutral-500 py-1.5">
               {inSermonQueueMode
-                ? 'During Sermon Mode, key points, punchlines, and sermon summaries queue here automatically (announcements are muted).'
-                : 'Outside Sermon Mode, spoken notices are distilled into structured Announcement Cards and periodic recaps here (sermon insights are paused).'}
+                ? `Sermon key points & punchlines respect the ${serviceState.keyPointBroadcastIntervalMin ?? 5}-min interval. Detected announcements (events, names, phone, email & account details) also appear here anytime for manual Preview or Go Live.`
+                : 'Global announcement detection is active — events, reminders, names, phone numbers, email addresses & account details appear here for automatic or manual display (sermon key points stay locked to Sermon Mode).'}
             </p>
           ) : (
             <div className="divide-y divide-white/8 max-h-[195px] overflow-y-auto pr-1">
@@ -1232,28 +1500,59 @@ export function DirectorWorkspace({
     },
     {
       id: 'insights-announcements',
-      title: inSermonQueueMode ? 'Sermon Insights & Live Summary' : 'Live Announcement Cards',
+      title:
+        insightsViewTab === 'announcements' || (insightsViewTab === 'auto' && !inSermonQueueMode)
+          ? 'Live Announcement Cards'
+          : 'Sermon Insights & Live Summary',
       icon: <Bookmark className="w-3.5 h-3.5 text-[#D4A853]" />,
-      subtitle: inSermonQueueMode
-        ? `${sermon.quotes.filter((q) => q.status !== 'dismissed').length} insights`
-        : `${announcements.filter((a) => a.status !== 'archived').length} notices`,
+      subtitle: `${announcements.filter((a) => a.status !== 'archived').length} notices · ${sermon.quotes.filter((q) => q.status !== 'dismissed').length} insights`,
       className: 'lg:col-span-6',
-      headerActions: !inSermonQueueMode && announcements.filter((a) => a.status !== 'archived').length > 0 ? (
-        <button
-          type="button"
-          onClick={() => {
-            void fetch('/api/announcements/broadcast-recap', {
-              method: 'POST',
-            });
-          }}
-          className="px-2 py-0.5 rounded bg-amber-400 hover:bg-amber-300 text-[#0B0D11] text-[10px] font-bold active:scale-95 transition-transform"
-        >
-          Project Recap List
-        </button>
-      ) : undefined,
+      headerActions: (
+        <div className="flex items-center gap-1">
+          <div className="flex items-center bg-[#0B0D11] border border-white/10 rounded p-0.5 text-[10px]">
+            <button
+              type="button"
+              onClick={() => setInsightsViewTab('sermon')}
+              className={`px-1.5 py-0.5 rounded font-semibold transition-colors ${
+                insightsViewTab === 'sermon' || (insightsViewTab === 'auto' && inSermonQueueMode)
+                  ? 'bg-[#D4A853] text-[#0B0D11]'
+                  : 'text-neutral-400 hover:text-white'
+              }`}
+            >
+              Sermon
+            </button>
+            <button
+              type="button"
+              onClick={() => setInsightsViewTab('announcements')}
+              className={`px-1.5 py-0.5 rounded font-semibold transition-colors ${
+                insightsViewTab === 'announcements' || (insightsViewTab === 'auto' && !inSermonQueueMode)
+                  ? 'bg-amber-400 text-[#0B0D11]'
+                  : 'text-neutral-400 hover:text-white'
+              }`}
+            >
+              Notices ({announcements.filter((a) => a.status !== 'archived').length})
+            </button>
+          </div>
+          {announcements.filter((a) => a.status !== 'archived').length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                void fetch('/api/announcements/broadcast-recap', {
+                  method: 'POST',
+                });
+              }}
+              className="px-2 py-0.5 rounded bg-amber-400 hover:bg-amber-300 text-[#0B0D11] text-[10px] font-bold active:scale-95 transition-transform"
+            >
+              Recap
+            </button>
+          )}
+        </div>
+      ),
       content: (() => {
         const visibleQuotes = sermon.quotes.filter((q) => q.status !== 'dismissed');
         const activeAnnouncements = announcements.filter((a) => a.status !== 'archived');
+        const showSermonPane =
+          insightsViewTab === 'sermon' || (insightsViewTab === 'auto' && inSermonQueueMode);
         const rawLiveSummary = (sermon.liveSummary || '')
           .replace(
             /^(?:based\s+on|from)\s+(?:the\s+)?(?:\d+\s+)?(?:saved\s+)?(?:service\s+)?transcript(?:\s+lines?|\s+log)?[,:\s-]*/i,
@@ -1267,7 +1566,7 @@ export function DirectorWorkspace({
           cleanLiveSummary &&
           !cleanLiveSummary.startsWith('Awaiting sermon start');
 
-        if (inSermonQueueMode) {
+        if (showSermonPane) {
           return (
             <div className="h-[220px] overflow-y-auto divide-y divide-white/8 pr-1 [overflow-anchor:none]">
               {hasLiveSummary && (
@@ -1278,28 +1577,37 @@ export function DirectorWorkspace({
                   <p className="text-[11px] text-neutral-200 line-clamp-3 leading-relaxed">
                     {cleanLiveSummary}
                   </p>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      void onProjectSlide(
-                        {
-                          id: `slide-live-sum-${Date.now()}`,
-                          type: 'sermon_recap',
-                          title: sermon.centralTheme || sermon.title || 'Sermon Summary',
-                          body: cleanLiveSummary,
-                          subtitle: `${sermon.speaker || 'Pastor'} · ${serviceState.churchName}`,
-                          themeId: 'theme-broadcast-clean',
-                          verifiedSource: 'Auto Summary AI',
-                          confidence: 1,
-                          timestamp: new Date().toISOString(),
-                        },
-                        'live'
-                      )
-                    }
-                    className="px-2 py-0.5 rounded bg-emerald-400 hover:bg-emerald-300 text-[#0B0D11] text-[10px] font-bold active:scale-95 transition-transform"
-                  >
-                    Display Summary Live
-                  </button>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void onProjectSlide(
+                          {
+                            id: `slide-live-sum-${Date.now()}`,
+                            type: 'sermon_recap',
+                            title: sermon.centralTheme || sermon.title || 'Sermon Summary',
+                            body: cleanLiveSummary,
+                            subtitle: `${sermon.speaker || 'Pastor'} · ${serviceState.churchName}`,
+                            themeId: 'theme-broadcast-clean',
+                            verifiedSource: 'Auto Summary AI',
+                            confidence: 1,
+                            timestamp: new Date().toISOString(),
+                          },
+                          'live'
+                        )
+                      }
+                      className="px-2 py-0.5 rounded bg-emerald-400 hover:bg-emerald-300 text-[#0B0D11] text-[10px] font-bold active:scale-95 transition-transform"
+                    >
+                      Display Summary Live
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void projectSermonOverview('live')}
+                      className="px-2 py-0.5 rounded bg-white/10 hover:bg-white/15 border border-[#D4A853]/35 text-[#F0C76E] text-[10px] font-semibold active:scale-95 transition-transform"
+                    >
+                      Project Sermon Overview
+                    </button>
+                  </div>
                 </div>
               )}
               {visibleQuotes.length === 0 && !hasLiveSummary && (
@@ -1352,38 +1660,83 @@ export function DirectorWorkspace({
           <div className="h-[220px] overflow-y-auto divide-y divide-white/8 pr-1 [overflow-anchor:none]">
             {activeAnnouncements.length === 0 ? (
               <p className="text-[11px] text-neutral-500 py-2">
-                Listening for spoken notices (&ldquo;please take note,&rdquo; &ldquo;this coming,&rdquo; meetings, dates, venues). Structured announcement cards and summary recaps appear here outside Sermon Mode.
+                Listening globally across all modes for notices, upcoming events, person callouts, phone numbers, email addresses, and bank account details.
               </p>
             ) : (
-              activeAnnouncements.slice(0, 8).map((ann) => (
-                <div key={ann.id} className="py-2 space-y-1">
-                  <div className="flex items-center justify-between gap-2 text-[10px]">
-                    <span className="font-semibold text-[#D4A853] truncate">
-                      {ann.broadcastTitle || ann.title}
-                    </span>
-                    <span className="text-neutral-400 shrink-0">
-                      {ann.dateText}
-                      {ann.timeText && ann.timeText !== 'TBA' ? ` · ${ann.timeText}` : ''}
-                    </span>
+              activeAnnouncements.slice(0, 10).map((ann) => {
+                const contactMeta = [
+                  ann.contactName ? `Contact: ${ann.contactName}` : '',
+                  ann.phoneNumber ? `Tel: ${ann.phoneNumber}` : '',
+                  ann.emailAddress ? ann.emailAddress : '',
+                  ann.accountDetails ? `Acct: ${ann.accountDetails}` : '',
+                ]
+                  .filter(Boolean)
+                  .join(' · ');
+                return (
+                  <div key={ann.id} className="py-2 space-y-1">
+                    <div className="flex items-center justify-between gap-2 text-[10px]">
+                      <span className="font-semibold text-[#D4A853] truncate">
+                        {ann.broadcastTitle || ann.title}
+                      </span>
+                      <span className="text-neutral-400 shrink-0">
+                        {ann.dateText}
+                        {ann.timeText && ann.timeText !== 'TBA' ? ` · ${ann.timeText}` : ''}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-neutral-200 line-clamp-2 leading-relaxed">
+                      {ann.draftCopy || ann.summary}
+                    </p>
+                    {contactMeta && (
+                      <p className="text-[10px] text-emerald-300 truncate">{contactMeta}</p>
+                    )}
+                    <div className="flex items-center justify-between gap-2 pt-0.5">
+                      <span className="text-[10px] text-neutral-400 truncate">
+                        {ann.venue}
+                        {ann.targetGroup ? ` · ${ann.targetGroup}` : ''}
+                      </span>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void onProjectSlide(
+                              {
+                                id: `slide-ann-prev-${ann.id}-${Date.now()}`,
+                                type: 'announcement',
+                                title: ann.broadcastTitle || ann.title,
+                                body: contactMeta
+                                  ? `${ann.draftCopy || ann.summary}\n${contactMeta}`
+                                  : ann.draftCopy || ann.summary,
+                                subtitle: [
+                                  ann.dateText && ann.dateText !== 'Upcoming' ? ann.dateText : '',
+                                  ann.timeText && ann.timeText !== 'TBA' ? ann.timeText : '',
+                                  ann.venue || '',
+                                ]
+                                  .filter(Boolean)
+                                  .join(' · '),
+                                metadataLine: serviceState.churchName,
+                                themeId: 'theme-sermon',
+                                verifiedSource: 'Announcement Preview',
+                                timestamp: new Date().toISOString(),
+                              },
+                              'preview'
+                            )
+                          }
+                          className="px-2 py-0.5 rounded bg-white/10 hover:bg-white/15 border border-white/10 text-neutral-200 text-[10px] font-medium"
+                        >
+                          Preview
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void onAnnouncementStatus(ann.id, 'projected')}
+                          className="px-2 py-0.5 rounded bg-[#D4A853] hover:bg-[#e1b96b] text-[#0B0D11] text-[10px] font-semibold active:scale-95 transition-transform"
+                        >
+                          {ann.status === 'projected' ? 'Show Again' : 'Go Live'}
+                        </button>
+                      </div>
+                    </div>
                   </div>
-                  <p className="text-[11px] text-neutral-200 line-clamp-2 leading-relaxed">
-                    {ann.draftCopy || ann.summary}
-                  </p>
-                  <div className="flex items-center justify-between gap-2 pt-0.5">
-                    <span className="text-[10px] text-neutral-400 truncate">
-                      {ann.venue}
-                      {ann.targetGroup ? ` · ${ann.targetGroup}` : ''}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => void onAnnouncementStatus(ann.id, 'projected')}
-                      className="px-2 py-0.5 rounded bg-[#D4A853] hover:bg-[#e1b96b] text-[#0B0D11] text-[10px] font-semibold active:scale-95 transition-transform shrink-0"
-                    >
-                      {ann.status === 'projected' ? 'Show Card Again' : 'Project Card'}
-                    </button>
-                  </div>
-                </div>
-              ))
+                );
+              })
             )}
           </div>
         );
@@ -1582,6 +1935,7 @@ export function DirectorWorkspace({
       icon: <Play className="w-3.5 h-3.5 text-[#D4A853]" />,
       subtitle: `${schedule.length} items`,
       className: 'xl:col-span-3',
+      defaultPlacementClassName: 'xl:col-start-1',
       headerActions: (
         <button
           type="button"
@@ -1683,8 +2037,20 @@ export function DirectorWorkspace({
     {
       id: 'preview-monitor',
       title: 'Preview',
+      icon: <Eye className="w-3.5 h-3.5 text-[#D4A853]" />,
       subtitle: serviceState.previewSlide.title,
       className: 'xl:col-span-4',
+      defaultPlacementClassName: 'xl:col-start-4',
+      headerActions: (
+        <button
+          type="button"
+          onClick={() => void onProjectSlide()}
+          className="px-2 py-0.5 rounded bg-[#D4A853]/15 hover:bg-[#D4A853]/25 border border-[#D4A853]/40 text-[10px] font-semibold text-[#F0C76E] whitespace-nowrap transition-colors"
+          title="Push Preview slide directly to Live Output"
+        >
+          Push Live →
+        </button>
+      ),
       content: (
         <div className="space-y-3 flex flex-col">
           <div className="rounded-md overflow-hidden border border-white/15">
@@ -1699,19 +2065,28 @@ export function DirectorWorkspace({
               isPreview
             />
           </div>
-
-          {/* Song & Hymn Selector + 1-Click Live Stanza Deck + Structured Song Paste Box */}
-          <PreviewSongHymnDeck
-            songs={songs}
-            totalSongCount={totalSongCount}
-            hymnalEditions={hymnalEditions}
-            liveSlide={serviceState.liveSlide}
-            liveSyncedSong={liveSyncedSong}
-            buildSongSlide={buildSongSlide}
-            onProjectSlide={onProjectSlide}
-            onCreateSong={onCreateSong}
-          />
         </div>
+      ),
+    },
+    {
+      id: 'song-hymn-picker',
+      title: 'Songs & Hymns',
+      icon: <Music className="w-3.5 h-3.5 text-[#D4A853]" />,
+      subtitle: `${totalSongCount.toLocaleString()} library`,
+      className: 'xl:col-span-4',
+      defaultPlacementClassName: 'xl:col-start-4',
+      content: (
+        <PreviewSongHymnDeck
+          embeddedInTile
+          songs={songs}
+          totalSongCount={totalSongCount}
+          hymnalEditions={hymnalEditions}
+          liveSlide={serviceState.liveSlide}
+          liveSyncedSong={liveSyncedSong}
+          buildSongSlide={buildSongSlide}
+          onProjectSlide={onProjectSlide}
+          onCreateSong={onCreateSong}
+        />
       ),
     },
     {
@@ -1720,6 +2095,7 @@ export function DirectorWorkspace({
       icon: <Tv className="w-3.5 h-3.5 text-[#D4A853]" />,
       accentBorderClass: 'border-[#D4A853]/35',
       className: 'xl:col-span-5',
+      defaultPlacementClassName: 'xl:col-start-8',
       content: (
         <div className="space-y-3 flex flex-col">
           <div className="flex flex-wrap items-center justify-end gap-1.5 text-xs">
@@ -2186,19 +2562,6 @@ export function DirectorWorkspace({
             );
           })()}
 
-          {/* Always-visible Quick Bible Picker & Reference Selector right under Live Output */}
-          <ManualBibleNavigator
-            compact
-            serviceState={serviceState}
-            bibleBooks={bibleBooks}
-            bibleTranslations={bibleTranslations}
-            bibleCatalog={bibleCatalog}
-            pendingActions={pendingActions}
-            onOpenFullScriptures={() => setBottomTab('scriptures')}
-            onProjectManualPassage={onProjectManualPassage}
-            onReturnManualRef={onReturnManualRef}
-          />
-
           {/* Quick Live Stage Text Sizing, Boldness & Inline Edit Bar */}
           {(() => {
             const typo = { ...DEFAULT_STAGE_TYPOGRAPHY, ...(serviceState.stageTypography || {}) };
@@ -2380,10 +2743,34 @@ export function DirectorWorkspace({
       ),
     },
     {
+      id: 'bible-picker',
+      title: 'Bible Picker & Search',
+      icon: <BookOpen className="w-3.5 h-3.5 text-[#D4A853]" />,
+      subtitle: serviceState.primaryTranslation || bibleTranslations[0] || 'KJV',
+      accentBorderClass: 'border-[#D4A853]/30',
+      className: 'xl:col-span-5',
+      defaultPlacementClassName: 'xl:col-start-8',
+      content: (
+        <ManualBibleNavigator
+          compact
+          embeddedInTile
+          serviceState={serviceState}
+          bibleBooks={bibleBooks}
+          bibleTranslations={bibleTranslations}
+          bibleCatalog={bibleCatalog}
+          pendingActions={pendingActions}
+          onOpenFullScriptures={() => setBottomTab('scriptures')}
+          onProjectManualPassage={onProjectManualPassage}
+          onReturnManualRef={onReturnManualRef}
+        />
+      ),
+    },
+    {
       id: 'persistent-live-logo',
       title: 'Persistent Live Output Logo',
       icon: <Sparkles className="w-3.5 h-3.5 text-[#D4A853]" />,
       className: 'xl:col-span-3',
+      defaultPlacementClassName: 'xl:col-start-1',
       accentBorderClass: 'border-[#D4A853]/30',
       defaultCollapsed: true,
       headerActions: (
@@ -2463,6 +2850,368 @@ export function DirectorWorkspace({
           }}
         />
       ),
+    },
+    {
+      id: 'quick-slide',
+      title: 'Quick Slide',
+      icon: <Edit3 className="w-3.5 h-3.5 text-[#D4A853]" />,
+      subtitle: 'Draft, pick BG & go live',
+      className: 'xl:col-span-3',
+      defaultPlacementClassName: 'xl:col-start-1',
+      accentBorderClass: 'border-[#D4A853]/30',
+      headerActions: (
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            title="Auto-fill Sermon Title, Major Bible Reference citations only & Preacher Name"
+            onClick={() => {
+              setQuickSlideType('sermon_overview');
+              setQuickSlideTitle(sermon.title || sermon.centralTheme || 'Sunday Sermon');
+              setQuickSlideBody(collectSermonOverviewCitations());
+              setQuickSlideSubtitle(sermon.speaker || 'Minister');
+              setQuickSlideFeedback('Loaded sermon overview details.');
+              setTimeout(() => setQuickSlideFeedback(null), 2600);
+            }}
+            className="px-1.5 py-0.5 rounded bg-white/8 hover:bg-white/15 border border-white/10 text-[10px] font-medium text-[#F0C76E] whitespace-nowrap"
+          >
+            Sermon
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setQuickSlideTitle('');
+              setQuickSlideBody('');
+              setQuickSlideSubtitle('');
+              setQuickSlideThemeId('auto');
+              setQuickSlideBgImageUrl(undefined);
+              setQuickSlideBgVideoUrl(undefined);
+              setQuickSlideBgColor(undefined);
+              setQuickSlideScrimOpacity(0.55);
+              setQuickSlideTitleSizePx(108);
+              setQuickSlideBodySizePx(60);
+              setQuickSlideUploadError(null);
+              setQuickSlideFeedback(null);
+            }}
+            className="px-1.5 py-0.5 rounded bg-white/5 hover:bg-white/12 border border-white/10 text-[10px] text-neutral-300"
+          >
+            Clear
+          </button>
+        </div>
+      ),
+      content: (() => {
+        const activeQuickTheme =
+          quickSlideThemeId !== 'auto'
+            ? findThemeById(quickSlideThemeId, themes)
+            : findThemeById(
+                quickSlideType === 'welcome'
+                  ? 'theme-worship'
+                  : quickSlideType === 'announcement'
+                  ? 'theme-broadcast-clean'
+                  : 'theme-sermon',
+                themes
+              );
+        const canSendQuick = Boolean(
+          quickSlideTitle.trim() ||
+            quickSlideBody.trim() ||
+            quickSlideBgImageUrl ||
+            quickSlideBgVideoUrl ||
+            quickSlideBgColor ||
+            quickSlideThemeId !== 'auto'
+        );
+        return (
+          <div className="space-y-2">
+            {/* Compact Selected Background Preview + Quick Upload */}
+            <div className="flex items-center gap-2 bg-[#0B0D11] border border-white/10 rounded-md p-1.5">
+              <div
+                className="w-16 h-9 rounded overflow-hidden border border-white/15 relative shrink-0 bg-[#080A0F]"
+                style={{
+                  background: quickSlideBgColor || activeQuickTheme?.gradientCss,
+                }}
+              >
+                {quickSlideBgVideoUrl ? (
+                  <video
+                    src={quickSlideBgVideoUrl}
+                    muted
+                    playsInline
+                    preload="metadata"
+                    className="w-full h-full object-cover"
+                  />
+                ) : quickSlideBgImageUrl ? (
+                  <img
+                    src={quickSlideBgImageUrl}
+                    alt="Quick slide background"
+                    className="w-full h-full object-cover"
+                  />
+                ) : !quickSlideBgColor && activeQuickTheme ? (
+                  <ThemeBackdrop theme={activeQuickTheme} isThumbnail />
+                ) : null}
+              </div>
+              <div className="min-w-0 flex-1">
+                <p className="text-[10px] font-semibold text-white truncate">
+                  {quickSlideBgVideoUrl
+                    ? 'Uploaded Motion Video'
+                    : quickSlideBgImageUrl
+                    ? 'Uploaded Image BG'
+                    : quickSlideBgColor
+                    ? `Solid Color (${quickSlideBgColor})`
+                    : quickSlideThemeId !== 'auto' && activeQuickTheme
+                    ? activeQuickTheme.name
+                    : 'Auto Default BG'}
+                </p>
+                <div className="flex items-center gap-1.5 mt-0.5">
+                  <input
+                    ref={quickSlideBgInputRef}
+                    type="file"
+                    accept="image/*,video/*"
+                    className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      e.target.value = '';
+                      if (f) void handleQuickSlideUploadBackground(f);
+                    }}
+                  />
+                  <button
+                    type="button"
+                    disabled={quickSlideUploadingBg}
+                    onClick={() => quickSlideBgInputRef.current?.click()}
+                    className="px-2 py-0.5 rounded bg-white/10 hover:bg-white/15 border border-white/15 text-[10px] font-semibold text-white inline-flex items-center gap-1 disabled:opacity-50"
+                  >
+                    <Upload className="w-2.5 h-2.5 text-[#D4A853]" />
+                    {quickSlideUploadingBg ? 'Uploading…' : 'Upload BG'}
+                  </button>
+                  {(quickSlideBgImageUrl ||
+                    quickSlideBgVideoUrl ||
+                    quickSlideBgColor ||
+                    quickSlideThemeId !== 'auto') && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setQuickSlideThemeId('auto');
+                        setQuickSlideBgImageUrl(undefined);
+                        setQuickSlideBgVideoUrl(undefined);
+                        setQuickSlideBgColor(undefined);
+                      }}
+                      className="text-[10px] text-amber-300 hover:underline"
+                    >
+                      Reset BG
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            <select
+              aria-label="Quick Slide Type"
+              value={quickSlideType}
+              onChange={(e) => {
+                const next = e.target.value as
+                  | 'announcement'
+                  | 'key_point'
+                  | 'sermon_overview'
+                  | 'welcome'
+                  | 'lower_third';
+                setQuickSlideType(next);
+                if (next === 'sermon_overview' && !quickSlideTitle.trim() && !quickSlideBody.trim()) {
+                  setQuickSlideTitle(sermon.title || sermon.centralTheme || '');
+                  setQuickSlideBody(collectSermonOverviewCitations());
+                  setQuickSlideSubtitle(sermon.speaker || '');
+                }
+              }}
+              className="w-full bg-[#0B0D11] border border-white/10 rounded px-2 py-1.5 text-xs text-neutral-200 focus:outline-none focus:border-[#D4A853]"
+            >
+              <option value="announcement">Announcement / Notice</option>
+              <option value="sermon_overview">Sermon Overview</option>
+              <option value="key_point">Key Point / Custom Slide</option>
+              <option value="welcome">Welcome Slide</option>
+              <option value="lower_third">Lower 3rd Banner</option>
+            </select>
+
+            <input
+              type="text"
+              value={quickSlideTitle}
+              onChange={(e) => setQuickSlideTitle(e.target.value)}
+              placeholder={
+                quickSlideType === 'sermon_overview'
+                  ? 'Sermon Title / Topic…'
+                  : 'Title / Headline…'
+              }
+              className="w-full bg-[#0B0D11] border border-white/10 rounded px-2.5 py-1.5 text-xs text-white placeholder:text-neutral-500 focus:outline-none focus:border-[#D4A853]"
+            />
+
+            <textarea
+              rows={2}
+              value={quickSlideBody}
+              onChange={(e) => setQuickSlideBody(e.target.value)}
+              placeholder={
+                quickSlideType === 'sermon_overview'
+                  ? 'Major Bible Reference(s) — citations only (e.g. John 3:16, Romans 8:28)'
+                  : 'Message, event details, contact name, phone, email, or account details…'
+              }
+              className="w-full bg-[#0B0D11] border border-white/10 rounded px-2.5 py-1.5 text-xs text-white placeholder:text-neutral-500 focus:outline-none focus:border-[#D4A853] resize-y"
+            />
+
+            <input
+              type="text"
+              value={quickSlideSubtitle}
+              onChange={(e) => setQuickSlideSubtitle(e.target.value)}
+              placeholder={
+                quickSlideType === 'sermon_overview'
+                  ? 'Preacher Name…'
+                  : 'Subtitle / Time / Contact (optional)'
+              }
+              className="w-full bg-[#0B0D11] border border-white/10 rounded px-2.5 py-1.5 text-xs text-white placeholder:text-neutral-500 focus:outline-none focus:border-[#D4A853]"
+            />
+
+            {/* Full Style & Background Library Picker (matches Slides Studio) */}
+            <CollapsibleSubCard
+              panelId="director-quick-slide:bg-library"
+              title="Background Library & Style"
+              icon={<Palette className="w-3 h-3 text-[#D4A853]" />}
+              defaultCollapsed
+            >
+              <div className="space-y-2.5">
+                <ThemeLibraryBrowser
+                  themes={themes}
+                  selectedPreviewThemeId={
+                    !quickSlideBgColor && !quickSlideBgImageUrl && !quickSlideBgVideoUrl
+                      ? quickSlideThemeId !== 'auto'
+                        ? quickSlideThemeId
+                        : null
+                      : null
+                  }
+                  slidePickerMode
+                  uploading={quickSlideUploadingBg}
+                  uploadError={quickSlideUploadError}
+                  onSelectSlideTheme={(theme) => {
+                    setQuickSlideThemeId(theme.id);
+                    setQuickSlideBgImageUrl(undefined);
+                    setQuickSlideBgVideoUrl(undefined);
+                    setQuickSlideBgColor(undefined);
+                    setQuickSlideFeedback(`Selected "${theme.name}".`);
+                    setTimeout(() => setQuickSlideFeedback(null), 2200);
+                  }}
+                  onUploadFile={handleQuickSlideUploadBackground}
+                />
+
+                <div className="grid grid-cols-2 gap-2 pt-2 border-t border-white/8 items-end">
+                  <div>
+                    <label className="block text-[10px] text-neutral-400 mb-1">Solid Color BG</label>
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="color"
+                        value={quickSlideBgColor || '#0B0D11'}
+                        onChange={(e) => {
+                          setQuickSlideBgColor(e.target.value);
+                          setQuickSlideBgImageUrl(undefined);
+                          setQuickSlideBgVideoUrl(undefined);
+                        }}
+                        className="w-7 h-6 rounded bg-transparent border border-white/15 cursor-pointer"
+                      />
+                      {quickSlideBgColor && (
+                        <button
+                          type="button"
+                          onClick={() => setQuickSlideBgColor(undefined)}
+                          className="text-[10px] text-neutral-400 hover:text-white"
+                        >
+                          Clear
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="flex justify-between text-[10px] text-neutral-400 mb-1">
+                      <span>Scrim</span>
+                      <span>{Math.round(quickSlideScrimOpacity * 100)}%</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={0.92}
+                      step={0.04}
+                      value={quickSlideScrimOpacity}
+                      onChange={(e) => setQuickSlideScrimOpacity(Number(e.target.value))}
+                      className="w-full accent-[#D4A853]"
+                    />
+                  </div>
+                </div>
+
+                <div className="space-y-1 pt-1.5 border-t border-white/8">
+                  <span className="text-[10px] text-neutral-400 block">Quick Text Size</span>
+                  <div className="grid grid-cols-4 gap-1">
+                    {(
+                      [
+                        { label: 'Normal', title: 86, body: 48 },
+                        { label: 'Large', title: 112, body: 64 },
+                        { label: 'XL', title: 144, body: 84 },
+                        { label: 'XXL', title: 180, body: 108 },
+                      ] as const
+                    ).map((preset) => {
+                      const active =
+                        quickSlideTitleSizePx === preset.title &&
+                        quickSlideBodySizePx === preset.body;
+                      return (
+                        <button
+                          key={preset.label}
+                          type="button"
+                          onClick={() => {
+                            setQuickSlideTitleSizePx(preset.title);
+                            setQuickSlideBodySizePx(preset.body);
+                          }}
+                          className={`py-1 rounded text-[10px] font-semibold border transition-colors ${
+                            active
+                              ? 'bg-[#D4A853]/20 border-[#D4A853] text-[#F5D07A]'
+                              : 'bg-[#0B0D11] border-white/10 text-neutral-300 hover:text-white'
+                          }`}
+                        >
+                          {preset.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            </CollapsibleSubCard>
+
+            <div className="flex items-center gap-1.5 pt-0.5">
+              <button
+                type="button"
+                disabled={!canSendQuick}
+                onClick={async () => {
+                  const payload = buildQuickSlidePayload();
+                  if (!payload) return;
+                  await onProjectSlide(payload, 'preview');
+                  setQuickSlideFeedback('Sent to Preview.');
+                  setTimeout(() => setQuickSlideFeedback(null), 2200);
+                }}
+                className="flex-1 px-2.5 py-1.5 rounded bg-white/10 hover:bg-white/15 border border-white/15 text-xs font-semibold text-white whitespace-nowrap disabled:opacity-40 active:scale-95 transition-transform"
+              >
+                Send to Preview
+              </button>
+              <button
+                type="button"
+                disabled={!canSendQuick}
+                onClick={async () => {
+                  const payload = buildQuickSlidePayload();
+                  if (!payload) return;
+                  await onProjectSlide(payload, 'live');
+                  setQuickSlideFeedback('Projected Live.');
+                  setTimeout(() => setQuickSlideFeedback(null), 2200);
+                }}
+                className="flex-1 px-2.5 py-1.5 rounded bg-[#D4A853] hover:bg-[#e1b96b] text-[#0B0D11] text-xs font-bold whitespace-nowrap disabled:opacity-40 active:scale-95 transition-transform"
+              >
+                Go Live
+              </button>
+            </div>
+
+            {quickSlideUploadError && (
+              <p className="text-[10px] text-red-400">{quickSlideUploadError}</p>
+            )}
+            {quickSlideFeedback && (
+              <p className="text-[10px] text-emerald-300">{quickSlideFeedback}</p>
+            )}
+          </div>
+        );
+      })(),
     },
     {
       id: 'resource-browser',
