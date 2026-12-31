@@ -276,6 +276,30 @@ function hasSpokenSongLeadIn(text: string): boolean {
   );
 }
 
+function isOperatorPinnedMode(s: ServiceState): boolean {
+  return (
+    Boolean(s.activeListeningMode) &&
+    s.activeListeningMode !== 'auto' &&
+    s.autoModeReason === 'Selected by operator'
+  );
+}
+
+/**
+ * Strictly blocks ALL automatic hymn & song detection / projection when the active mode
+ * is Announcements (manual or auto), Prayer, or Sermon — so spoken phrases, times, dates,
+ * or background music NEVER trigger hymns when it isn't hymn/worship time.
+ */
+function isHymnOrSongAutoBlocked(s: ServiceState): boolean {
+  const mode = s.activeListeningMode || 'auto';
+  if (mode === 'announcements' || mode === 'prayer' || mode === 'sermon') {
+    return true;
+  }
+  if (mode === 'auto' && s.currentStage === 'Announcements') {
+    return true;
+  }
+  return false;
+}
+
 interface ModeDetectionPolicy {
   sermonModeActive: boolean;
   isHymnOrSongMode: boolean;
@@ -365,7 +389,7 @@ function detectServicePresetTransitionCue(text: string): {
   }
 
   if (
-    /\b(?:time\s+for\s+(?:our\s+|the\s+)?announcements?|church\s+announcements?|family\s+announcements?|here\s+are\s+(?:today'?s|our|the)\s+announcements?|take\s+the\s+following\s+announcements?|listen\s+to\s+the\s+(?:following\s+)?announcements?)\b/i.test(
+    /\b(?:time\s+for\s+(?:our\s+|the\s+)?(?:announcements?|church\s+notices?|weekly\s+notices?|notices?|intimations?|family\s+news)|church\s+(?:announcements?|notices?)|weekly\s+notices?|parish\s+notices?|special\s+notices?|family\s+(?:announcements?|news)|here\s+are\s+(?:today'?s|our|the)\s+(?:announcements?|notices?|church\s+notices?)|take\s+the\s+following\s+(?:announcements?|notices?)|listen\s+to\s+the\s+(?:following\s+)?(?:announcements?|notices?|church\s+notices?)|marriage\s+banns?|wedding\s+banns?)\b/i.test(
       clean
     )
   ) {
@@ -373,7 +397,7 @@ function detectServicePresetTransitionCue(text: string): {
       presetKey: 'announcements',
       mode: 'announcements',
       stage: 'Announcements',
-      label: 'Announcements',
+      label: 'Announcements & Notices',
       confidence: 0.94,
     };
   }
@@ -711,7 +735,7 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
     if (intervalMin === 0 && !hasImplicitSignal) return;
 
     const configuredIntervalMs = Math.max(1, intervalMin) * 60_000;
-    const minIntervalMs = hasImplicitSignal ? 12_000 : configuredIntervalMs;
+    const minIntervalMs = hasImplicitSignal ? 8_000 : configuredIntervalMs;
     if (nowMs - lastTranscriptAnalystAtMs < minIntervalMs) return;
     if (!hasImplicitSignal && newLines < 2) return;
 
@@ -1957,7 +1981,7 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
       }
 
       case 'hymn_open': {
-        if (!resolved.hymnQuery) return { handled: false };
+        if (!resolved.hymnQuery || isHymnOrSongAutoBlocked(s)) return { handled: false };
         const found = songStore.findHymnBySpokenInstruction(resolved.hymnQuery);
         if (found) {
           const idx = Math.min(
@@ -3127,6 +3151,16 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
       if (activeListeningMode !== s.activeListeningMode) {
         // Manual mode switch always releases the active hymn lock
         unlockActiveHymn();
+      }
+      // Selecting a non-music mode clears stale hymnal context & singing detection immediately
+      if (
+        activeListeningMode === 'announcements' ||
+        activeListeningMode === 'prayer' ||
+        activeListeningMode === 'sermon'
+      ) {
+        lastSpokenHymnalContext = { edition: null, atMs: 0 };
+        s.singingDetected = false;
+        nonSingingProseStreak = 0;
       }
       // Selecting a non-sermon mode explicitly suppresses Sermon Mode even if sermonModeManual was previously 'on'
       if (
@@ -4617,8 +4651,9 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
     // can NEVER corrupt spoken scripture wording!
     const rawSpokenText = text;
     const lowerText = rawSpokenText.toLowerCase();
-    const explicitHymnal = hasExplicitHymnalKeyword(rawSpokenText);
-    const spokenSongLeadIn = !explicitHymnal && hasSpokenSongLeadIn(rawSpokenText);
+    const hymnAutoBlockedEarly = isHymnOrSongAutoBlocked(store.serviceState);
+    const explicitHymnal = !hymnAutoBlockedEarly && hasExplicitHymnalKeyword(rawSpokenText);
+    const spokenSongLeadIn = !hymnAutoBlockedEarly && !explicitHymnal && hasSpokenSongLeadIn(rawSpokenText);
     if (explicitHymnal) {
       const detectedEdition = songStore.detectHymnalEdition(rawSpokenText);
       lastSpokenHymnalContext = {
@@ -4638,9 +4673,11 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
         .join(', ')})`;
     }
     const refText = normalizedText;
-    const hymnModeActive = store.serviceState.activeListeningMode === 'hymn';
-    const recentHymnalContext = Date.now() - lastSpokenHymnalContext.atMs <= 90_000;
-    const allowHymnalLookup = explicitHymnal || spokenSongLeadIn || hymnModeActive || recentHymnalContext;
+    const hymnModeActive = !hymnAutoBlockedEarly && store.serviceState.activeListeningMode === 'hymn';
+    const recentHymnalContext =
+      !hymnAutoBlockedEarly && Date.now() - lastSpokenHymnalContext.atMs <= 90_000;
+    const allowHymnalLookup =
+      !hymnAutoBlockedEarly && (explicitHymnal || spokenSongLeadIn || hymnModeActive || recentHymnalContext);
 
     // Pre-check Bible quotation/paraphrase signal on raw spoken text BEFORE custom cues run
     // so uploaded cues (e.g. BOOK_MARK, BOOK_ACTS, BOOK_JOB, church phrases) NEVER hijack spoken Bible verses!
@@ -4695,8 +4732,9 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
     );
 
     // Automatic listening mode switching (sermon / prayer / song / hymn / announcements)
-    // Never auto-switch away while an active hymn is hard-locked
-    if (store.serviceState.autoModeSwitchingEnabled !== false && !hymnLocked) {
+    // Never auto-switch away while an active hymn is hard-locked OR while the operator manually pinned a mode
+    const operatorPinnedMode = isOperatorPinnedMode(store.serviceState);
+    if (store.serviceState.autoModeSwitchingEnabled !== false && !hymnLocked && !operatorPinnedMode) {
       const modeHit = detectListeningModeFromText(
         text,
         store.serviceState.activeListeningMode || 'auto',
@@ -4728,8 +4766,8 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
       }
     }
 
-    // Fast deterministic stage hints
-    if (!hymnLocked) {
+    // Fast deterministic stage hints (skip when operator manually pinned a listening mode)
+    if (!hymnLocked && !operatorPinnedMode) {
       if (/\b(open your bibles?|turn (?:your bibles? )?to)\b/i.test(lowerText)) {
         engine.proposeStageTransition('Scripture reading', 0.88, activeChannel, null);
       } else if (explicitHymnal) {
@@ -4747,6 +4785,7 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
     // (Prayer Session, Choir Selection, Praise and Worship, Announcements) with Noise & False-Trigger Guard
     if (
       !hymnLocked &&
+      !operatorPinnedMode &&
       !directParsedRef &&
       !explicitHymnal &&
       store.serviceState.autoModeSwitchingEnabled !== false &&
@@ -4799,24 +4838,30 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
     const prevChannelEntry = channelTranscripts.length >= 2 ? channelTranscripts[channelTranscripts.length - 2] : null;
 
     const lowerTrimmed = lowerText.trim();
+    const hymnAutoBlockedNow = isHymnOrSongAutoBlocked(store.serviceState);
+    const effectiveHymnModeActive = !hymnAutoBlockedNow && store.serviceState.activeListeningMode === 'hymn';
+    const effectiveRecentHymnal = !hymnAutoBlockedNow && recentHymnalContext;
+    const effectiveAllowHymnal = !hymnAutoBlockedNow && (allowHymnalLookup || effectiveHymnModeActive);
     const preferredHymnalEdition =
-      songStore.detectHymnalEdition(text) ||
-      (recentHymnalContext ? lastSpokenHymnalContext.edition : null);
-    // Tier 1 Spoken Cue Trigger: works uniformly across ALL hymnals for "congregational hymn",
-    // <hymnal> + <number>, or <hymn title> + <number>. Ignored completely when a hymn is locked.
-    const hasPotentialTitleWithNumber = /\b\d{1,4}\b/.test(text) && !/\b(?:chapter|verse|vs\.?)\b/i.test(lowerText);
+      !hymnAutoBlockedNow
+        ? songStore.detectHymnalEdition(text) ||
+          (effectiveRecentHymnal ? lastSpokenHymnalContext.edition : null)
+        : null;
+    // Tier 1 Spoken Cue Trigger: strictly requires explicit hymnal cue or Hymn Mode — NEVER triggers
+    // from bare numbers (dates/times/rooms) or when Announcements/Prayer/Sermon mode is active.
     const directSpokenHymn =
-      !hymnLocked && (allowHymnalLookup || hasPotentialTitleWithNumber) && !directParsedRef
+      !hymnLocked && !hymnAutoBlockedNow && effectiveAllowHymnal && !directParsedRef
         ? songStore.findHymnBySpokenInstruction(text, {
-            allowBareNumber: hymnModeActive || recentHymnalContext,
+            allowBareNumber: effectiveHymnModeActive || effectiveRecentHymnal,
             preferredEdition: preferredHymnalEdition,
-            hymnModeActive: hymnModeActive || recentHymnalContext,
+            hymnModeActive: effectiveHymnModeActive || effectiveRecentHymnal,
           })
         : null;
 
     const isRelativeHymnNav =
       !directSpokenHymn &&
       !directParsedRef &&
+      !hymnAutoBlockedNow &&
       (store.serviceState.liveSlide.type === 'hymn' || store.serviceState.liveSlide.type === 'lyric') &&
       Boolean(store.serviceState.lyricSync.songId) &&
       /\b(?:next\s+(?:line|stanza|verse|slide)|previous\s+(?:line|stanza|verse|slide)|go\s+(?:back\s+)?to\s+(?:the\s+)?(?:chorus|refrain|bridge|stanza|verse)|(?:first|second|third|fourth|fifth|last|final)\s+(?:stanza|verse)|(?:stanza|verse)\s+(?:\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten)|^(?:the\s+)?(?:refrain|chorus|bridge)$)\b/i.test(
@@ -4837,7 +4882,7 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
       !isRelativeHymnNav &&
       !isRelativeScriptureNav &&
       !explicitHymnal &&
-      !hymnModeActive &&
+      !effectiveHymnModeActive &&
       !hasExplicitHymnalKeyword(lastTwoWindowText) &&
       lastTwoWindowText.length > rawSpokenText.trim().length + 4
     ) {
@@ -4855,19 +4900,20 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
       }
     }
 
-    // Allow split-chunk hymnal cues for BOTH numbers AND titles across all hymnals (ignored while locked)
+    // Allow split-chunk hymnal cues for BOTH numbers AND titles across all hymnals (ignored while locked or blocked)
     const allowRollingHymn =
       !hymnLocked &&
+      !hymnAutoBlockedNow &&
       !directSpokenHymn &&
       !directParsedRef &&
       !isRelativeHymnNav &&
       !isRelativeScriptureNav &&
       directQuoteMatches.length === 0 &&
-      (hasExplicitHymnalKeyword(lastTwoWindowText) || hymnModeActive || recentHymnalContext) &&
+      (hasExplicitHymnalKeyword(lastTwoWindowText) || effectiveHymnModeActive || effectiveRecentHymnal) &&
       !/\bpoint\s+(?:number\s+)?/i.test(text);
     const rollingSpokenHymn = allowRollingHymn
       ? songStore.findHymnBySpokenInstruction(lastTwoWindowText, {
-          allowBareNumber: hymnModeActive || recentHymnalContext,
+          allowBareNumber: effectiveHymnModeActive || effectiveRecentHymnal,
           preferredEdition: preferredHymnalEdition,
           hymnModeActive: true,
         })
@@ -4885,14 +4931,16 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
         : null);
 
     // Tier 2: Active singing unlocks full-database hymn & song lyric matching at >= 80% threshold
+    // Strictly disabled whenever Announcements, Prayer, or Sermon mode is active
     const isExplicitWorshipSinging =
-      store.serviceState.activeListeningMode === 'song' ||
-      hymnModeActive ||
-      Boolean(store.serviceState.singingDetected) ||
-      (['Worship leader', 'Choir'].includes(activeChannel) &&
-        ['High-energy praise', 'Slow worship', 'Choir ministration', 'Congregational hymns'].includes(
-          store.serviceState.currentStage
-        ));
+      !hymnAutoBlockedNow &&
+      (store.serviceState.activeListeningMode === 'song' ||
+        effectiveHymnModeActive ||
+        Boolean(store.serviceState.singingDetected) ||
+        (['Worship leader', 'Choir'].includes(activeChannel) &&
+          ['High-energy praise', 'Slow worship', 'Choir ministration', 'Congregational hymns'].includes(
+            store.serviceState.currentStage
+          )));
 
     const shouldSkipLyricAlign =
       hymnLocked ||
@@ -5765,24 +5813,29 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
       }
     }
 
-    // 5. Global Live Announcement Detection (Mode-Independent — works across Sermon, Prayer, Hymn, Worship & Announcements)
-    // Detects explicit cues, implicit events/reminders, AND person callouts, phone numbers, account details & email addresses.
-    // Always retains the card in Preview & Suggestions so the operator can also display/re-display manually.
-    if (
-      !parsedRef &&
-      !verifiedScriptureSlide &&
-      !activeSongAction &&
-      !explicitHymnal
-    ) {
-      const existingAnnTitles = [
-        ...store.announcements.map((a) => a.title),
+    // 5. ALWAYS-ON Global Live Announcement & Church Notice Detection (Runs throughout the ENTIRE service
+    // across Auto, Sermon, Prayer, Song, Hymns, and Announcements — NEVER disabled by another listening mode).
+    // Captures ALL announcements & church notices: explicit cues, implicit notices, weddings & marriage banns, dedications,
+    // memorials/condolences, church programs, schedules/changes, multi-sentence paragraphs, AND contact/account callouts.
+    // Always retains every detected notice in Announcements, Preview & Suggestions so the operator never misses one.
+    const inAnnouncementModeNow =
+      store.serviceState.activeListeningMode === 'announcements' ||
+      (store.serviceState.activeListeningMode === 'auto' &&
+        store.serviceState.currentStage === 'Announcements');
+
+    {
+      const existingAnnTexts = [
         ...store.announcements.map((a) => a.summary),
         ...store.announcements.map((a) => a.draftCopy || ''),
-      ];
+      ].filter(Boolean);
+      const extractOpts = { inAnnouncementMode: inAnnouncementModeNow };
       const extractedAnn =
-        extractAnnouncementFromText(text, existingAnnTitles) ||
+        extractAnnouncementFromText(text, existingAnnTexts, extractOpts) ||
         (lastTwoWindowText.length > text.length + 8
-          ? extractAnnouncementFromText(lastTwoWindowText, existingAnnTitles)
+          ? extractAnnouncementFromText(lastTwoWindowText, existingAnnTexts, extractOpts)
+          : null) ||
+        (rollingWindowText.length > lastTwoWindowText.length + 8
+          ? extractAnnouncementFromText(rollingWindowText, existingAnnTexts, extractOpts)
           : null);
       if (extractedAnn) {
         const newAnn: AnnouncementItem = {
@@ -5799,16 +5852,20 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
           newAnn,
           store.serviceState.churchName,
           newAnn.contactName || newAnn.phoneNumber || newAnn.accountDetails || newAnn.emailAddress
-            ? 'Live Contact / Account Notice'
-            : 'Live Announcement Card'
+            ? 'Live Church Notice · Contact Details'
+            : 'Live Church Notice'
         );
-        // Always stage into Suggestions & Preview for manual operator access
+        // Always stage into Suggestions & Preview so the operator can display or re-display manually anytime
         engine.enqueueSuggestion(annCardSlide);
-        store.serviceState.previewSlide = annCardSlide;
+        const sameLineExplicitJump = Boolean(!inAnnouncementModeNow && (parsedRef || verifiedScriptureSlide || activeSongAction));
+        if (!sameLineExplicitJump) {
+          store.serviceState.previewSlide = annCardSlide;
+        }
 
         const manualRecentlyPinned =
           engine.isManualLiveActive() && Date.now() - engine.getLastManualLiveAtMs() < 15_000;
         const shouldAutoProjectAnnouncement =
+          !sameLineExplicitJump &&
           store.serviceState.autonomyMode === 'autonomous' &&
           !store.serviceState.displayFrozen &&
           !manualRecentlyPinned &&
@@ -5823,7 +5880,7 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
           notifyStageStateChanged();
         }
         if (!entry.detectedIntent) {
-          entry.detectedIntent = `Announcement Card: ${newAnn.title}`;
+          entry.detectedIntent = `Church Notice: ${newAnn.title}`;
         }
         liveTickVersion++;
       }
@@ -5903,28 +5960,34 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
     const prevChannelLine = store.transcripts
       .filter((t) => t.channel === activeChannel)
       .slice(-1)[0]?.text || '';
-    const explicitHymnalEarly = hasExplicitHymnalKeyword(clean);
-    const spokenSongLeadInEarly = !explicitHymnalEarly && hasSpokenSongLeadIn(clean);
+    const interimHymnAutoBlocked = isHymnOrSongAutoBlocked(store.serviceState);
+    const interimOperatorPinned = isOperatorPinnedMode(store.serviceState);
+    const explicitHymnalEarly = !interimHymnAutoBlocked && hasExplicitHymnalKeyword(clean);
+    const spokenSongLeadInEarly =
+      !interimHymnAutoBlocked && !explicitHymnalEarly && hasSpokenSongLeadIn(clean);
     if (explicitHymnalEarly) {
       const ed = songStore.detectHymnalEdition(clean);
       lastSpokenHymnalContext = {
         edition: ed || lastSpokenHymnalContext.edition,
         atMs: Date.now(),
       };
-      // Immediately prime Hymn Mode when a hymnal keyword is spoken in interim captions (unless locked)
+      // Immediately prime Hymn Mode when a hymnal keyword is spoken in interim captions (unless locked or operator-pinned)
       const interimLockedCheck = Boolean(
         store.serviceState.activeHymnLocked && store.serviceState.lockedHymnId
       );
       if (
         !interimLockedCheck &&
+        !interimOperatorPinned &&
         store.serviceState.autoModeSwitchingEnabled !== false &&
         store.serviceState.activeListeningMode !== 'hymn'
       ) {
         setListeningMode('hymn', 'Explicit hymnal cue spoken', 'Congregational hymns', activeChannel);
       }
     }
-    const interimHymnModeEarly = store.serviceState.activeListeningMode === 'hymn';
-    const interimRecentHymnalEarly = Date.now() - lastSpokenHymnalContext.atMs <= 90_000;
+    const interimHymnModeEarly =
+      !interimHymnAutoBlocked && store.serviceState.activeListeningMode === 'hymn';
+    const interimRecentHymnalEarly =
+      !interimHymnAutoBlocked && Date.now() - lastSpokenHymnalContext.atMs <= 90_000;
     const looksLikeInterimRefContinuation =
       !explicitHymnalEarly &&
       !interimHymnModeEarly &&
@@ -5982,11 +6045,12 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
       const interimHymnMode = interimHymnModeEarly;
       const interimRecentHymnal = interimRecentHymnalEarly;
       const allowInterimHymnal =
-        explicitHymnal ||
-        spokenSongLeadInEarly ||
-        interimHymnMode ||
-        interimRecentHymnal ||
-        hasExplicitHymnalKeyword(prevChannelLine);
+        !interimHymnAutoBlocked &&
+        (explicitHymnal ||
+          spokenSongLeadInEarly ||
+          interimHymnMode ||
+          interimRecentHymnal ||
+          hasExplicitHymnalKeyword(prevChannelLine));
       const interimQuotes = !explicitHymnal
         ? bibleStore.findPossibleVersesFromQuote(clean, getPrimaryTranslation(), 4, {
             strictLiveMode: true,
@@ -6010,24 +6074,25 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
         return;
       }
 
-      // 2. Spoken hymnal cue — works uniformly across all hymnals (ignored while active hymn is locked)
+      // 2. Spoken hymnal cue — strictly disabled when Announcements/Prayer/Sermon mode is active or locked
       const interimHymnLocked = Boolean(
         store.serviceState.activeHymnLocked && store.serviceState.lockedHymnId
       );
       const isInterimRelativeHymnNav =
+        !interimHymnAutoBlocked &&
         (store.serviceState.liveSlide.type === 'hymn' || store.serviceState.liveSlide.type === 'lyric') &&
         Boolean(store.serviceState.lyricSync.songId) &&
         /\b(?:next\s+(?:stanza|verse|slide)|previous\s+(?:stanza|verse|slide)|go\s+(?:back\s+)?to\s+(?:the\s+)?(?:chorus|refrain|bridge|stanza|verse)|(?:first|second|third|fourth|fifth|last|final)\s+(?:stanza|verse)|(?:stanza|verse)\s+(?:\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten)|^(?:the\s+)?(?:refrain|chorus|bridge)$)\b/i.test(
           clean.trim()
         );
-      const interimPrefEdition =
-        songStore.detectHymnalEdition(clean) ||
-        (interimRecentHymnal ? lastSpokenHymnalContext.edition : null);
-      const interimHasTitleWithNumber =
-        /\b\d{1,4}\b/.test(clean) && !/\b(?:chapter|verse|vs\.?)\b/i.test(clean);
+      const interimPrefEdition = !interimHymnAutoBlocked
+        ? songStore.detectHymnalEdition(clean) ||
+          (interimRecentHymnal ? lastSpokenHymnalContext.edition : null)
+        : null;
       const spokenHymn =
         !interimHymnLocked &&
-        (allowInterimHymnal || interimHasTitleWithNumber) &&
+        !interimHymnAutoBlocked &&
+        allowInterimHymnal &&
         !isInterimRelativeHymnNav
           ? songStore.findHymnBySpokenInstruction(clean, {
               allowBareNumber: interimHymnMode || interimRecentHymnal,
@@ -6204,6 +6269,7 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
             }
           } else if (
             !interimHymnLocked &&
+            !interimHymnAutoBlocked &&
             (store.serviceState.activeListeningMode === 'song' ||
               interimHymnMode ||
               Boolean(store.serviceState.singingDetected) ||
@@ -6533,6 +6599,61 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
       return;
     }
 
+    const runRollingAnnouncementSafetyNet = (): boolean => {
+      const inAnnMode =
+        store.serviceState.activeListeningMode === 'announcements' ||
+        (store.serviceState.activeListeningMode === 'auto' &&
+          store.serviceState.currentStage === 'Announcements');
+      const existingAnnTexts = [
+        ...store.announcements.map((a) => a.summary),
+        ...store.announcements.map((a) => a.draftCopy || ''),
+      ].filter(Boolean);
+      const extracted =
+        extractAnnouncementFromText(text.trim(), existingAnnTexts, { inAnnouncementMode: inAnnMode }) ||
+        (rollingDeepWindow.length > text.trim().length + 8
+          ? extractAnnouncementFromText(rollingDeepWindow, existingAnnTexts, {
+              inAnnouncementMode: inAnnMode,
+            })
+          : null);
+      if (!extracted) return false;
+      const newAnn: AnnouncementItem = {
+        id: `ann-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+        ...extracted,
+        status: 'detected',
+        createdAt: timestamp,
+      };
+      store.announcements.unshift(newAnn);
+      if (store.announcements.length > 40) {
+        store.announcements = store.announcements.slice(0, 40);
+      }
+      const annCardSlide = buildAnnouncementCardSlide(
+        newAnn,
+        store.serviceState.churchName,
+        'Live Church Notice'
+      );
+      engine.enqueueSuggestion(annCardSlide);
+      store.serviceState.previewSlide = annCardSlide;
+      const manualRecentlyPinned =
+        engine.isManualLiveActive() && Date.now() - engine.getLastManualLiveAtMs() < 15_000;
+      if (
+        store.serviceState.autonomyMode === 'autonomous' &&
+        !store.serviceState.displayFrozen &&
+        !manualRecentlyPinned &&
+        store.serviceState.autoBroadcastAnnouncements !== false
+      ) {
+        newAnn.status = 'projected';
+        engine.applySlideToPreviewOrLive(annCardSlide, true, {
+          isManual: false,
+          keepInSuggestions: true,
+        });
+        store.serviceState.lastAnnouncementBroadcastAt = timestamp;
+      }
+      if (entry && !entry.detectedIntent) {
+        entry.detectedIntent = `Church Notice: ${newAnn.title}`;
+      }
+      return true;
+    };
+
     if (allowOffline) {
       let changedOffline = false;
       if (!alreadyMatchedScripture) {
@@ -6543,6 +6664,9 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
           timestamp,
           entry,
         });
+      }
+      if (runRollingAnnouncementSafetyNet()) {
+        changedOffline = true;
       }
       const localRecap = buildOfflineExtractiveSummary(store.sermon, store.transcripts);
       if (localRecap.centralMessage) store.sermon.liveSummary = localRecap.centralMessage;
@@ -6578,7 +6702,7 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
 
     // Prevent concurrent LLM burst pile-up during rapid speech while keeping headroom for live preaching
     if (deepAnalysisInFlightCount >= 4) {
-      const localFound = !alreadyMatchedScripture
+      let localFound = !alreadyMatchedScripture
         ? await runRollingDeterministicScriptureSafetyNet({
             store,
             rollingWindow: rollingDeepWindow,
@@ -6587,6 +6711,9 @@ export function createDirectorRouter(engine: ServiceContextEngine) {
             entry,
           })
         : false;
+      if (runRollingAnnouncementSafetyNet()) {
+        localFound = true;
+      }
       if (localFound) {
         liveTickVersion++;
         engine.persist();
@@ -6634,7 +6761,7 @@ CRITICAL POLICIES:
 3. HIGHEST-PROBABILITY BIBLE DETECTION (REFERENCES, VERBATIM, PARAPHRASES & STORIES): Whenever the speaker cites (even with heavy STT errors), quotes, paraphrases, or retells a biblical story/event across the latest utterance or rolling transcript context, return up to 3 candidate references in suggestedScriptures sorted strictly from highest to lowest probability (with calibrated confidence 0.0–1.0 and matchCategory), AND put the #1 highest-probability canonical verse in scriptureReference (with isImplicitQuote=false for explicit/repaired references and isImplicitQuote=true for verbatim/paraphrase/story cues, plus matchCategory and calibrated confidence 0.0–1.0).
 4. LIVE SERMON KEY POINTS, PUNCHLINES & GRAMMAR POLICY: Whenever the preacher shares a clear teaching point, numbered point, memorable punchline, or takeaway, paraphrase or polish it into ONE grammatically complete, meaningful, stand-alone declarative sentence (8–24 words, proper punctuation, zero fillers like "um/you know", zero dangling fragments or stage directions) in sermonPoint.takeaway / sermonPoint.outlineTitle and/or sermonPoint.verbatimQuote. Only set quoteType='verbatim' if verbatimQuote matches the speaker's actual words; otherwise set quoteType='punchline', 'key_point', or 'ai_summary'.
 5. SPEAKER & CHURCH DETECTION: If the speaker introduces themselves or is introduced by name (e.g. "My name is Pastor..."), set detectedSpeakerName. If a church/ministry name is explicitly announced, set detectedChurchName. Otherwise omit them.
-6. GLOBAL ANNOUNCEMENTS & CONTACT / ACCOUNT CALLOUTS: At ANY point in the service (including during Sermon, Prayer, Hymn, or Worship), capture announcements about upcoming events, meetings, dates, venues, reminders, OR callouts mentioning a person's name, phone number, bank account number/details, or email address in announcements (populate contactName, phoneNumber, accountDetails, emailAddress when spoken).
+6. GLOBAL ANNOUNCEMENTS & CHURCH NOTICES (ZERO MISSED — NOT LIMITED TO PERSONAL DETAILS): At ANY point in the service (including during Sermon, Prayer, Hymn, Worship, or Announcements), capture EVERY church announcement or church notice in full — whether spoken as a cue word, short phrase, implicit reminder, OR multi-sentence paragraph. Include ALL categories: weddings & marriage banns (1st/2nd/3rd calling, couple names, reception details), child/baby dedications, naming ceremonies, water baptisms, thanksgiving, birthdays/anniversaries, funerals/burials/memorials/condolences, meetings, rehearsals, department/fellowship notices, midweek/Bible study/vigils/fasting/communion, conferences/retreats/outreach, schedule changes/postponements/cancellations, registration/forms/tickets/books available, church bus/transport, dress code, lost & found, parking/vehicle notices, welfare/giving/bank account details, AND personal/contact callouts (populate contactName, phoneNumber, accountDetails, emailAddress whenever spoken). Never miss any announcement or church notice.
 7. Recognize West African / Nigerian / International church expressions, accents, code-switching, and local names. Vocabulary hints: ${dictionaryList}.${customCuePromptBlock}
 Return ONLY valid JSON matching the requested structure.`;
 
@@ -7161,13 +7288,16 @@ Latest Utterance (${activeChannel}):
       const deepHymnLocked = Boolean(
         store.serviceState.activeHymnLocked && store.serviceState.lockedHymnId
       );
+      const deepHymnAutoBlocked = isHymnOrSongAutoBlocked(store.serviceState);
       const deepInSermonMode = computeSermonModeActive(store.serviceState);
       const deepAllowHymnal =
-        hasExplicitHymnalKeyword(text) ||
-        store.serviceState.activeListeningMode === 'hymn' ||
-        Date.now() - lastSpokenHymnalContext.atMs <= 45_000;
+        !deepHymnAutoBlocked &&
+        (hasExplicitHymnalKeyword(text) ||
+          store.serviceState.activeListeningMode === 'hymn' ||
+          Date.now() - lastSpokenHymnalContext.atMs <= 45_000);
       if (
         !deepHymnLocked &&
+        !deepHymnAutoBlocked &&
         analysis.songOrHymnCue &&
         deepAllowHymnal &&
         !alreadyMatchedScripture &&
@@ -7336,13 +7466,21 @@ Latest Utterance (${activeChannel}):
         store.sermon.liveSummary = analysis.liveSummaryUpdate;
       }
 
-      // Global Announcement Detection (Mode-Independent — works during Sermon, Prayer, Hymn, Worship & Announcements)
+      // Global Announcement & Church Notice Detection (Mode-Independent — works during Sermon, Prayer, Hymn, Worship & Announcements)
       if (analysis.announcements && analysis.announcements.length > 0) {
+        const existingAnnProbes = store.announcements.flatMap((existing) => [
+          existing.summary,
+          existing.draftCopy || '',
+          `${existing.title} ${existing.summary}`,
+        ]).filter(Boolean);
         for (const ann of analysis.announcements) {
-          const duplicate = store.announcements.some(
-            (existing) => existing.title.toLowerCase() === ann.title.toLowerCase()
-          );
+          const candidateProbe = `${ann.title || ''} ${ann.summary || ''}`.trim();
+          const duplicate =
+            !candidateProbe ||
+            isNearDuplicateText(ann.summary || ann.title, existingAnnProbes) ||
+            isNearDuplicateText(candidateProbe, existingAnnProbes);
           if (!duplicate) {
+            existingAnnProbes.push(candidateProbe);
             const annAny = ann as typeof ann & {
               contactName?: string;
               phoneNumber?: string;
@@ -7485,7 +7623,8 @@ CRITICAL POLICIES:
 1. NEVER invent or fabricate Bible verse text or song lyrics. Only output book/chapter/verse references or song identifiers.
 2. STRICT HYMNAL GUARD: Do NOT suggest or quote hymns or hymnal wordings unless the speaker explicitly says "hymn", "hymnal", "hymnbook", "Sacred Songs and Solos", or "S.S & S" ("SS&S"). Focus strictly on Bible passages and sermon key points.
 3. FAITHFUL QUOTATION POLICY: Only set quoteType='verbatim' if the verbatimQuote matches the speaker's actual words in the transcript. If you synthesize a teaching point or summarize, set quoteType='key_point' or 'ai_summary'.
-4. Recognize West African / Nigerian / International church expressions, code-switching, and local names. Vocabulary hints: ${dictionaryList}.${customCuePromptBlock}`,
+4. GLOBAL ANNOUNCEMENTS & CHURCH NOTICES (ZERO MISSED): At ANY point in the service, capture EVERY announcement and church notice (cue words, phrases, implicit reminders, or full paragraphs) — including weddings & marriage banns, dedications, baptisms, thanksgiving, memorials/condolences, meetings, rehearsals, fasting/communion/vigils, conferences/outreach, schedule changes/cancellations, forms/registration, transport/bus, lost & found, parking/vehicle notices, welfare/giving, AND any personal/contact/phone/account/email callouts. Never limit announcements to contact details alone.
+5. Recognize West African / Nigerian / International church expressions, code-switching, and local names. Vocabulary hints: ${dictionaryList}.${customCuePromptBlock}`,
         input: `Current Service State:
 - Stage: ${store.serviceState.currentStage}
 - Active Channel: ${activeChannel}
@@ -7798,13 +7937,21 @@ Latest Utterance (${activeChannel}):
         store.sermon.liveSummary = analysis.liveSummaryUpdate;
       }
 
-      // Global Automatic Announcements Extraction (Mode-Independent)
+      // Global Automatic Announcements & Church Notices Extraction (Mode-Independent)
       if (analysis.announcements && analysis.announcements.length > 0) {
+        const existingAnnProbes = store.announcements.flatMap((existing) => [
+          existing.summary,
+          existing.draftCopy || '',
+          `${existing.title} ${existing.summary}`,
+        ]).filter(Boolean);
         for (const ann of analysis.announcements) {
-          const duplicate = store.announcements.some(
-            (existing) => existing.title.toLowerCase() === ann.title.toLowerCase()
-          );
+          const candidateProbe = `${ann.title || ''} ${ann.summary || ''}`.trim();
+          const duplicate =
+            !candidateProbe ||
+            isNearDuplicateText(ann.summary || ann.title, existingAnnProbes) ||
+            isNearDuplicateText(candidateProbe, existingAnnProbes);
           if (!duplicate) {
+            existingAnnProbes.push(candidateProbe);
             const annAny = ann as typeof ann & {
               contactName?: string;
               phoneNumber?: string;
@@ -9100,12 +9247,21 @@ Current Stage: ${s.currentStage}`,
       intensity?: number;
     };
     if (kind === 'singing_detected') {
+      // Never override an operator-pinned non-music mode (Announce, Prayer, Sermon) or Announcements mode with melodic singing
+      if (isOperatorPinnedMode(s) && s.activeListeningMode !== 'song' && s.activeListeningMode !== 'hymn') {
+        res.json({ ok: true, ignoredByManualMode: true, serviceState: engine.getState() });
+        return;
+      }
+      if (isHymnOrSongAutoBlocked(s)) {
+        res.json({ ok: true, ignoredByMode: true, serviceState: engine.getState() });
+        return;
+      }
       lastSingingDetectedAtMs = Date.now();
       nonSingingProseStreak = 0;
       s.singingDetected = true;
       const lvl = typeof intensity === 'number' && Number.isFinite(intensity) ? Math.min(100, Math.max(0, Math.round(intensity))) : 60;
       s.worshipIntensity = Math.max(s.worshipIntensity, lvl);
-      if (s.autoModeSwitchingEnabled !== false && s.activeListeningMode !== 'hymn') {
+      if (s.autoModeSwitchingEnabled !== false && !isOperatorPinnedMode(s) && s.activeListeningMode !== 'hymn') {
         const stage: ServiceStage = lvl > 68 ? 'High-energy praise' : 'Slow worship';
         setListeningMode('song', 'Melodic singing detected', stage);
       }

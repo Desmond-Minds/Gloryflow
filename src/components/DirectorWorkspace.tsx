@@ -1129,6 +1129,11 @@ export function DirectorWorkspace({
                 <button
                   key={mode}
                   type="button"
+                  title={
+                    mode === 'announcements'
+                      ? 'Focus mode for Announcements & Church Notices (blocks hymns & sermon auto-display; announcement detection stays active in ALL modes)'
+                      : `Switch listening mode to ${label} (announcements & church notices still stay active)`
+                  }
                   onClick={() => void onUpdateSettings({ activeListeningMode: mode })}
                   className={`px-2 py-1 rounded text-[11px] font-medium transition-colors ${
                     active
@@ -1282,16 +1287,17 @@ export function DirectorWorkspace({
               type="button"
               onClick={() =>
                 void onUpdateSettings({
-                  autoBroadcastAnnouncements: !serviceState.autoBroadcastAnnouncements,
+                  autoBroadcastAnnouncements: !(serviceState.autoBroadcastAnnouncements !== false),
                 })
               }
+              title="Always-on announcement & church notice detection across ALL service modes (Auto, Sermon, Prayer, Song, Hymns & Announce)"
               className={`px-2 py-1 rounded border text-[10px] font-semibold whitespace-nowrap ${
-                serviceState.autoBroadcastAnnouncements
+                serviceState.autoBroadcastAnnouncements !== false
                   ? 'bg-emerald-600/15 border-emerald-500/35 text-emerald-300'
                   : 'bg-[#12151D] border-white/10 text-neutral-400'
               }`}
             >
-              Auto Announce: {serviceState.autoBroadcastAnnouncements ? 'ON' : 'OFF'}
+              Auto Announce (All Modes): {serviceState.autoBroadcastAnnouncements !== false ? 'ON' : 'OFF'}
             </button>
             {onBroadcastNextAnnouncement && (
               <button
@@ -1379,8 +1385,8 @@ export function DirectorWorkspace({
           {summaryAndInsightCues.length === 0 ? (
             <p className="text-[11px] text-neutral-500 py-1.5">
               {inSermonQueueMode
-                ? `Sermon key points & punchlines respect the ${serviceState.keyPointBroadcastIntervalMin ?? 5}-min interval. Detected announcements (events, names, phone, email & account details) also appear here anytime for manual Preview or Go Live.`
-                : 'Global announcement detection is active — events, reminders, names, phone numbers, email addresses & account details appear here for automatic or manual display (sermon key points stay locked to Sermon Mode).'}
+                ? `Sermon key points & punchlines respect the ${serviceState.keyPointBroadcastIntervalMin ?? 5}-min interval. Always-on announcement & church notice detection (weddings, events, notices, paragraphs, names, phone, email & account details) stays active throughout the entire service.`
+                : 'Always-on announcement & church notice detection is active across all modes — weddings, church notices, events, schedules, paragraphs, names, phone numbers, emails & account details appear here for automatic or manual display (sermon key points stay locked to Sermon Mode).'}
             </p>
           ) : (
             <div className="divide-y divide-white/8 max-h-[195px] overflow-y-auto pr-1">

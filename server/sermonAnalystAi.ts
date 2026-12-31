@@ -33,6 +33,10 @@ interface AnalystAiJsonOutput {
     organizer?: string;
     targetGroup?: string;
     registrationDeadline?: string;
+    contactName?: string;
+    phoneNumber?: string;
+    accountDetails?: string;
+    emailAddress?: string;
     isImplicit?: boolean;
     confidence?: number;
     uncertainFields?: string[];
@@ -41,10 +45,10 @@ interface AnalystAiJsonOutput {
 }
 
 const IMPLICIT_ANNOUNCEMENT_CUE_REGEX =
-  /\b(?:next\s+(?:sunday|week|saturday|friday|thursday|wednesday|tuesday|monday|month)|this\s+(?:sunday|saturday|friday|thursday|wednesday|tuesday|monday|evening|afternoon|week)|tomorrow|on\s+(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)|by\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)|at\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)|(?:choir|youth|men'?s|women'?s|workers?|ushers?|teens?|children|singles?|couples?|elders?|deacons?|leaders?|pastors?|prayer\s+band|media\s+team|evangelism)\s+(?:meeting|rehearsal|practice|fellowship|breakfast|dinner|retreat|conference|hangout|vigil|outreach|class|training)|(?:don'?t\s+forget|remember\s+(?:to|that|our|we)|remind\s+(?:the|everyone|our)|before\s+(?:we\s+close|i\s+forget|you\s+leave)|please\s+note|take\s+note|moved\s+to|rescheduled|registration\s+(?:closes|ends|opens|is\s+open)|sign\s+up|thanksgiving\s+service|communion\s+service|baptism|child\s+dedication|baby\s+dedication|night\s+vigil|fasting\s+and\s+prayer|prayer\s+and\s+fasting|crusade|convention|harvest|revival|seminar|workshop|outreach|midweek\s+service|bible\s+study|cell\s+meeting|house\s+fellowship|announcement|announcements|notice)|account\s+(?:number|no\.?|name|details?)|bank\s+(?:account|details?|transfer)|zelle|cash\s*app|venmo|paypal|paybill|m-?pesa|gtbank|zenith|access\s+bank|first\s+bank|uba|opay|palmpay|kuda|moniepoint|@[a-z0-9.-]+\.[a-z]{2,}|(?:\+?\d[\d\s\-()]{7,16}\d)|(?:please\s+|kindly\s+)?(?:see|contact|call|meet)\s+(?:pastor|brother|sister|deacon|deaconess|elder|mr\.?|mrs\.?|miss|dr\.?))\b/i;
+  /\b(?:next\s+(?:sunday|week|saturday|friday|thursday|wednesday|tuesday|monday|month)|this\s+(?:sunday|saturday|friday|thursday|wednesday|tuesday|monday|evening|afternoon|week)|tomorrow|on\s+(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)|by\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)|at\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)|(?:choir|youth|men'?s|women'?s|workers?|ushers?|teens?|children|singles?|couples?|elders?|deacons?|leaders?|pastors?|prayer\s+band|media\s+team|evangelism|protocol|welfare|sanitation)\s+(?:meeting|rehearsal|practice|fellowship|breakfast|dinner|retreat|conference|hangout|vigil|outreach|class|training|notice)|(?:don'?t\s+forget|do\s+not\s+forget|remember\s+(?:to|that|our|we)|remind\s+(?:the|everyone|our)|before\s+(?:we\s+close|we\s+share\s+the\s+grace|i\s+forget|you\s+leave)|please\s+(?:note|be\s+informed|be\s+reminded|wait\s+behind|stay\s+back)|kindly\s+(?:note|be\s+informed|take\s+note|wait\s+behind)|take\s+note|this\s+is\s+to\s+(?:inform|announce|remind|notify)|we\s+(?:want|wish|are\s+(?:pleased|happy|glad)|gladly|regret)\s+to\s+(?:announce|inform|notify|invite)|attention\s+(?:please|everyone|all|members)|moved\s+to|rescheduled|postponed|cancell?ed|registration\s+(?:closes|ends|opens|is\s+open|starts)|sign\s+up|(?:forms?|tickets?|books?|t-?shirts?|devotionals?)\s+(?:are|is)\s+(?:now\s+)?available|welcome\s+desk|information\s+desk|church\s+office|secretariat|lost\s+and\s+found|church\s+bus(?:es)?|dress\s+code|colou?r\s+of\s+the\s+day|wedding|weddings|holy\s+matrimony|marriage\s+banns?|wedding\s+banns?|solemnization|(?:first|second|third|1st|2nd|3rd)\s+(?:calling|reading)|cordially\s+invites?|invites?\s+(?:the\s+)?(?:entire\s+)?church|everyone\s+is\s+invited|reception\s+follows|thanksgiving\s+(?:service|celebration)|communion\s+service|holy\s+communion|baptism|child\s+dedication|baby\s+dedication|naming\s+ceremony|funeral|burial|service\s+of\s+songs|wake\s*keep|memorial\s+service|celebration\s+of\s+life|condolence|bereavement|passed\s+away|called\s+to\s+glory|night\s+vigil|fasting\s+and\s+prayer|prayer\s+and\s+fasting|crusade|convention|harvest|revival|seminar|workshop|outreach|midweek\s+service|bible\s+study|digging\s+deep|cell\s+meeting|house\s+fellowship|membership\s+class|believers?'?\s+class|announcement|announcements|church\s+notices?|weekly\s+notices?|parish\s+notices?|special\s+notice|important\s+notice|notice|notices|intimations?|bulletin|family\s+news)|account\s+(?:number|no\.?|name|details?)|bank\s+(?:account|details?|transfer)|zelle|cash\s*app|venmo|paypal|paybill|m-?pesa|gtbank|zenith|access\s+bank|first\s+bank|uba|opay|palmpay|kuda|moniepoint|@[a-z0-9.-]+\.[a-z]{2,}|(?:\+?\d[\d\s\-()]{7,16}\d)|(?:please\s+|kindly\s+)?(?:see|contact|call|meet)\s+(?:pastor|brother|sister|deacon|deaconess|elder|mr\.?|mrs\.?|miss|dr\.?))\b/i;
 
 const EXPLICIT_ANNOUNCEMENT_HEADER_REGEX =
-  /\b(?:announcement|announcements|church\s+notice|family\s+news|for\s+our\s+announcements|listen\s+to\s+these\s+announcements)\b/i;
+  /\b(?:announcement|announcements|church\s+notices?|weekly\s+notices?|parish\s+notices?|special\s+notices?|important\s+notices?|notice|notices|intimations?|bulletin|family\s+news|for\s+our\s+(?:announcements|notices)|listen\s+to\s+(?:these|the\s+following)\s+(?:announcements|notices)|marriage\s+banns?|wedding\s+banns?)\b/i;
 
 const PUNCHLINE_SIGNAL_REGEX =
   /\b(?:write\s+this\s+down|hear\s+me\s+well|listen\s+to\s+me|never\s+forget|remember\s+this|your\s+(?:faith|grace|destiny|purpose|praise|worship|obedience|prayer|season|breakthrough|testimony|delay|trial|valley|storm)|god\s+(?:never|always|does\s+not|will\s+not|is\s+not)|faith\s+(?:is\s+not|does\s+not|never|always)|grace\s+(?:is\s+not|does\s+not|never|always)|delay\s+is\s+not\s+denial|what\s+god\s+starts|when\s+god\s+speaks|if\s+god\s+said\s+it|don'?t\s+let\s+your|stop\s+begging\s+for|you\s+cannot\s+(?:carry|walk|enter|receive))\b/i;
@@ -207,17 +211,23 @@ YOUR THREE PRIMARY MISSIONS:
      * confidence: 0.70–0.99 faithfulness score.
      * associatedScripture: Optional Bible reference if tied to one.
 
-3. CONTEXTUAL & IMPLICIT CHURCH ANNOUNCEMENTS (CRITICAL):
-   - Detect announcements EVEN WHEN the speaker never says the word "announcement" (e.g., "Before we close, let's remember we have midweek communion next Wednesday at 5:30 PM", "Tell the choir rehearsal moved to Friday at 6pm", "Youth fellowship meets Saturday morning at the annex").
-   - ALSO detect any announcement or callout mentioning a person's name, phone number, bank account / giving details, or email address (preserve the exact name, phone number, account number/bank, and email address verbatim in draftCopy!).
-   - For EVERY detected announcement:
-     * title: Concise event or contact title (e.g., "Midweek Communion Service", "Church Giving Account Details", "Contact Notice — Sister Grace").
-     * broadcastTitle: Clean uppercase broadcast title (e.g., "MIDWEEK COMMUNION SERVICE — WEDNESDAY, 5:30 PM").
-     * draftCopy: Warm, polished 1–2 sentence ready-to-project church announcement copy preserving exact names, phone numbers, account numbers, and emails.
+3. ALL CHURCH ANNOUNCEMENTS & CHURCH NOTICES — ZERO MISSED (CRITICAL):
+   - NEVER limit announcements to contact details! Capture EVERY announcement and church notice spoken in any form (cue words, short phrases, implicit reminders, OR full multi-sentence paragraphs):
+     * Weddings, marriage banns (1st/2nd/3rd calling), solemnization of holy matrimony, engagements, reception details, wedding anniversaries
+     * Child/baby dedications, naming ceremonies, water baptisms, thanksgiving celebrations, birthdays, graduations
+     * Memorial services, funerals, burials, service of songs, condolences, bereavement notices
+     * Meetings, choir rehearsals, youth/men/women/workers/ushers/children/singles/couples fellowships, midweek services, Bible study, night vigils, fasting & prayer, holy communion, conferences, retreats, revivals, crusades, outreach, welfare/charity drives
+     * Schedule changes, postponements, cancellations, new venues/times, registration deadlines, forms/books/tickets available, membership/believers classes, church bus/transport, dress code, lost & found, parking/vehicle notices
+     * Personal callouts, contact names, phone numbers, bank/giving account details, and email addresses (preserve exact names, phone numbers, account numbers/banks, and emails verbatim!)
+   - Detect announcements EVEN WHEN the speaker never says the word "announcement" or "notice".
+   - For EVERY detected announcement or church notice:
+     * title: Concise, specific headline (e.g., "Wedding Announcement — Bro. Daniel & Sis. Grace", "Midweek Communion Service", "Church Giving Account Details", "Memorial & Condolence Notice").
+     * broadcastTitle: Clean uppercase broadcast title (e.g., "WEDDING ANNOUNCEMENT — SATURDAY, 10:00 AM").
+     * draftCopy: Warm, polished 1–3 sentence ready-to-project church notice copy preserving ALL key facts (couple names, dates, times, venues, exact phone numbers, account numbers, and emails).
      * dateText & rawDatePhrase: Date mentioned in speech.
-     * timeText, venue, targetGroup, organizer, registrationDeadline.
+     * timeText, venue, targetGroup, organizer, registrationDeadline, contactName, phoneNumber, accountDetails, emailAddress.
      * uncertainFields: Array of field names (e.g. ["time", "venue"]) that were missing or unclear in speech.
-     * isImplicit: true if mentioned casually/indirectly without an explicit announcement header.
+     * isImplicit: true if mentioned casually/indirectly without an explicit announcement/notice header.
      * confidence: 0.65–0.99.
      * sourceExcerpt: Exact short quote from transcript.
    - NEVER invent fake announcements and NEVER treat Bible stories as church announcements!`;
@@ -260,6 +270,10 @@ const ANALYST_JSON_SCHEMA = {
           organizer: { type: 'string' },
           targetGroup: { type: 'string' },
           registrationDeadline: { type: 'string' },
+          contactName: { type: 'string' },
+          phoneNumber: { type: 'string' },
+          accountDetails: { type: 'string' },
+          emailAddress: { type: 'string' },
           isImplicit: { type: 'boolean' },
           confidence: { type: 'number' },
           uncertainFields: { type: 'array', items: { type: 'string' } },
@@ -346,6 +360,10 @@ function convertToAnnouncementItems(
       organizer: (item.organizer || '').trim() || 'Church Office',
       targetGroup: (item.targetGroup || '').trim() || 'Entire Congregation',
       registrationDeadline: (item.registrationDeadline || '').trim() || undefined,
+      contactName: (item.contactName || '').trim() || undefined,
+      phoneNumber: (item.phoneNumber || '').trim() || undefined,
+      accountDetails: (item.accountDetails || '').trim() || undefined,
+      emailAddress: (item.emailAddress || '').trim() || undefined,
       summary: draftCopy,
       draftCopy,
       rawTranscript: (item.sourceExcerpt || draftCopy).trim(),
@@ -422,13 +440,20 @@ export function runOfflineTranscriptAnalysis(
   };
 
   const inferTitle = (s: string, group: string): string => {
+    if (/\b(?:marriage\s+banns?|wedding\s+banns?|banns?\s+of\s+marriage|(?:first|second|third|1st|2nd|3rd)\s+(?:calling|reading))\b/i.test(s)) return 'Wedding Banns Notice';
+    if (/\b(?:wedding|holy\s+matrimony|solemnization|traditional\s+marriage|engagement\s+ceremony|bridal\s+shower)\b/i.test(s)) {
+      return /\banniversary\b/i.test(s) ? 'Wedding Anniversary Notice' : 'Wedding Announcement';
+    }
+    if (/\b(?:funeral|burial|service\s+of\s+songs|wake\s*keep|memorial\s+service|celebration\s+of\s+life|condolence|bereavement|passed\s+away|called\s+to\s+glory)\b/i.test(s)) return 'Memorial & Condolence Notice';
+    if (/\b(?:lost\s+and\s+found|(?:was|has\s+been)\s+found)\b/i.test(s)) return 'Lost & Found Notice';
+    if (/\b(?:church\s+bus(?:es)?|buses?\s+(?:will\s+)?(?:leave|depart))\b/i.test(s)) return 'Church Transport Notice';
     if (/\bchoir\b.{0,25}\b(?:rehearsal|practice)\b/i.test(s)) return 'Choir Rehearsal Notice';
     if (/\bfasting\s+and\s+prayer|prayer\s+and\s+fasting\b/i.test(s)) return 'Fasting & Prayer Program';
     if (/\bnight\s+vigil|vigil\b/i.test(s)) return 'Church Night Vigil';
     if (/\bthanksgiving\b/i.test(s)) return 'Thanksgiving Service';
-    if (/\bmidweek\s+communion|communion\b/i.test(s)) return 'Midweek Communion Service';
+    if (/\bmidweek\s+communion|holy\s+communion|communion\b/i.test(s)) return 'Holy Communion Service';
     if (/\bbaptism\b/i.test(s)) return 'Water Baptism Service';
-    if (/\b(?:child|baby)\s+dedication\b/i.test(s)) return 'Child Dedication Notice';
+    if (/\b(?:child|baby)\s+dedication|naming\s+ceremony\b/i.test(s)) return 'Child Dedication Notice';
     if (/\bmarriage\s+seminar|couples?\s+(?:seminar|conference|dinner)\b/i.test(s)) return 'Marriage & Couples Seminar';
     if (/\bbreakfast\b/i.test(s)) return `${group} Breakfast`;
     if (/\b(?:outreach|evangelism|crusade)\b/i.test(s)) return 'Evangelism & Community Outreach';
@@ -436,14 +461,15 @@ export function runOfflineTranscriptAnalysis(
       const ev = s.match(/\b([a-z]+\s+)?(retreat|camp|conference|convention|revival|summit|seminar|workshop)\b/i);
       return ev ? ev[0].replace(/\b\w/g, (c) => c.toUpperCase()) : 'Special Church Program';
     }
-    if (/\b(?:midweek\s+service|bible\s+study|prayer\s+meeting|cell\s+meeting|house\s+fellowship)\b/i.test(s)) {
-      const ev = s.match(/\b(midweek\s+service|bible\s+study|prayer\s+meeting|cell\s+meeting|house\s+fellowship)\b/i);
+    if (/\b(?:midweek\s+service|bible\s+study|digging\s+deep|prayer\s+meeting|cell\s+meeting|house\s+fellowship)\b/i.test(s)) {
+      const ev = s.match(/\b(midweek\s+service|bible\s+study|digging\s+deep|prayer\s+meeting|cell\s+meeting|house\s+fellowship)\b/i);
       return ev ? ev[0].replace(/\b\w/g, (c) => c.toUpperCase()) : 'Midweek Fellowship';
     }
-    if (/\bregistration\b/i.test(s)) return 'Event Registration Deadline';
+    if (/\bregistration\b/i.test(s)) return 'Event Registration Notice';
     if (/\bmeeting\b/i.test(s) && group !== 'Entire Congregation') return `${group} Meeting`;
-    if (/\b(?:moved\s+to|rescheduled)\b/i.test(s)) return `${group} Schedule Update`;
-    return `${group} Notice`;
+    if (/\b(?:moved\s+to|rescheduled|postponed|cancell?ed)\b/i.test(s)) return `${group} Schedule Update`;
+    if (/\b(?:account\s+(?:number|no\.?|details?)|bank\s+(?:account|details?|transfer))\b/i.test(s)) return 'Church Account Details';
+    return `${group === 'Entire Congregation' ? 'Church' : group} Notice`;
   };
 
   const draftCleanAnnouncementCopy = (
@@ -457,8 +483,8 @@ export function runOfflineTranscriptAnalysis(
     let cleaned = raw.trim();
     const openerPatterns = [
       /^(?:oh\s*,?\s*|well\s*,?\s*|and\s+|also\s+|by\s+the\s+way\s*,?\s*|just\s+quickly\s*,?\s*|quickly\s*,?\s*)/i,
-      /^(?:before\s+(?:we\s+close|we\s+go|i\s+forget|you\s+leave|we\s+wrap\s+up)\s*,?\s*)/i,
-      /^(?:please\s+)?(?:don'?t\s+forget\s+(?:that\s+)?|do\s+not\s+forget\s+(?:that\s+)?|remember\s+(?:that\s+)?|remind\s+(?:the\s+[a-z]+\s+|everyone\s+|our\s+[a-z]+\s+)?(?:that\s+)?|tell\s+(?:the\s+[a-z]+\s+|everyone\s+)?(?:that\s+)?|just\s+a\s+quick\s+reminder\s+(?:that\s+)?|let\s+me\s+remind\s+(?:you|us)\s+(?:that\s+)?|please\s+note\s+(?:that\s+)?)/i,
+      /^(?:before\s+(?:we\s+close|we\s+go|we\s+share\s+the\s+grace|i\s+forget|you\s+leave|we\s+wrap\s+up)\s*,?\s*)/i,
+      /^(?:please\s+)?(?:don'?t\s+forget\s+(?:that\s+)?|do\s+not\s+forget\s+(?:that\s+)?|remember\s+(?:that\s+)?|remind\s+(?:the\s+[a-z]+\s+|everyone\s+|our\s+[a-z]+\s+)?(?:that\s+)?|tell\s+(?:the\s+[a-z]+\s+|everyone\s+)?(?:that\s+)?|just\s+a\s+quick\s+reminder\s+(?:that\s+)?|let\s+me\s+remind\s+(?:you|us)\s+(?:that\s+)?|please\s+(?:take\s+)?note\s+(?:that\s+)?|kindly\s+(?:take\s+)?note\s+(?:that\s+)?)/i,
     ];
     for (let pass = 0; pass < 3; pass++) {
       let changed = false;
@@ -490,22 +516,32 @@ export function runOfflineTranscriptAnalysis(
   };
 
   const evaluateAnnouncementChunk = (chunk: string): boolean => {
-    if (chunk.length < 22) return false;
+    if (chunk.length < 20 || chunk.length > 1600) return false;
     if (!IMPLICIT_ANNOUNCEMENT_CUE_REGEX.test(chunk)) return false;
     if (/^(?:turn|open|read)\s+(?:your\s+bibles?\s+)?to\s+/i.test(chunk)) return false;
+    const hasStrongStandaloneNotice =
+      /\b(?:announcement|announcements|church\s+notices?|weekly\s+notices?|parish\s+notices?|special\s+notice|important\s+notice|notice\s+to|intimations?|bulletin|family\s+news|wedding|weddings|holy\s+matrimony|marriage\s+banns?|wedding\s+banns?|solemnization|cordially\s+invites?|everyone\s+is\s+invited|child\s+dedication|baby\s+dedication|naming\s+ceremony|funeral|burial|service\s+of\s+songs|wake\s*keep|memorial\s+service|celebration\s+of\s+life|condolence|bereavement|passed\s+away|called\s+to\s+glory|lost\s+and\s+found|church\s+bus(?:es)?|postponed|rescheduled|cancell?ed|(?:forms?|tickets?|books?|t-?shirts?|devotionals?)\s+(?:are|is)\s+(?:now\s+)?available|welcome\s+desk|information\s+desk|church\s+office|secretariat|we\s+(?:want|wish|are\s+(?:pleased|happy|glad)|gladly|regret)\s+to\s+(?:announce|inform|notify|invite)|this\s+is\s+to\s+(?:inform|announce|remind|notify)|please\s+be\s+(?:informed|reminded)|attention\s+(?:please|everyone|all))\b/i.test(
+        chunk
+      );
     const hasChurchEventOrGroup =
-      /\b(?:choir|youth|men'?s|women'?s|workers?|ushers?|teens?|children|singles?|couples?|meeting|rehearsal|practice|fellowship|breakfast|dinner|retreat|conference|vigil|outreach|thanksgiving|communion|baptism|dedication|fasting|crusade|convention|harvest|revival|seminar|workshop|midweek|bible\s+study|cell\s+meeting|registration|sign\s+up|announcement|notice|service)\b/i.test(
+      /\b(?:choir|youth|men'?s|women'?s|workers?|ushers?|teens?|children|singles?|couples?|meeting|rehearsal|practice|fellowship|breakfast|dinner|retreat|conference|vigil|outreach|thanksgiving|communion|baptism|dedication|fasting|crusade|convention|harvest|revival|seminar|workshop|midweek|bible\s+study|digging\s+deep|cell\s+meeting|house\s+fellowship|membership\s+class|believers?'?\s+class|registration|sign\s+up|announcement|notice|notices|service)\b/i.test(
         chunk
       );
     const hasTimeOrReminder =
-      /\b(?:sunday|monday|tuesday|wednesday|thursday|friday|saturday|tomorrow|next\s+week|this\s+week|\d{1,2}(?::\d{2})?\s*(?:am|pm)|moved\s+to|rescheduled|closes|deadline|remind|don'?t\s+forget|do\s+not\s+forget|remember|before\s+we\s+close|announcement|venue|hall|annex|sanctuary|auditorium|zoom)\b/i.test(
+      /\b(?:sunday|monday|tuesday|wednesday|thursday|friday|saturday|tomorrow|today|next\s+week|this\s+week|next\s+month|\d{1,2}(?::\d{2})?\s*(?:am|pm)|moved\s+to|rescheduled|postponed|cancell?ed|closes|deadline|remind|don'?t\s+forget|do\s+not\s+forget|remember|before\s+we\s+close|after\s+service|wait\s+behind|stay\s+back|announcement|notice|venue|hall|annex|sanctuary|auditorium|zoom|online)\b/i.test(
         chunk
       );
     const hasContactOrAccountDetails =
       /\b(?:account\s+(?:number|no\.?|name|details?)|bank\s+(?:account|details?|transfer)|zelle|cash\s*app|venmo|paypal|paybill|m-?pesa|gtbank|zenith|access\s+bank|first\s+bank|uba|opay|palmpay|kuda|moniepoint|@[a-z0-9.-]+\.[a-z]{2,}|(?:\+?\d[\d\s\-()]{7,16}\d)|(?:please\s+|kindly\s+)?(?:see|contact|call|meet)\s+(?:pastor|brother|sister|deacon|deaconess|elder|mr\.?|mrs\.?|miss|dr\.?))\b/i.test(
         chunk
       );
-    if (!hasContactOrAccountDetails && (!hasChurchEventOrGroup || !hasTimeOrReminder)) return false;
+    if (
+      !hasStrongStandaloneNotice &&
+      !hasContactOrAccountDetails &&
+      (!hasChurchEventOrGroup || !hasTimeOrReminder)
+    ) {
+      return false;
+    }
     if (isNearDuplicate(chunk, seenExcerpts)) return false;
     seenExcerpts.push(chunk);
 
@@ -529,8 +565,8 @@ export function runOfflineTranscriptAnalysis(
       organizer: targetGroup === 'Entire Congregation' ? 'Church Office' : targetGroup,
       targetGroup,
       isImplicit,
-      confidence: isImplicit ? 0.84 : 0.93,
-      sourceExcerpt: chunk.slice(0, 240),
+      confidence: isImplicit ? 0.84 : 0.94,
+      sourceExcerpt: chunk.slice(0, 480),
     });
     return true;
   };
@@ -541,10 +577,22 @@ export function runOfflineTranscriptAnalysis(
       matchedLineIndices.add(i);
     }
   }
+  // Also evaluate 2-line and 3-line multi-sentence notice paragraphs
   for (let i = 0; i + 1 < fullTexts.length; i++) {
-    if (matchedLineIndices.has(i) || matchedLineIndices.has(i + 1)) continue;
-    if (fullTexts[i].length < 130 && fullTexts[i + 1].length < 130) {
-      evaluateAnnouncementChunk(`${fullTexts[i]} ${fullTexts[i + 1]}`);
+    if (matchedLineIndices.has(i) && matchedLineIndices.has(i + 1)) continue;
+    const pair = `${fullTexts[i]} ${fullTexts[i + 1]}`;
+    if (pair.length <= 1200 && evaluateAnnouncementChunk(pair)) {
+      matchedLineIndices.add(i);
+      matchedLineIndices.add(i + 1);
+      continue;
+    }
+    if (i + 2 < fullTexts.length && !matchedLineIndices.has(i + 2)) {
+      const triple = `${fullTexts[i]} ${fullTexts[i + 1]} ${fullTexts[i + 2]}`;
+      if (triple.length <= 1500 && evaluateAnnouncementChunk(triple)) {
+        matchedLineIndices.add(i);
+        matchedLineIndices.add(i + 1);
+        matchedLineIndices.add(i + 2);
+      }
     }
   }
 
